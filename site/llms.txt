@@ -24,15 +24,11 @@ Mosaik is an independent Android app (not affiliated with Meta, Snap, Telegram, 
 
 ### What is Mosaik?
 
-Mosaik is an Android app that brings your messages from WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok into one inbox. You read and answer every chat without switching apps.
+Mosaik is an Android app that brings WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok into one inbox. You chat, call, send Snaps and watch stories on all your accounts without switching apps, with a ghost mode to read unseen.
 
 ### Which messaging apps does Mosaik support?
 
 WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok. You can connect one or all of them.
-
-### Can I use WhatsApp, Instagram and Snapchat in the same app?
-
-Yes. That is what Mosaik is for: your WhatsApp, Instagram and Snapchat chats, and those of the other networks you connect, show up in the same list, and each chat opens in the look of its network.
 
 ### Is Mosaik free?
 
@@ -40,19 +36,7 @@ Yes. The free version has every network, one account per network and no ads. Opt
 
 ### Can Mosaik read my messages?
 
-No. Mosaik connects to each network directly from your phone, as the network's own app or website does. Your messages are stored only on your phone. Mosaik has no messaging server, so it never receives, reads or keeps your messages.
-
-### Where are my messages stored?
-
-In Mosaik's private storage on your phone, encrypted. Mosaik's only server is the licence server for paid plans; it never receives messages.
-
-### Is Mosaik safe to use?
-
-Your messages stay between your phone and each network, and Mosaik's source code can be read on GitHub. Networks don't officially support third-party apps, so in rare cases a network may limit an account that uses one. If an account matters a lot to you, try Mosaik with a secondary account first.
-
-### Can my account be banned for using Mosaik?
-
-It is rare, but possible: networks don't support unofficial apps and may limit an account that uses one. Mosaik connects the way each network's web or desktop client does, to keep that risk low. Use a secondary account if yours matters a lot to you.
+No. Mosaik connects to each network straight from your phone, like the network's own app. It has no messaging server: your messages never reach Mosaik, they are stored only on your phone.
 
 ### Can I use several accounts of the same network?
 
@@ -60,19 +44,47 @@ Yes, with a plan: up to 3 accounts per network with Plus, and as many as you lik
 
 ### Can I read messages without the sender knowing?
 
-Yes, with Plus or Premium. Ghost mode hides read receipts and "typing…" on WhatsApp, Instagram, Snapchat, Telegram and Discord. Premium also watches stories unseen and opens Snaps and view-once media without telling the sender.
+Yes. With Plus, ghost mode hides read receipts and "typing…" on WhatsApp, Instagram, Snapchat, Telegram and Discord. With Premium, you also stay offline, watch stories unseen and open Snaps and view-once media without the sender being told.
+
+### Can I make calls with Mosaik?
+
+Yes: voice and video calls on WhatsApp, and voice calls on Instagram, Messenger, Telegram and Discord, free.
+
+### Can I hide private chats?
+
+Yes, with Extra Privacy. Lock chats one by one, or move them into a private space: nothing in the app shows it exists, and it opens only with a gesture you choose and your phone's lock (fingerprint, face or code).
+
+### Can I schedule messages?
+
+Yes, with Plus: scheduled messages, reminders, quick replies, and follow-ups that show who is waiting for your answer.
+
+### Can I use WhatsApp, Instagram and Snapchat in the same app?
+
+Yes. Your WhatsApp, Instagram and Snapchat chats, and those of every other network you connect, are in the same list, and you answer them from there.
+
+### Where are my messages stored?
+
+In Mosaik's private storage on your phone, encrypted. Mosaik's only server is the licence server for paid plans; it never receives messages.
+
+### Is Mosaik safe to use?
+
+Your messages go only between your phone and each network, and anyone can check Mosaik's code on GitHub. One thing to know: networks don't support third-party apps, and in rare cases one may limit an account that uses Mosaik. Try it with a secondary account first if yours matters a lot.
+
+### Can my account be banned for using Mosaik?
+
+It is rare, but possible: networks don't support unofficial apps. Mosaik connects like each network's web or desktop version to keep the risk low. Use a secondary account if yours matters a lot.
 
 ### How do I install Mosaik?
 
-Download the APK from this page or from the GitHub releases, open it on your phone and allow the install when Android asks. Mosaik needs Android 10 or newer on a 64-bit phone. Then connect the networks you use from Mosaik's settings.
+Download the APK from this page, open it on your phone and allow the install when Android asks. Then sign in to your networks. Mosaik needs Android 10 or newer on a 64-bit phone.
 
 ### Is Mosaik on Google Play?
 
-Not yet. For now Mosaik is installed from its APK, published on GitHub. Mosaik offers its next versions itself, in Settings, About Mosaik.
+Not yet. Mosaik is installed from this page, and the app offers its new versions itself (Settings, About Mosaik).
 
 ### How do I know the APK is genuine?
 
-Download it only from this page or from github.com/kota-zo/Mosaik. Each release lists the APK's SHA-256, which you can compare with the file you downloaded.
+Download it only from this page or from github.com/kota-zo/Mosaik. Android itself refuses an update signed by anyone else, and each release lists the APK's SHA-256 for those who want to check.
 
 ### Is Mosaik open source?
 
@@ -88,7 +100,7 @@ Mosaik is for Android. A version for Linux and Windows computers is being built.
 
 ### Is Mosaik like Beeper?
 
-Both bring several messaging networks into one app. Mosaik is independent and needs no Mosaik account and no server in between: it runs on your Android phone, connects to each network itself and keeps your messages there.
+Both bring several messaging networks into one app. Mosaik needs no Mosaik account and no server in between: it runs on your phone, connects to each network itself and keeps your messages there.
 
 ### Which languages is Mosaik in?
 

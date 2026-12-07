@@ -1,7 +1,8 @@
 // Mosaik's page motion: things come out of a blur as they reach the screen, the headline word
 // by word, big lines turn white word by word as the page scrolls, the phone beside the steps
-// shows each step's screen, the FAQ opens softly. Light on purpose: one pass per frame, only
-// transforms, opacity and colours, no blur on phones. Nothing moves for people who asked their
+// shows each step's screen, the FAQ opens softly. Light on purpose: the page scrolls on its own,
+// one pass per frame for the effects, only transforms, opacity and colours, no blur while
+// scrolling. Nothing moves for people who asked their
 // device for less motion.
 (function () {
   window.mosaikMotion = true;
@@ -60,7 +61,8 @@
   }
 
   // One pass per frame while the page scrolls: words light up, the steps' line runs down, the
-  // hero phone rises more slowly than the page, the bar gets its line. Reads first, then writes.
+  // bar gets its line. Reads first, then writes. (Nothing that moves with the page itself: Chrome
+  // scrolls on its own thread, and a script-moved element would trail it by a frame and shake.)
   var bar = document.querySelector(".bar");
   var hero = document.querySelector(".hero-device");
   var stepList = document.querySelector(".steps");
@@ -95,7 +97,6 @@
       l.count = counts[i];
     });
     if (stepP !== null) stepList.style.setProperty("--p", stepP.toFixed(4));
-    if (hero && !still) hero.style.setProperty("--lift", (-Math.min(y, 900) * 0.12).toFixed(1) + "px");
     if (bar) bar.classList.toggle("moved", y > 8);
   };
   var queued = false;
@@ -107,6 +108,10 @@
   window.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("resize", onScroll, { passive: true });
   frame();
+
+  // The scrolling itself is the browser's own: it already smooths each notch of a wheel on its
+  // own thread, which no script can match (a script that takes the wheel over makes Chrome wait
+  // for it, and mixes badly with wheels that send uneven steps). Only the effects above ease.
 
   // The hero phone leans a little towards the mouse (not on touch screens).
   if (hero && !still && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {

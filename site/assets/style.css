@@ -50,9 +50,9 @@ h1, h2, h3 { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "
   position: sticky; top: 0; z-index: 10;
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px;
   padding: 14px 24px;
-  background: rgba(8, 9, 10, 0.72);
-  -webkit-backdrop-filter: saturate(180%) blur(18px);
-  backdrop-filter: saturate(180%) blur(18px);
+  /* Plain, not a blurred glass: a blur behind a bar that stays on screen is redrawn at every
+     scrolled pixel, and makes scrolling stutter on many computers. */
+  background: rgba(8, 9, 10, 0.94);
   border-bottom: 1px solid var(--line);
 }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -0.01em; justify-self: start; }
@@ -77,6 +77,7 @@ h1, h2, h3 { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "
   font-size: clamp(44px, 8.4vw, 104px); line-height: 1.0; letter-spacing: -0.045em; font-weight: 700;
   max-width: 980px; margin: 0 auto;
 }
+.headline .keep { white-space: nowrap; } /* "One app." stays on one line */
 .lead { color: var(--dim); font-size: clamp(17px, 2vw, 20px); line-height: 1.55; max-width: 640px; margin: 28px auto 36px; letter-spacing: -0.01em; }
 
 .download { display: flex; flex-direction: column; align-items: center; gap: 0; }
@@ -96,16 +97,17 @@ h1, h2, h3 { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "
 .version:empty { display: none; }
 
 /* Phones */
+/* A real phone's shape (19.5 by 9), thin edges; never taller than the window leaves room for. */
 .device {
-  width: min(330px, 78vw); margin: 0 auto; padding: 9px; border-radius: 52px;
+  width: min(290px, 70vw, calc((100vh - 150px) * 0.4615)); margin: 0 auto; padding: 7px; border-radius: 46px;
   background: #151618; border: 1px solid var(--line-strong);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 50px 120px -30px rgba(0, 0, 0, 0.9);
 }
-.glass { position: relative; aspect-ratio: 9 / 16; border-radius: 44px; overflow: hidden; background: #000; }
+.glass { position: relative; aspect-ratio: 540 / 1170; border-radius: 40px; overflow: hidden; background: #000; }
 .glass img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transform: scale(1.02); transition: opacity 0.6s var(--ease), transform 0.8s var(--ease); }
 .glass img.on { opacity: 1; transform: none; }
-.hero-device { margin-top: 88px; margin-bottom: -180px; }
-.hero + .section { padding-top: 260px; }
+.hero { padding-bottom: 104px; }
+.hero-device { margin-top: 88px; }
 
 /* Networks */
 .kicker { color: var(--mute); font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; margin: 0 0 22px; text-align: center; }
@@ -129,8 +131,9 @@ h1, h2, h3 { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "
 .step.active .num { color: var(--dim); }
 .step.active h3 { color: var(--text); }
 .step.active p { color: var(--dim); }
-.sticky { position: sticky; top: calc(50vh - 300px); }
-.story-device { width: min(320px, 100%); }
+/* Centred in the window, and never under the bar (84px): the phone is (width × 2.17 + 14px) high. */
+.sticky { --pw: min(290px, calc((100vh - 150px) * 0.4615)); position: sticky; top: max(84px, calc(50vh - var(--pw) * 1.083 - 7px)); }
+.story-device { width: var(--pw); }
 
 /* Cells: hairline boxes in a grid. */
 .cells { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, 1fr); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
@@ -199,12 +202,13 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
 .links a:hover { color: var(--text); }
 
 /* Motion: only once the script runs, and never for people who asked for less. */
-.js .reveal { opacity: 0; filter: blur(10px); transform: translateY(18px); transition: opacity 0.9s var(--ease), filter 0.9s var(--ease), transform 0.9s var(--ease); transition-delay: var(--d, 0s); }
-.js .reveal.in { opacity: 1; filter: none; transform: none; }
+/* Things rise and fade in as they reach the screen (no blur: it would be redrawn while scrolling). */
+.js .reveal { opacity: 0; transform: translateY(22px); transition: opacity 0.9s var(--ease), transform 0.9s var(--ease); transition-delay: var(--d, 0s); }
+.js .reveal.in { opacity: 1; transform: none; }
 .js .headline .w { display: inline-block; opacity: 0; filter: blur(14px); transform: translateY(0.18em); transition: opacity 1s var(--ease), filter 1s var(--ease), transform 1s var(--ease); transition-delay: var(--d, 0s); }
 .js .headline.in .w { opacity: 1; filter: none; transform: none; }
 .js .hero-device.reveal { transform: translateY(60px) scale(0.96); transition-duration: 1.3s; }
-.js .hero-device.reveal.in { transform: translateY(var(--lift, 0px)) perspective(1400px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); }
+.js .hero-device.reveal.in { transform: perspective(1400px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); }
 .js .hero-device.settled { transition: transform 0.7s var(--ease); }
 
 /* Words that turn white one after another as the page scrolls. */
@@ -223,7 +227,7 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
 
 /* The steps: a white line runs down as they are read. */
 .steps { position: relative; }
-.steps::after { content: ""; position: absolute; left: 0; top: 0; width: 1px; height: 100%; background: var(--text); transform-origin: top; transform: scaleY(var(--p, 0)); }
+.steps::after { content: ""; position: absolute; left: 0; top: 0; width: 1px; height: 100%; background: var(--text); transform-origin: top; transform: scaleY(var(--p, 0)); transition: transform 0.25s var(--ease); }
 .js .step.active { border-left-color: var(--line); }
 
 /* The networks: one name after another lights up. */
@@ -236,8 +240,7 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
 
 /* Phones: no blur (it is costly on them), only fading and rising. */
 @media (max-width: 900px), (pointer: coarse) {
-  .js .reveal, .js .headline .w { filter: none; }
-  .js .reveal { transition-property: opacity, transform; }
+  .js .headline .w { filter: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -260,8 +263,8 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
 @media (max-width: 900px) {
   .section { padding: 80px 22px; }
   .hero { padding: 72px 22px 0; }
-  .hero-device { margin-top: 64px; margin-bottom: -140px; }
-  .hero + .section { padding-top: 200px; }
+  .hero { padding-bottom: 72px; }
+  .hero-device { margin-top: 56px; }
   .bar { grid-template-columns: auto 1fr auto; padding: 12px 14px; }
   .pill { justify-self: center; }
   .pill a { padding: 6px 10px; font-size: 13px; }
@@ -272,8 +275,8 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
   .lang .short { display: inline; }
   .story-grid { grid-template-columns: 1fr; gap: 0; }
   .sticky { position: sticky; top: 72px; order: -1; z-index: 1; padding: 8px 0 24px; background: var(--bg); border-bottom: 1px solid var(--line); }
-  .story-device { width: 46vw; max-width: 220px; padding: 6px; border-radius: 34px; }
-  .story-device .glass { border-radius: 29px; }
+  .story-device { width: min(38vw, 170px); padding: 5px; border-radius: 30px; }
+  .story-device .glass { border-radius: 26px; }
   .step, .step:first-child { min-height: 58vh; padding-left: 20px; }
   .cells, .cells.four { grid-template-columns: 1fr; }
   .docs { grid-template-columns: 1fr; }

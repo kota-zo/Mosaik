@@ -1,0 +1,163 @@
+# Builds the desktop app on GitHub's machines (Linux: .deb, .rpm, AppImage; Windows: .msi and the
+# setup .exe), signed for its updater, into a DRAFT release: nobody can download it, and no
+# installed app updates to it, until the draft is published by hand (Releases → Edit → Publish),
+# once tested.
+#
+# Run it from Actions → "Build the desktop app" → Run workflow. Needs, on top of the APK's
+# secrets (TELEGRAM_APP_ENV, PREMIUM_ENV, RELEASE_ENV), the update signing key
+# (tools/desktop-update-keys.md), as repository secrets:
+#   DESKTOP_UPDATE_KEY           the content of lab/secrets/desktop-update.key
+#   DESKTOP_UPDATE_KEY_PASSWORD  its password
+# and its public half committed as desktop/src-tauri/updater.pub.
+name: Build the desktop app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Only the owner's own runs: never a fork's, never a pull request's (they can't see secrets).
+    if: github.repository == 'kota-zo/Mosaik' && github.actor == 'kota-zo'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu GitHub offers: an AppImage built there runs on older systems too.
+          - { os: ubuntu-22.04, name: linux }
+          - { os: windows-latest, name: windows }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Linux libraries
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev \
+            libasound2-dev librsvg2-dev patchelf rpm nasm
+
+      - name: Windows tools
+        if: matrix.name == 'windows'
+        run: |
+          # The scripts call python3; on Windows the interpreter is python.exe.
+          py="$(dirname "$(command -v python)")"
+          [ -e "$py/python3.exe" ] || cp "$py/python.exe" "$py/python3.exe"
+          choco install -y --no-progress nasm
+          echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          shared-key: desktop-${{ matrix.name }}
+          # Kept even when a later step fails: the next run doesn't compile every crate again.
+          cache-on-failure: true
+
+      - name: whatsapp-rust
+        run: tools/fetch-refs.sh
+
+      - name: Keys
+        env:
+          TELEGRAM_APP_ENV: ${{ secrets.TELEGRAM_APP_ENV }}
+          PREMIUM_ENV: ${{ secrets.PREMIUM_ENV }}
+          RELEASE_ENV: ${{ secrets.RELEASE_ENV }}
+          DESKTOP_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY }}
+          DESKTOP_UPDATE_KEY_PASSWORD: ${{ secrets.DESKTOP_UPDATE_KEY_PASSWORD }}
+        run: |
+          for v in TELEGRAM_APP_ENV PREMIUM_ENV RELEASE_ENV DESKTOP_UPDATE_KEY DESKTOP_UPDATE_KEY_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::The secret $v is missing (Settings → Secrets and variables → Actions)"; exit 1; }
+          done
+          [ -s desktop/src-tauri/updater.pub ] || { echo "::error::desktop/src-tauri/updater.pub is missing (tools/desktop-update-keys.md)"; exit 1; }
+          mkdir -p lab/secrets
+          umask 077
+          printf '%s\n' "$TELEGRAM_APP_ENV" > lab/secrets/telegram-app.env
+          printf '%s\n' "$PREMIUM_ENV" > lab/secrets/premium.env
+          printf '%s\n' "$RELEASE_ENV" > lab/secrets/release.env
+          printf '%s' "$DESKTOP_UPDATE_KEY" > lab/secrets/desktop-update.key
+
+      - name: Build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.DESKTOP_UPDATE_KEY_PASSWORD }}
+        run: |
+          export TAURI_SIGNING_PRIVATE_KEY="$PWD/lab/secrets/desktop-update.key"
+          PREMIUM=1 RELEASE=1 sh tools/build-desktop.sh
+          # Only the installers and their signatures go on: the release job writes the manifest.
+          mkdir -p out
+          bundle=desktop/src-tauri/target/release/bundle
+          find "$bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.sig' \) -exec cp {} out/ \;
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+
+      - name: Remove the keys
+        if: always()
+        run: rm -rf lab/secrets
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("desktop/src-tauri/tauri.conf.json"))["version"])')
+          tag="v$version"
+          notes="docs/release/notes-desktop-$version.md"
+          [ -f "$notes" ] || notes=docs/release/notes-desktop-template.md
+          [ -f "$notes" ] || { echo "::error::No release notes: $notes"; exit 1; }
+          # The update manifest, from every signed installer of both systems.
+          python3 tools/desktop-update-manifest.py --tag "$tag" --notes "$(cat "$notes")" --out out/latest.json out
+          {
+            cat "$notes"
+            printf '\n\nSHA-256:\n\n'
+            (cd out && sha256sum $(ls | grep -v '\.sig$' | grep -v '^latest\.json$')) | sed 's/^\([0-9a-f]*\)  \(.*\)$/- `\2`: `\1`/'
+          } > "$RUNNER_TEMP/notes.md"
+          pre=""; case "$version" in *-*) pre="--prerelease" ;; esac
+          if gh release view "$tag" > /dev/null 2>&1; then
+            # Built again: the draft gets the new files (a published release is never touched).
+            [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$tag is already published"; exit 1; }
+            gh release upload "$tag" out/* --clobber
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$tag" out/* --draft $pre --target "$GITHUB_SHA" --title "Mosaik for Linux and Windows $version" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          echo "### Draft ready: $tag" >> "$GITHUB_STEP_SUMMARY"
+          echo "Test the installers, then publish it in Releases." >> "$GITHUB_STEP_SUMMARY"

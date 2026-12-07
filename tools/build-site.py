@@ -41,12 +41,12 @@ T = {
         ),
         "tagline": "All your messages. One app.",
         "lead": (
-            "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok in one inbox "
-            "on Android. Each network keeps its own look, or they all share Mosaik's. Your messages go "
-            "from your phone to the network and nowhere else."
+            "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok in one inbox, "
+            "with all your accounts. Calls, Snaps and stories included. Your messages go straight from "
+            "your phone to each network."
         ),
         "download": "Download for Android",
-        "download_note": "Free · Android 10 or newer · 64-bit phone",
+        "download_note": "Free · Android 10 or newer, 64-bit",
         "loading": "Looking for the latest version…",
         "version": "Version {v} · {size} MB",
         "source": "Source code",
@@ -56,36 +56,36 @@ T = {
         "nav_lang": "Français",
         "screens_title": "A look inside",
         "video_title": "Mosaik in a few seconds",
-        "eyebrow": "Android · Free · Source on GitHub",
+        "eyebrow": "Open source · No messaging server",
         "head_a": "All your messages.",
         "head_b": "One app.",
         "secondary": "How it works",
-        "story_title": "One app for every chat.",
-        "story_sub": "Everything you already use, in one place, the way you like it.",
+        "story_title": "Everything your apps do.",
+        "story_sub": "In one place, for every network.",
         "story": [
-            ("One inbox", "Every chat from every network in one list. Filter by network, sort into folders, search everything at once.", "inbox"),
-            ("Each network keeps its look", "Snapchat looks like Snapchat, WhatsApp like WhatsApp. Or give them all Mosaik's own look.", "chat"),
-            ("Several accounts", "Personal and work side by side, on every network, each with its own list.", "accounts"),
-            ("Ghost mode", "Read without read receipts, type without \"typing…\". With Premium, stories and Snaps unseen too.", "ghost-mode"),
+            ("One inbox", "Every chat from every network in one list. Filter by network, sort into folders, and search all your messages at once.", "inbox"),
+            ("More than messages", "Voice and video calls, voice messages, Snaps, stories and reels. What each network does, without leaving Mosaik.", "chat"),
+            ("Multi-account", "Personal and work side by side on all your networks. Everything in one list, or one account at a time.", "accounts"),
+            ("Ghost mode", "Read without sending \"Seen\" and type without showing \"typing…\". With Premium, watch stories and open Snaps unseen.", "ghost-mode"),
         ],
-        "statement_a": "Local.",
-        "statement_b": "No server in the middle reads your messages. They go from your phone to the network, and nowhere else.",
+        "statement_a": "Your messages stay yours.",
+        "statement_b": "Mosaik has no messaging server. Everything goes straight from your phone to each network.",
         "facts": [
-            ("On your phone", "Mosaik talks to each network straight from your phone. Messages are stored only there, encrypted."),
-            ("Source on GitHub", "Every line of Mosaik can be read, built and checked by anyone."),
-            ("No ads, no trackers", "Nothing in Mosaik shows ads or follows what you do."),
-            ("Checked downloads", "Every APK is signed with the same key and comes with its SHA-256."),
+            ("Stored on your phone", "Your messages are kept only on your phone, encrypted."),
+            ("Hidden chats", "With Extra Privacy, move chats into a private space that nothing in the app shows. It opens with your own gesture and your phone's lock."),
+            ("No ads", "No ads and no third-party trackers. Only anonymous usage counts, which you can turn off."),
+            ("Open source", "Anyone can read Mosaik's code on GitHub and build the app themselves."),
         ],
         "networks_line": "Works with",
-        "final_a": "Ready when you are.",
-        "final_b": "Free, in under a minute.",
+        "final_a": "Try Mosaik.",
+        "final_b": "Free, and set up in a minute.",
         "networks_title": "Works with",
         "plans_title": "Free, with optional plans",
         "plans": [
             ("Free", "Every network, chats, calls and search, one account per network, no ads."),
             ("Plus", "CHF 5.90 a month or CHF 49 a year: up to 3 accounts per network, scheduled messages, reminders, read without being seen."),
             ("Premium", "CHF 9.90 a month or CHF 89 a year: unlimited accounts, full ghost mode, saving media, voice messages to text, statistics."),
-            ("Extra Privacy", "CHF 12.90 a month or CHF 119 a year: everything in Premium, links and photos cleaned of trackers, locked chats."),
+            ("Extra Privacy", "CHF 12.90 a month or CHF 119 a year: everything in Premium, hidden and locked chats, links and photos cleaned of trackers, no usage counts."),
         ],
         "plans_note": "Plans are bought inside the app. Prices may change; the app shows the current ones.",
         "disclaimer": (
@@ -100,31 +100,37 @@ T = {
         "faq_description": "Answers about Mosaik, the Android app for WhatsApp, Instagram, Snapchat, Telegram, Discord, Signal, Messenger and TikTok: price, privacy, installation, accounts.",
         "faq": [
             ("What is Mosaik?",
-             "Mosaik is an Android app that brings your messages from WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok into one inbox. You read and answer every chat without switching apps."),
+             "Mosaik is an Android app that brings WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok into one inbox. You chat, call, send Snaps and watch stories on all your accounts without switching apps, with a ghost mode to read unseen."),
             ("Which messaging apps does Mosaik support?",
              "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok. You can connect one or all of them."),
-            ("Can I use WhatsApp, Instagram and Snapchat in the same app?",
-             "Yes. That is what Mosaik is for: your WhatsApp, Instagram and Snapchat chats, and those of the other networks you connect, show up in the same list, and each chat opens in the look of its network."),
             ("Is Mosaik free?",
              "Yes. The free version has every network, one account per network and no ads. Optional plans add features: Plus (CHF 5.90 a month or CHF 49 a year), Premium (CHF 9.90 a month or CHF 89 a year) and Extra Privacy (CHF 12.90 a month or CHF 119 a year)."),
             ("Can Mosaik read my messages?",
-             "No. Mosaik connects to each network directly from your phone, as the network's own app or website does. Your messages are stored only on your phone. Mosaik has no messaging server, so it never receives, reads or keeps your messages."),
-            ("Where are my messages stored?",
-             "In Mosaik's private storage on your phone, encrypted. Mosaik's only server is the licence server for paid plans; it never receives messages."),
-            ("Is Mosaik safe to use?",
-             "Your messages stay between your phone and each network, and Mosaik's source code can be read on GitHub. Networks don't officially support third-party apps, so in rare cases a network may limit an account that uses one. If an account matters a lot to you, try Mosaik with a secondary account first."),
-            ("Can my account be banned for using Mosaik?",
-             "It is rare, but possible: networks don't support unofficial apps and may limit an account that uses one. Mosaik connects the way each network's web or desktop client does, to keep that risk low. Use a secondary account if yours matters a lot to you."),
+             "No. Mosaik connects to each network straight from your phone, like the network's own app. It has no messaging server: your messages never reach Mosaik, they are stored only on your phone."),
             ("Can I use several accounts of the same network?",
              "Yes, with a plan: up to 3 accounts per network with Plus, and as many as you like with Premium and Extra Privacy. The free version has one account per network."),
             ("Can I read messages without the sender knowing?",
-             "Yes, with Plus or Premium. Ghost mode hides read receipts and \"typing…\" on WhatsApp, Instagram, Snapchat, Telegram and Discord. Premium also watches stories unseen and opens Snaps and view-once media without telling the sender."),
+             "Yes. With Plus, ghost mode hides read receipts and \"typing…\" on WhatsApp, Instagram, Snapchat, Telegram and Discord. With Premium, you also stay offline, watch stories unseen and open Snaps and view-once media without the sender being told."),
+            ("Can I make calls with Mosaik?",
+             "Yes: voice and video calls on WhatsApp, and voice calls on Instagram, Messenger, Telegram and Discord, free."),
+            ("Can I hide private chats?",
+             "Yes, with Extra Privacy. Lock chats one by one, or move them into a private space: nothing in the app shows it exists, and it opens only with a gesture you choose and your phone's lock (fingerprint, face or code)."),
+            ("Can I schedule messages?",
+             "Yes, with Plus: scheduled messages, reminders, quick replies, and follow-ups that show who is waiting for your answer."),
+            ("Can I use WhatsApp, Instagram and Snapchat in the same app?",
+             "Yes. Your WhatsApp, Instagram and Snapchat chats, and those of every other network you connect, are in the same list, and you answer them from there."),
+            ("Where are my messages stored?",
+             "In Mosaik's private storage on your phone, encrypted. Mosaik's only server is the licence server for paid plans; it never receives messages."),
+            ("Is Mosaik safe to use?",
+             "Your messages go only between your phone and each network, and anyone can check Mosaik's code on GitHub. One thing to know: networks don't support third-party apps, and in rare cases one may limit an account that uses Mosaik. Try it with a secondary account first if yours matters a lot."),
+            ("Can my account be banned for using Mosaik?",
+             "It is rare, but possible: networks don't support unofficial apps. Mosaik connects like each network's web or desktop version to keep the risk low. Use a secondary account if yours matters a lot."),
             ("How do I install Mosaik?",
-             "Download the APK from this page or from the GitHub releases, open it on your phone and allow the install when Android asks. Mosaik needs Android 10 or newer on a 64-bit phone. Then connect the networks you use from Mosaik's settings."),
+             "Download the APK from this page, open it on your phone and allow the install when Android asks. Then sign in to your networks. Mosaik needs Android 10 or newer on a 64-bit phone."),
             ("Is Mosaik on Google Play?",
-             "Not yet. For now Mosaik is installed from its APK, published on GitHub. Mosaik offers its next versions itself, in Settings, About Mosaik."),
+             "Not yet. Mosaik is installed from this page, and the app offers its new versions itself (Settings, About Mosaik)."),
             ("How do I know the APK is genuine?",
-             "Download it only from this page or from github.com/kota-zo/Mosaik. Each release lists the APK's SHA-256, which you can compare with the file you downloaded."),
+             "Download it only from this page or from github.com/kota-zo/Mosaik. Android itself refuses an update signed by anyone else, and each release lists the APK's SHA-256 for those who want to check."),
             ("Is Mosaik open source?",
              "Mosaik's source code is public on GitHub, under the PolyForm Shield License 1.0.0: you may read it, build it, change it and reuse it for any purpose, except to make a product that competes with Mosaik."),
             ("Can I get Premium for free?",
@@ -132,7 +138,7 @@ T = {
             ("Is there a Mosaik for iPhone or computer?",
              "Mosaik is for Android. A version for Linux and Windows computers is being built. There is no iPhone version."),
             ("Is Mosaik like Beeper?",
-             "Both bring several messaging networks into one app. Mosaik is independent and needs no Mosaik account and no server in between: it runs on your Android phone, connects to each network itself and keeps your messages there."),
+             "Both bring several messaging networks into one app. Mosaik needs no Mosaik account and no server in between: it runs on your phone, connects to each network itself and keeps your messages there."),
             ("Which languages is Mosaik in?",
              "English, French, German, Spanish, Italian and Portuguese."),
             ("Is Mosaik made by Meta, WhatsApp or Snapchat?",
@@ -141,7 +147,7 @@ T = {
              "In the app: Settings, Report a problem or Suggest an idea. Or on Mosaik's Discord server."),
         ],
         "privacy_title": "Mosaik and your privacy",
-        "privacy_description": "How Mosaik handles your data: messages stay on your phone, no messaging server, no ads, no trackers.",
+        "privacy_description": "How Mosaik handles your data: messages stay on your phone, no messaging server, no ads, no third-party trackers.",
         "privacy": [
             ("Your messages stay on your phone",
              "Mosaik connects to each network directly from your phone, as the network's own app or website would. Messages, contacts, photos, calls, logins and encryption keys go only between your phone and that network, and are stored only on your phone."),
@@ -151,8 +157,8 @@ T = {
              "When you connect an account, Mosaik sends that network what its own app would: your login, what you send, and read receipts and online status unless ghost mode hides them. Each network handles this under its own privacy policy."),
             ("What Mosaik receives",
              "Only for paid plans: your licence key, the plan and its end date, the e-mail address Stripe gives for the payment, and a random install code. Payments are handled by Stripe; Mosaik never sees card numbers. If you choose to send a problem report or an idea, Mosaik receives what you wrote. Anonymous usage counts (how many people use which screen, never what they write) can be turned off in Settings."),
-            ("No ads, no trackers",
-             "Mosaik shows no ads and contains no advertising or tracking libraries. Messages, contacts and photos are never collected."),
+            ("No ads, no third-party trackers",
+             "Mosaik shows no ads and contains no advertising or tracking libraries. Its only usage counts are its own and anonymous; they can be turned off in Settings, and there are none with Extra Privacy. Messages, contacts and photos are never collected."),
         ],
         "privacy_full": "The full privacy policy:",
         "privacy_link": "Privacy policy",
@@ -171,11 +177,11 @@ T = {
         "tagline": "Tous vos messages. Une seule app.",
         "lead": (
             "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal et TikTok dans une seule "
-            "boîte de réception sur Android. Chaque réseau garde son style, ou tous prennent celui de Mosaik. "
-            "Vos messages vont de votre téléphone au réseau, et nulle part ailleurs."
+            "boîte de réception, avec tous vos comptes. Appels, Snaps et stories compris. Vos messages vont "
+            "directement de votre téléphone à chaque réseau."
         ),
         "download": "Télécharger pour Android",
-        "download_note": "Gratuit · Android 10 ou plus récent · téléphone 64 bits",
+        "download_note": "Gratuit · Android 10 ou plus récent, 64 bits",
         "loading": "Recherche de la dernière version…",
         "version": "Version {v} · {size} Mo",
         "source": "Code source",
@@ -185,36 +191,36 @@ T = {
         "nav_lang": "English",
         "screens_title": "Aperçu",
         "video_title": "Mosaik en quelques secondes",
-        "eyebrow": "Android · Gratuit · Code source sur GitHub",
+        "eyebrow": "Open source · Aucun serveur de messagerie",
         "head_a": "Tous vos messages.",
         "head_b": "Une seule app.",
         "secondary": "Comment ça marche",
-        "story_title": "Une app pour toutes vos discussions.",
-        "story_sub": "Tout ce que vous utilisez déjà, au même endroit, comme vous l'aimez.",
+        "story_title": "Tout ce que font vos apps.",
+        "story_sub": "Au même endroit, pour chaque réseau.",
         "story": [
-            ("Une seule boîte", "Toutes les discussions de tous les réseaux dans une liste. Filtrez par réseau, rangez dans des dossiers, cherchez partout à la fois.", "inbox"),
-            ("Chaque réseau garde son style", "Snapchat ressemble à Snapchat, WhatsApp à WhatsApp. Ou donnez-leur à tous le style de Mosaik.", "chat"),
-            ("Plusieurs comptes", "Perso et travail côte à côte, sur chaque réseau, chacun avec sa liste.", "accounts"),
-            ("Mode fantôme", "Lire sans accusé de lecture, écrire sans « en train d'écrire ». Avec Premium, stories et Snaps sans être vu.", "ghost-mode"),
+            ("Une seule boîte", "Toutes les discussions de tous les réseaux dans une liste. Filtrez par réseau, rangez en dossiers, et cherchez dans tous vos messages à la fois.", "inbox"),
+            ("Bien plus que des messages", "Appels audio et vidéo, messages vocaux, Snaps, stories et reels. Ce que fait chaque réseau, sans quitter Mosaik.", "chat"),
+            ("Multi-compte", "Perso et travail côte à côte sur tous vos réseaux. Tout dans une liste, ou un compte à la fois.", "accounts"),
+            ("Mode fantôme", "Lisez sans envoyer « Vu » et écrivez sans afficher « en train d'écrire ». Avec Premium, regardez les stories et ouvrez les Snaps sans être vu.", "ghost-mode"),
         ],
-        "statement_a": "Local.",
-        "statement_b": "Aucun serveur au milieu ne lit vos messages. Ils vont de votre téléphone au réseau, et nulle part ailleurs.",
+        "statement_a": "Vos messages restent à vous.",
+        "statement_b": "Mosaik n'a aucun serveur de messagerie. Tout va directement de votre téléphone à chaque réseau.",
         "facts": [
-            ("Sur votre téléphone", "Mosaik parle à chaque réseau directement depuis votre téléphone. Les messages ne sont enregistrés que là, chiffrés."),
-            ("Code source sur GitHub", "Chaque ligne de Mosaik peut être lue, compilée et vérifiée par tous."),
-            ("Pas de pub, pas de traceur", "Rien dans Mosaik n'affiche de publicité ni ne suit ce que vous faites."),
-            ("Téléchargements vérifiables", "Chaque APK est signé avec la même clé et donné avec son SHA-256."),
+            ("Gardés sur votre téléphone", "Vos messages ne sont enregistrés que sur votre téléphone, chiffrés."),
+            ("Discussions cachées", "Avec Extra Privacy, mettez des discussions dans un espace privé que rien ne montre dans l'app. Il s'ouvre avec votre propre geste et le verrou de votre téléphone."),
+            ("Sans publicité", "Aucune publicité, aucun traceur tiers. Seulement des statistiques d'usage anonymes, que vous pouvez couper."),
+            ("Open source", "Tout le monde peut lire le code de Mosaik sur GitHub et compiler l'app soi-même."),
         ],
         "networks_line": "Fonctionne avec",
-        "final_a": "Prêt quand vous l'êtes.",
-        "final_b": "Gratuit, en moins d'une minute.",
+        "final_a": "Essayez Mosaik.",
+        "final_b": "Gratuit, et prêt en une minute.",
         "networks_title": "Fonctionne avec",
         "plans_title": "Gratuit, avec des offres en option",
         "plans": [
             ("Gratuit", "Tous les réseaux, discussions, appels et recherche, un compte par réseau, sans publicité."),
             ("Plus", "5,90 CHF par mois ou 49 CHF par an : jusqu'à 3 comptes par réseau, messages programmés, rappels, lire sans être vu."),
             ("Premium", "9,90 CHF par mois ou 89 CHF par an : comptes illimités, mode fantôme complet, enregistrement des médias, messages vocaux en texte, statistiques."),
-            ("Extra Privacy", "12,90 CHF par mois ou 119 CHF par an : tout Premium, liens et photos nettoyés des traceurs, discussions verrouillées."),
+            ("Extra Privacy", "12,90 CHF par mois ou 119 CHF par an : tout Premium, discussions cachées et verrouillées, liens et photos nettoyés des traceurs, aucune statistique d'usage."),
         ],
         "plans_note": "Les offres s'achètent dans l'app. Les prix peuvent changer ; l'app affiche les prix actuels.",
         "disclaimer": (
@@ -229,31 +235,37 @@ T = {
         "faq_description": "Réponses sur Mosaik, l'app Android pour WhatsApp, Instagram, Snapchat, Telegram, Discord, Signal, Messenger et TikTok : prix, confidentialité, installation, comptes.",
         "faq": [
             ("Qu'est-ce que Mosaik ?",
-             "Mosaik est une app Android qui réunit vos messages WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal et TikTok dans une seule boîte de réception. Vous lisez et répondez à toutes vos discussions sans changer d'app."),
+             "Mosaik est une app Android qui réunit WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal et TikTok dans une seule boîte de réception. Vous discutez, appelez, envoyez des Snaps et regardez les stories sur tous vos comptes sans changer d'app, avec un mode fantôme pour lire sans être vu."),
             ("Quelles messageries Mosaik prend-il en charge ?",
              "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal et TikTok. Vous pouvez en connecter un seul ou tous."),
-            ("Peut-on utiliser WhatsApp, Instagram et Snapchat dans la même app ?",
-             "Oui. C'est le but de Mosaik : vos discussions WhatsApp, Instagram et Snapchat, et celles des autres réseaux connectés, apparaissent dans la même liste, et chaque discussion s'ouvre avec le style de son réseau."),
             ("Mosaik est-il gratuit ?",
              "Oui. La version gratuite a tous les réseaux, un compte par réseau et aucune publicité. Des offres en option ajoutent des fonctions : Plus (5,90 CHF par mois ou 49 CHF par an), Premium (9,90 CHF par mois ou 89 CHF par an) et Extra Privacy (12,90 CHF par mois ou 119 CHF par an)."),
             ("Mosaik peut-il lire mes messages ?",
-             "Non. Mosaik se connecte à chaque réseau directement depuis votre téléphone, comme l'app ou le site du réseau. Vos messages sont enregistrés uniquement sur votre téléphone. Mosaik n'a pas de serveur de messagerie : il ne reçoit, ne lit et ne garde jamais vos messages."),
-            ("Où sont enregistrés mes messages ?",
-             "Dans l'espace privé de Mosaik sur votre téléphone, chiffrés. Le seul serveur de Mosaik est celui des licences pour les offres payantes ; il ne reçoit jamais de messages."),
-            ("Mosaik est-il sûr ?",
-             "Vos messages restent entre votre téléphone et chaque réseau, et le code source de Mosaik est lisible sur GitHub. Les réseaux n'acceptent pas officiellement les apps tierces : dans de rares cas, un réseau peut limiter un compte qui en utilise une. Si un compte compte beaucoup pour vous, essayez d'abord Mosaik avec un compte secondaire."),
-            ("Mon compte peut-il être banni si j'utilise Mosaik ?",
-             "C'est rare, mais possible : les réseaux n'acceptent pas les apps non officielles et peuvent limiter un compte qui en utilise une. Mosaik se connecte comme le client web ou ordinateur de chaque réseau, pour garder ce risque faible. Utilisez un compte secondaire si le vôtre compte beaucoup pour vous."),
+             "Non. Mosaik se connecte à chaque réseau directement depuis votre téléphone, comme l'app du réseau. Il n'a pas de serveur de messagerie : vos messages n'arrivent jamais chez Mosaik, ils ne sont enregistrés que sur votre téléphone."),
             ("Peut-on avoir plusieurs comptes du même réseau ?",
              "Oui, avec une offre : jusqu'à 3 comptes par réseau avec Plus, autant que vous voulez avec Premium et Extra Privacy. La version gratuite a un compte par réseau."),
             ("Peut-on lire les messages sans que l'autre le sache ?",
-             "Oui, avec Plus ou Premium. Le mode fantôme masque les accusés de lecture et « en train d'écrire » sur WhatsApp, Instagram, Snapchat, Telegram et Discord. Premium permet aussi de regarder les stories sans être vu et d'ouvrir les Snaps et les médias à vue unique sans prévenir l'expéditeur."),
+             "Oui. Avec Plus, le mode fantôme masque les accusés de lecture et « en train d'écrire » sur WhatsApp, Instagram, Snapchat, Telegram et Discord. Avec Premium, vous restez aussi hors ligne, regardez les stories sans être vu et ouvrez les Snaps et les médias à vue unique sans que l'expéditeur soit prévenu."),
+            ("Peut-on appeler avec Mosaik ?",
+             "Oui : appels audio et vidéo sur WhatsApp, et appels audio sur Instagram, Messenger, Telegram et Discord, gratuitement."),
+            ("Peut-on cacher des discussions privées ?",
+             "Oui, avec Extra Privacy. Verrouillez des discussions une par une, ou mettez-les dans un espace privé : rien dans l'app ne montre qu'il existe, et il ne s'ouvre qu'avec un geste que vous choisissez et le verrou de votre téléphone (empreinte, visage ou code)."),
+            ("Peut-on programmer des messages ?",
+             "Oui, avec Plus : messages programmés, rappels, réponses rapides, et relances qui montrent qui attend votre réponse."),
+            ("Peut-on utiliser WhatsApp, Instagram et Snapchat dans la même app ?",
+             "Oui. Vos discussions WhatsApp, Instagram et Snapchat, et celles de tous les autres réseaux connectés, sont dans la même liste, et vous y répondez depuis là."),
+            ("Où sont enregistrés mes messages ?",
+             "Dans l'espace privé de Mosaik sur votre téléphone, chiffrés. Le seul serveur de Mosaik est celui des licences pour les offres payantes ; il ne reçoit jamais de messages."),
+            ("Mosaik est-il sûr ?",
+             "Vos messages passent seulement entre votre téléphone et chaque réseau, et tout le monde peut vérifier le code de Mosaik sur GitHub. À savoir : les réseaux n'acceptent pas les apps tierces, et dans de rares cas l'un d'eux peut limiter un compte qui utilise Mosaik. Essayez d'abord avec un compte secondaire si le vôtre est important."),
+            ("Mon compte peut-il être banni si j'utilise Mosaik ?",
+             "C'est rare, mais possible : les réseaux n'acceptent pas les apps non officielles. Mosaik se connecte comme la version web ou ordinateur de chaque réseau pour garder ce risque faible. Utilisez un compte secondaire si le vôtre est important."),
             ("Comment installer Mosaik ?",
-             "Téléchargez l'APK depuis cette page ou depuis les releases GitHub, ouvrez-le sur votre téléphone et autorisez l'installation quand Android le demande. Mosaik demande Android 10 ou plus récent sur un téléphone 64 bits. Connectez ensuite vos réseaux depuis les réglages de Mosaik."),
+             "Téléchargez l'APK depuis cette page, ouvrez-le sur votre téléphone et autorisez l'installation quand Android le demande. Connectez-vous ensuite à vos réseaux. Mosaik demande Android 10 ou plus récent sur un téléphone 64 bits."),
             ("Mosaik est-il sur Google Play ?",
-             "Pas encore. Pour l'instant, Mosaik s'installe avec son APK, publié sur GitHub. Mosaik propose lui-même ses nouvelles versions, dans Réglages, À propos de Mosaik."),
+             "Pas encore. Mosaik s'installe depuis cette page, et l'app propose elle-même ses nouvelles versions (Réglages, À propos de Mosaik)."),
             ("Comment savoir si l'APK est authentique ?",
-             "Téléchargez-le seulement depuis cette page ou depuis github.com/kota-zo/Mosaik. Chaque release donne le SHA-256 de l'APK, à comparer avec le fichier téléchargé."),
+             "Téléchargez-le seulement depuis cette page ou depuis github.com/kota-zo/Mosaik. Android refuse de lui-même une mise à jour signée par quelqu'un d'autre, et chaque release donne le SHA-256 de l'APK pour qui veut vérifier."),
             ("Mosaik est-il open source ?",
              "Le code source de Mosaik est public sur GitHub, sous licence PolyForm Shield 1.0.0 : vous pouvez le lire, le compiler, le modifier et le réutiliser pour tout usage, sauf pour faire un produit concurrent de Mosaik."),
             ("Peut-on avoir Premium gratuitement ?",
@@ -261,7 +273,7 @@ T = {
             ("Y a-t-il Mosaik pour iPhone ou ordinateur ?",
              "Mosaik est fait pour Android. Une version pour ordinateurs Linux et Windows est en préparation. Il n'y a pas de version iPhone."),
             ("Mosaik est-il comme Beeper ?",
-             "Les deux réunissent plusieurs messageries dans une app. Mosaik est indépendant et ne demande ni compte Mosaik ni serveur au milieu : il tourne sur votre téléphone Android, se connecte lui-même à chaque réseau et y garde vos messages."),
+             "Les deux réunissent plusieurs messageries dans une app. Mosaik ne demande ni compte Mosaik ni serveur au milieu : il tourne sur votre téléphone, se connecte lui-même à chaque réseau et y garde vos messages."),
             ("En quelles langues est Mosaik ?",
              "Français, anglais, allemand, espagnol, italien et portugais."),
             ("Mosaik est-il fait par Meta, WhatsApp ou Snapchat ?",
@@ -270,7 +282,7 @@ T = {
              "Dans l'app : Réglages, Signaler un problème ou Proposer une idée. Ou sur le serveur Discord de Mosaik."),
         ],
         "privacy_title": "Mosaik et votre vie privée",
-        "privacy_description": "Comment Mosaik traite vos données : messages sur votre téléphone, pas de serveur de messagerie, pas de publicité, pas de traceur.",
+        "privacy_description": "Comment Mosaik traite vos données : messages sur votre téléphone, pas de serveur de messagerie, pas de publicité, pas de traceur tiers.",
         "privacy": [
             ("Vos messages restent sur votre téléphone",
              "Mosaik se connecte à chaque réseau directement depuis votre téléphone, comme l'app ou le site du réseau. Messages, contacts, photos, appels, identifiants et clés de chiffrement passent seulement entre votre téléphone et ce réseau, et ne sont enregistrés que sur votre téléphone."),
@@ -280,8 +292,8 @@ T = {
              "Quand vous connectez un compte, Mosaik envoie à ce réseau ce que son app enverrait : vos identifiants, ce que vous envoyez, et les accusés de lecture et le statut en ligne sauf si le mode fantôme les masque. Chaque réseau les traite selon sa propre politique."),
             ("Ce que reçoit Mosaik",
              "Seulement pour les offres payantes : votre clé de licence, l'offre et sa date de fin, l'adresse e-mail donnée par Stripe pour le paiement, et un code d'installation tiré au hasard. Les paiements passent par Stripe ; Mosaik ne voit jamais les numéros de carte. Si vous choisissez d'envoyer un signalement ou une idée, Mosaik reçoit ce que vous avez écrit. Les statistiques d'usage anonymes (combien de personnes utilisent quel écran, jamais ce qu'elles écrivent) se désactivent dans les réglages."),
-            ("Pas de publicité, pas de traceur",
-             "Mosaik n'affiche aucune publicité et ne contient aucune bibliothèque de publicité ou de suivi. Les messages, contacts et photos ne sont jamais collectés."),
+            ("Pas de publicité, pas de traceur tiers",
+             "Mosaik n'affiche aucune publicité et ne contient aucune bibliothèque de publicité ou de suivi. Ses seules statistiques d'usage sont les siennes et anonymes ; elles se coupent dans les réglages, et il n'y en a aucune avec Extra Privacy. Les messages, contacts et photos ne sont jamais collectés."),
         ],
         "privacy_full": "La politique de confidentialité complète :",
         "privacy_link": "Politique de confidentialité",
@@ -429,7 +441,7 @@ def caption(t: dict, name: str) -> str:
 def device(t: dict, depth: int, names: list, cls: str = "") -> str:
     r = rel(depth)
     imgs = "".join(
-        f'<img src="{r}assets/screens/{n}.webp" alt="{e(caption(t, n))}" width="540" height="960" data-screen="{n}"{" class=\"on\"" if i == 0 else ""}{"" if i == 0 else " loading=\"lazy\""}>'
+        f'<img src="{r}assets/screens/{n}.webp" alt="{e(caption(t, n))}" width="{SCREEN_W}" height="{SCREEN_H}" decoding="async" data-screen="{n}"{" class=\"on\"" if i == 0 else ""}{"" if i == 0 else " loading=\"lazy\""}>'
         for i, n in enumerate(names)
     )
     return f'<div class="device {cls}"><div class="glass">{imgs}</div></div>'
@@ -468,7 +480,7 @@ def home(t: dict) -> str:
         + f"""<main>
 <section class="hero">
 <p class="eyebrow reveal">{e(t['eyebrow'])}</p>
-<h1 class="headline lit" data-lit="top">{words(t['head_a'], False)}{words(t['head_b'], True)}</h1>
+<h1 class="headline lit" data-lit="top">{words(t['head_a'], False)}<span class="keep">{words(t['head_b'], True).rstrip()}</span></h1>
 <p class="lead reveal">{e(t['lead'])}</p>
 <div class="reveal">{download_button(t, '#story')}</div>
 {device(t, depth, ['inbox'], 'hero-device reveal')}
@@ -659,18 +671,79 @@ def stamp(name: str) -> str:
     return hashlib.sha256((OUT / "assets" / name).read_bytes()).hexdigest()[:8]
 
 
+# The phone on the page has a real phone's shape (19.5 by 9, like most Android phones today);
+# the screenshots are 16 by 9. They are made taller where nothing is drawn: every band of
+# rows that is one plain colour across (the black between chats, under the status bar, an
+# empty screen) gets a little higher, so nothing is cropped and nothing is invented.
+SCREEN_W, SCREEN_H = 540, 1170
+
+
+def taller(im):
+    from PIL import Image
+    im = im.convert("RGB")
+    w, h = im.size
+    plain = []
+    for y in range(h):
+        lo, hi = zip(*im.crop((0, y, w, y + 1)).getextrema())
+        plain.append(max(b - a for a, b in zip(lo, hi)) <= 6)
+    runs, y = [], 0
+    while y < h:
+        if plain[y]:
+            start = y
+            while y < h and plain[y]:
+                y += 1
+            if y - start >= 3:
+                runs.append((start, y))
+        else:
+            y += 1
+    extra = round(w * SCREEN_H / SCREEN_W) - h
+    total = sum(b - a for a, b in runs)
+    if extra <= 0 or not total:
+        return im.resize((SCREEN_W, SCREEN_H))
+    # In proportion to each band's height, no band more than doubled while others can grow.
+    size = [b - a for a, b in runs]
+    add = [0] * len(runs)
+    left = extra
+    while left > 0:
+        open_ = [i for i in range(len(runs)) if add[i] < size[i]]
+        if not open_:
+            add[size.index(max(size))] += left
+            break
+        room = sum(size[i] for i in open_)
+        given = 0
+        for i in open_:
+            more = min(left * size[i] // room, size[i] - add[i])
+            add[i] += more
+            given += more
+        if not given:  # what rounding left: a pixel to the biggest band still open
+            add[max(open_, key=lambda i: size[i])] += 1
+            given = 1
+        left -= given
+    out = Image.new("RGB", (w, h + extra))
+    src = dst = 0
+    for (a, b), more in zip(runs, add):
+        out.paste(im.crop((0, src, w, b)), (0, dst))
+        dst += b - src
+        if more:
+            out.paste(im.crop((0, b - 1, w, b)).resize((w, more)), (0, dst))
+            dst += more
+        src = b
+    out.paste(im.crop((0, src, w, h)), (0, dst))
+    return out.resize((SCREEN_W, SCREEN_H)) if out.size != (SCREEN_W, SCREEN_H) else out
+
+
 def webp_copies() -> None:
-    """A WebP copy of each screenshot, about a quarter of the PNG's weight, for the page."""
+    """For the page: each screenshot at the phone's shape, in WebP (a quarter of the PNG)."""
     for n, _ in SCREENS:
         png = OUT / "assets" / "screens" / f"{n}.png"
         webp = png.with_suffix(".webp")
-        if not png.exists() or (webp.exists() and webp.stat().st_mtime >= png.stat().st_mtime):
+        if not png.exists() or (webp.exists() and webp.stat().st_mtime >= max(png.stat().st_mtime, pathlib.Path(__file__).stat().st_mtime)):
             continue
         try:
             from PIL import Image
         except ImportError:
             raise SystemExit(f"{webp.name} is missing or older than {png.name}: install Pillow (pip install pillow)")
-        Image.open(png).save(webp, "WEBP", quality=88, method=6)
+        taller(Image.open(png)).save(webp, "WEBP", quality=88, method=6)
 
 
 def main() -> None:

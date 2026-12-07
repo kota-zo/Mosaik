@@ -33,7 +33,7 @@
   // the next one, held to pause, Escape to close. Each is opened through the engine, which counts
   // the view (or not, in ghost mode) and deletes the file after its last opening.
   import { onDestroy } from "svelte";
-  import { api } from "../../engine/models";
+  import { api, mediaUrlOf } from "../../engine/models";
   import { mediaSrc } from "../../engine/networks";
   import { parse } from "../../engine/transport";
   import { shortTime, t } from "../../i18n";
@@ -91,6 +91,7 @@
       path = r.path;
       isVideo = m.content?.msgtype === "m.video" || /\.(mp4|mov|webm)$/i.test(r.path);
       loading = false;
+      prefetch(i);
       if (!isVideo) {
         // A photo stays its time (Snapchat's timer), or until a click when it has none.
         const ms = Number(m.content?.["com.omnichat.snap"]?.duration_ms) || 0;
@@ -99,6 +100,29 @@
     } catch (e) {
       loading = false;
       error = String(e).includes("already opened") ? t("Opened") : errText(e);
+    }
+  }
+
+  // The next two Snaps come down while this one shows, one after the other (never next to the one
+  // on screen, which would share its bandwidth), and their pictures are decoded: opening them
+  // then finds the file there. Downloading isn't opening: no view is counted.
+  const ahead = new Set<string>();
+  async function prefetch(from: number) {
+    for (const m of snaps.slice(from + 1, from + 3)) {
+      if (ahead.has(m.id)) continue;
+      ahead.add(m.id);
+      const uri = mediaUrlOf(m);
+      if (!uri) continue;
+      try {
+        const p = await api.mediaPath(uri);
+        if (p && m.content?.msgtype !== "m.video" && !/\.(mp4|mov|webm)$/i.test(p)) {
+          const img = new Image();
+          img.src = mediaSrc("file:" + p);
+          await img.decode().catch(() => {});
+        }
+      } catch {
+        ahead.delete(m.id);
+      }
     }
   }
 
