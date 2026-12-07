@@ -58,6 +58,10 @@ jobs:
       - name: whatsapp-rust
         run: tools/fetch-refs.sh
 
+      # The licence notices read the crates offline: they come down first.
+      - name: Crates
+        run: cargo fetch --manifest-path rust/omnicore/Cargo.toml --locked
+
       - name: Keys
         env:
           TELEGRAM_APP_ENV: ${{ secrets.TELEGRAM_APP_ENV }}
