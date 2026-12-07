@@ -1,0 +1,93 @@
+:root {
+  --bg: #0b0b14;
+  --panel: #15152a;
+  --line: #24243f;
+  --text: #ffffff;
+  --dim: #c9c9da;
+  --mute: #8a8aa3;
+  --violet: #6c5ce7;
+  --deep: #3b2f8f;
+  --cyan: #00c2ff;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: radial-gradient(1200px 600px at 50% -200px, rgba(108, 92, 231, 0.35), transparent 70%), var(--bg);
+  color: var(--text);
+  font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+a { color: var(--cyan); text-decoration: none; }
+a:hover { text-decoration: underline; }
+img, video { max-width: 100%; }
+
+.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  max-width: 1080px; margin: 0 auto; padding: 18px 20px;
+}
+.brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; font-size: 19px; }
+.brand:hover { text-decoration: none; }
+.brand img { border-radius: 8px; }
+.top nav { display: flex; gap: 18px; flex-wrap: wrap; }
+.top nav a { color: var(--dim); font-size: 15px; }
+
+main { max-width: 1080px; margin: 0 auto; padding: 0 20px 40px; }
+section { margin: 72px 0; }
+h1, h2, h3 { line-height: 1.2; margin: 0 0 12px; }
+h2 { font-size: 28px; }
+h3 { font-size: 18px; }
+
+.hero { text-align: center; margin-top: 40px; }
+.hero .icon { border-radius: 26px; box-shadow: 0 18px 60px rgba(108, 92, 231, 0.45); }
+.hero h1 { font-size: clamp(34px, 6vw, 56px); margin-top: 24px; letter-spacing: -0.02em; }
+.lead { color: var(--dim); font-size: 19px; max-width: 720px; margin: 0 auto 28px; }
+.small { font-size: 15px; }
+.note { color: var(--mute); font-size: 14px; margin: 8px 0 0; }
+
+.download { display: flex; flex-direction: column; align-items: center; }
+.button {
+  display: inline-flex; align-items: center; gap: 10px;
+  padding: 16px 30px; border-radius: 999px;
+  background: linear-gradient(135deg, var(--violet), var(--cyan));
+  color: #fff; font-weight: 700; font-size: 18px;
+  box-shadow: 0 10px 30px rgba(0, 194, 255, 0.25);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.button:hover { text-decoration: none; transform: translateY(-1px); box-shadow: 0 14px 36px rgba(0, 194, 255, 0.35); }
+.version:empty { display: none; }
+
+.networks { text-align: center; }
+.networks ul { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.networks li { padding: 8px 16px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 15px; }
+
+.screens h2, .video h2, .features h2, .plans h2, .faq h2 { text-align: center; margin-bottom: 28px; }
+.shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; }
+.shots figure { margin: 0; text-align: center; }
+.shots img { width: 100%; height: auto; border-radius: 26px; border: 1px solid var(--line); background: var(--panel); }
+.shots figcaption { color: var(--dim); font-size: 15px; margin-top: 10px; }
+
+.video video { display: block; margin: 0 auto; max-height: 640px; border-radius: 22px; border: 1px solid var(--line); background: #000; }
+
+.features ul, .plans ul { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.features li, .plans li { padding: 22px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); }
+.features p, .plans p { color: var(--dim); margin: 0; font-size: 16px; }
+.plans .note { text-align: center; margin-top: 16px; }
+
+.faq details { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); padding: 14px 18px; margin: 0 auto 10px; max-width: 820px; }
+.faq summary { cursor: pointer; font-weight: 600; }
+.faq details p { color: var(--dim); margin: 10px 0 0; }
+.faq > p { text-align: center; margin-top: 20px; }
+
+.page { max-width: 820px; }
+.page h1 { font-size: 36px; margin: 32px 0 28px; }
+.page article { padding: 20px 0; border-bottom: 1px solid var(--line); }
+.page article h2 { font-size: 20px; margin-bottom: 8px; }
+.page article p { color: var(--dim); margin: 0; }
+.page .download { margin-top: 40px; }
+.center { text-align: center; padding-top: 80px; }
+.center img { border-radius: 22px; }
+
+footer { max-width: 1080px; margin: 0 auto; padding: 32px 20px 48px; border-top: 1px solid var(--line); color: var(--mute); font-size: 14px; }
+footer .links { margin-top: 10px; }
+footer a { color: var(--dim); }

@@ -1,0 +1,62 @@
+[package]
+name = "mosaik-desktop"
+version = "0.2.0"
+edition = "2024"
+publish = false
+description = "Mosaik for Linux and Windows: the Tauri shell around the omnicore engine"
+# Licence: PolyForm Shield 1.0.0 (LICENSE at the repository root). Same rule as the
+# engine: shipped dependencies stay permissive or MPL-2.0.
+
+[[bin]]
+name = "mosaik"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# The engine, as a Rust library: no FFI between the shell and it.
+omnicore = { path = "../../rust/omnicore" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+# Start at login (off unless the user turns it on in Settings).
+tauri-plugin-autostart = "2"
+# Signed updates (minisign), checked against the key in tauri.conf.json.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "zip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+sha2 = "0.10"
+percent-encoding = "2"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
+url = "2"
+# Call audio: the microphone and the speakers (Apache-2.0).
+cpal = "0.15"
+# Voice messages: Opus in Ogg, as the networks take them (BSD-3, the engine's own encoder).
+opus-pure = "0.2"
+# Feed videos (Instagram Reels, TikTok) streamed with the headers their servers want.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+openh264 = "0.9"
+getrandom = "0.2"
+# The vault key in the system keyring: Secret Service on Linux, Credential Manager on Windows.
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Debug builds: line tables for our code only, so the target folder stays a few GB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3.1"

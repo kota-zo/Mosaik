@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="media" path="core/media/" />
+    <files-path name="logs" path="core/logs/" />
+    <files-path name="exports" path="core/exports/" />
+    <files-path name="rs_media" path="core-rs/media/" />
+    <files-path name="rs_logs" path="core-rs/logs/" />
+    <files-path name="rs_exports" path="core-rs/exports/" />
+    <files-path name="rs_export" path="core-rs/export/" />
+    <cache-path name="cache" path="." />
+</paths>

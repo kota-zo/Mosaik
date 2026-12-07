@@ -1,0 +1,6 @@
+# Builds of the engine (rust/omnicore) and of the desktop app (desktop/src-tauri) run below
+# this folder and read this file.
+[env]
+# SQLCipher's crypto: the engine's own provider (rust/omnicore/src/at_rest/sqlcipher.rs) instead
+# of OpenSSL. Without it the build stops (OpenSSL's headers are missing): never a silent change.
+LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=mosaik_sqlcipher_provider"

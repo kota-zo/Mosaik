@@ -1,0 +1,19 @@
+# whatsapp-rust, fetched by tools/fetch-refs.sh; release outputs
+/ref
+/dist/
+# Android build outputs and the engine library
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+/rust/omnicore/target
+# Private: release keys, licence keys, Telegram app ID (never committed)
+/lab/
+# Wrangler (Cloudflare) local state
+.wrangler/
+
+# Reference screenshots of stock apps and Mosaik: private conversations, never commit
+references/
+server/license/wrangler.deploy.toml

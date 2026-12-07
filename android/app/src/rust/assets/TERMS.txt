@@ -1,0 +1,249 @@
+CONDITIONS D'UTILISATION DE MOSAIK
+Version du 7 décembre 2026
+
+(English below.)
+
+1. Objet et éditeur (mentions légales)
+Ces conditions s'appliquent à l'application Mosaik et à ses abonnements Plus et Premium, édités
+par une personne physique établie en Suisse (ci-après « nous »). Son nom, son adresse postale et
+son adresse e-mail figurent dans les mentions légales : https://omnichat-license.mosaik-app.workers.dev/legal
+En installant ou en utilisant Mosaik, vous les acceptez.
+
+2. Ce que fait Mosaik
+Mosaik réunit dans une seule application vos comptes WhatsApp, Instagram, Messenger, Telegram,
+Signal, Discord, TikTok, Snapchat et LinkedIn. L'app se connecte à chaque réseau depuis votre téléphone, avec vos propres comptes.
+Mosaik n'est ni affilié à Meta Platforms, WhatsApp, Instagram, Telegram, Signal, Discord,
+TikTok, Snap Inc. ou LinkedIn,
+ni approuvé par eux ; leurs noms servent seulement à dire à quels réseaux l'app se connecte.
+
+3. Vos comptes sur les réseaux
+Vous restez lié par les conditions de chaque réseau que vous connectez. Ces réseaux n'ont pas
+autorisé Mosaik et peuvent, à tout moment, changer leur fonctionnement, limiter l'accès des
+applications non officielles, ou suspendre un compte qui en utilise une (Discord, par exemple,
+interdit les clients tiers dans ses conditions). Une fonction de Mosaik peut donc cesser de
+fonctionner sans préavis. Vous utilisez Mosaik avec vos comptes sous votre propre
+responsabilité. Nous ne répondons pas d'une suspension ou d'une restriction de compte décidée
+par un réseau.
+
+4. Usage permis
+Vous pouvez utiliser Mosaik pour votre usage personnel, sur vos appareils. Il est interdit
+d'envoyer des messages non sollicités en masse, de harceler, de surveiller une personne d'une
+manière que la loi interdit, d'enfreindre la loi ou les droits d'autrui, de revendre
+l'application ou de contourner la vérification des abonnements.
+
+5. Licence
+Nous vous accordons un droit personnel, non exclusif et non transférable d'utiliser Mosaik.
+Le code de Mosaik est publié sous la licence PolyForm Shield 1.0.0 (affichée dans
+l'application) : ce qu'elle permet (lire le code, le modifier pour soi, le réutiliser dans un
+produit qui ne concurrence pas Mosaik) reste permis. Elle interdit de s'en servir pour un produit
+concurrent, même gratuit, comme une copie de Mosaik republiée ou une autre messagerie unifiée. Les composants de tiers
+sont utilisés sous leurs propres licences (voir « Licences tierces » dans l'application). Les
+abonnements donnent accès aux fonctions payantes de l'application publiée par nous.
+
+6. Abonnements Plus et Premium
+a) Prix. Plus : 5,90 CHF par mois ou 49 CHF par an. Premium : 9,90 CHF par mois ou 89 CHF par an.
+   Les prix affichés au moment de l'achat font foi, taxes comprises le cas échéant.
+b) Conclusion du contrat. Vous choisissez une offre dans l'application, qui ouvre la page de
+   paiement de Stripe. Vous pouvez y vérifier et corriger vos données avant de payer ; le
+   contrat est conclu quand vous confirmez le paiement. Stripe vous envoie une confirmation par
+   e-mail, avec le lien pour gérer ou résilier l'abonnement.
+c) Paiement et renouvellement. Le paiement est traité par Stripe. L'abonnement se renouvelle
+   automatiquement à la fin de chaque période, au prix en vigueur, jusqu'à résiliation.
+d) Résiliation. Vous pouvez résilier à tout moment depuis le lien reçu par e-mail ou en nous
+   écrivant ; l'abonnement reste actif jusqu'à la fin de la période payée.
+e) Essai gratuit. Un essai peut être proposé à certains téléphones. Sauf résiliation avant sa
+   fin, il se transforme en abonnement payant à la date indiquée lors de l'inscription.
+f) Appareils. Une clé de licence peut être utilisée sur 3 téléphones au plus.
+g) Droit de rétractation et remboursement. Pendant les 14 jours qui suivent votre premier achat
+   d'un abonnement, vous pouvez y renoncer en nous écrivant, sans donner de raison : nous vous
+   remboursons alors le montant payé, moins la part qui correspond aux jours déjà écoulés.
+   Ensuite, les sommes versées pour une période commencée ne sont pas remboursées, sauf ce que
+   prévoit l'article 7 ou ce que la loi applicable impose.
+h) Changements de prix. Un changement de prix vous est annoncé au moins 30 jours avant de
+   s'appliquer à votre abonnement ; vous pouvez résilier avant.
+
+6bis. Premium offert et parrainage
+a) Premium d'accueil. Chaque téléphone reçoit une seule fois quelques jours de Premium gratuits
+   (actuellement 3) à la première ouverture de Mosaik, sans inscription ni moyen de paiement.
+   Ils prennent fin seuls, sans se transformer en abonnement.
+b) Parrainage. Chaque utilisateur reçoit un lien d'invitation personnel. Une personne invitée
+   compte quand, sur un téléphone qui n'a jamais utilisé Mosaik avec une invitation, elle a
+   connecté au moins un réseau et ouvert l'app 3 jours différents. Elle reçoit alors des jours
+   de Premium en plus (actuellement 7), et la personne qui l'a invitée en reçoit aussi
+   (actuellement 5). Un téléphone ne compte qu'une fois, et jamais pour son propre lien.
+c) Plafond. Les jours gagnés d'avance sont limités à 365 par personne. Au-delà, une invitation
+   ne rapporte plus de jours jusqu'à ce que le stock baisse. La personne qui invite reçoit des
+   jours pour 6 invitations validées au plus par période de 30 jours (actuellement) ; les
+   personnes invitées au-delà reçoivent quand même leurs jours.
+d) Abonnés. Si vous payez un abonnement, les jours gagnés repoussent d'autant votre prochain
+   prélèvement ; rien n'est remboursé ni crédité en argent.
+e) Nature des jours. Les jours offerts et gagnés sont un avantage gratuit. Ils n'ont aucune
+   valeur en argent, ne sont ni remboursables, ni échangeables, ni cessibles, et ne peuvent pas
+   être convertis en argent ni en un autre avantage. Ils sont valables tant que Mosaik est
+   exploité, et jamais au-delà ; aucun avantage n'est accordé « à vie ».
+f) Modification et fin du programme. Nous pouvons modifier le programme (nombre de jours,
+   plafond, conditions de validation) ou l'arrêter à tout moment, sans préavis ; le changement
+   vaut pour la suite. Les jours déjà accordés restent utilisables jusqu'à leur échéance, sauf
+   abus. Si Mosaik ou le programme s'arrête, aucune compensation n'est due pour les jours
+   offerts ou gagnés, utilisés ou non.
+g) Abus. Les invitations doivent viser de vraies personnes. Des inscriptions créées pour
+   gagner des jours (faux appareils, automatisation, comptes multiples) ne comptent pas, et
+   nous pouvons retirer les jours obtenus ainsi.
+h) Classement et bonus du mois. L'app montre les personnes qui ont fait compter le plus
+   d'invitations, ce mois-ci et depuis le début. Vous n'y apparaissez sous un nom que si vous
+   le choisissez ; sinon vous y figurez sans nom. À la fin de chaque mois civil (UTC), les 3
+   personnes qui ont fait compter le plus d'invitations ce mois-là (au moins une ; à égalité,
+   la première à atteindre ce nombre) reçoivent des jours de Premium en plus (actuellement 30),
+   accordés comme les autres jours gagnés (plafond, abonnés, nature des jours). Ce bonus n'a
+   aucune valeur en argent, peut changer ou s'arrêter comme le reste du programme, et n'est
+   pas accordé pour des invitations abusives.
+
+7. Disponibilité et garantie
+Mosaik est fourni tel quel. Nous faisons de notre mieux pour qu'il fonctionne, mais nous ne
+garantissons pas qu'il fonctionne sans interruption ni erreur, ni qu'un réseau reste accessible.
+Si un réseau devient durablement inaccessible par Mosaik, vous pouvez résilier votre abonnement ;
+si vous l'avez payé à l'année, nous remboursons sur demande la part des mois entiers restants.
+
+8. Responsabilité
+Dans les limites permises par la loi, notre responsabilité est limitée aux dommages directs et
+au montant que vous nous avez payé durant les 12 derniers mois. Nous ne répondons pas de la
+perte de messages ou de données (sauvegardez ce qui compte pour vous), ni des actions des
+réseaux. Ces limites ne s'appliquent pas en cas de faute intentionnelle ou de négligence grave,
+ni aux droits impératifs des consommateurs.
+
+9. Fin de l'utilisation
+Vous pouvez cesser d'utiliser Mosaik à tout moment en le désinstallant. Nous pouvons suspendre
+une licence utilisée en violation de ces conditions, après vous avoir écrit si nous connaissons
+votre adresse.
+
+10. Modifications
+Nous pouvons modifier ces conditions (pour le programme de parrainage, voir aussi l'article
+6bis f). La nouvelle version est publiée dans l'application avec sa
+date ; si elle vous est défavorable, elle vous est annoncée au moins 30 jours à l'avance et vous
+pouvez résilier sans frais.
+
+11. Droit applicable et for
+Ces conditions sont soumises au droit suisse. Le for est au domicile de l'éditeur, sous réserve
+des fors impératifs en faveur des consommateurs (notamment leur domicile). Si vous êtes un
+consommateur domicilié dans l'Union européenne, vous gardez aussi la protection des règles
+impératives de votre pays.
+
+
+--------------------------------------------------------------------------------
+
+MOSAIK TERMS OF USE
+Version of 7 December 2026
+
+1. Scope and publisher (legal notice)
+These terms apply to the Mosaik app and its Plus and Premium subscriptions, published by an
+individual established in Switzerland ("we"). Their name, postal address and e-mail address are in
+the legal notice: https://omnichat-license.mosaik-app.workers.dev/legal
+By installing or using Mosaik you accept them.
+
+2. What Mosaik does
+Mosaik brings your WhatsApp, Instagram, Messenger, Telegram, Signal, Discord, TikTok, Snapchat and
+LinkedIn accounts into one app. It
+connects to each network from your phone, with your own accounts. Mosaik is not affiliated with
+or endorsed by Meta Platforms, WhatsApp, Instagram, Telegram, Signal, Discord, TikTok, Snap
+Inc. or LinkedIn; their names
+are used only to say which networks the app connects to.
+
+3. Your accounts on the networks
+You remain bound by the terms of each network you connect. These networks have not authorised
+Mosaik and may at any time change how they work, limit unofficial apps, or suspend an account
+that uses one (Discord, for example, forbids third-party clients in its terms). A Mosaik feature
+may therefore stop working without notice. You use Mosaik with your accounts at your own risk.
+We are not liable for a suspension or restriction of an account decided by a network.
+
+4. Permitted use
+You may use Mosaik for your personal use, on your devices. You may not send unsolicited bulk
+messages, harass anyone, monitor a person in a way the law forbids, break the law or infringe
+anyone's rights, resell the app or get around the subscription check.
+
+5. Licence
+We grant you a personal, non-exclusive, non-transferable right to use Mosaik. Mosaik's code is
+published under the PolyForm Shield License 1.0.0 (shown in the app): what it allows (reading
+the code, changing it for yourself, reusing it in a product that does not compete with Mosaik)
+remains allowed. It forbids using it for a competing product, even a free one, such as a
+republished copy of Mosaik or another unified messaging app. Third-party components are used under their own licences (see
+"Third-party licenses" in the app). Subscriptions give access to the paid features of the app as
+published by us.
+
+6. Plus and Premium subscriptions
+a) Prices. Plus: CHF 5.90 a month or CHF 49 a year. Premium: CHF 9.90 a month or CHF 89 a year.
+   The prices shown at purchase apply, including taxes where due.
+b) Making the contract. You pick a plan in the app, which opens Stripe's payment page. There you
+   can check and correct your details before paying; the contract is made when you confirm the
+   payment. Stripe emails you a confirmation, with the link to manage or cancel the
+   subscription.
+c) Payment and renewal. Stripe processes the payment. The subscription renews automatically at
+   the end of each period, at the current price, until cancelled.
+d) Cancelling. You may cancel at any time from the link received by email or by writing to us;
+   the subscription stays active until the end of the period paid for.
+e) Free trial. Some phones may be offered a trial. Unless cancelled before it ends, it becomes a
+   paid subscription on the date shown when signing up.
+f) Devices. A licence key can be used on at most 3 phones.
+g) Right of withdrawal and refunds. Within 14 days of your first purchase of a subscription you
+   may withdraw by writing to us, without giving a reason: we then refund the amount paid, less
+   the share for the days already elapsed. After that, amounts paid for a period that has
+   started are not refunded, except as section 7 provides or the applicable law requires.
+h) Price changes. A price change is announced at least 30 days before it applies to your
+   subscription; you may cancel before then.
+
+6a. Free Premium and referrals
+a) Welcome Premium. Each phone receives, once, a few days of free Premium (currently 3) the first
+   time Mosaik is opened, without signing up or giving a payment method. They end by themselves
+   and never turn into a subscription.
+b) Referrals. Each user gets a personal invitation link. An invited person counts when, on a
+   phone that has never used Mosaik with an invitation, they have connected at least one network
+   and opened the app on 3 different days. They then receive extra days of Premium (currently 7),
+   and so does the person who invited them (currently 5). A phone counts only once, and never for
+   its own link.
+c) Cap. Days earned in advance are limited to 365 per person. Beyond that, an invitation brings
+   no more days until the stock goes down. The person who invites gets days for at most 6
+   validated invitations per 30 days (currently); people invited beyond that still get their days.
+d) Subscribers. If you pay for a subscription, the days earned move your next charge back by as
+   much; nothing is refunded or credited in money.
+e) Nature of the days. Free and earned days are a free benefit. They have no cash value, are not
+   refundable, exchangeable or transferable, and cannot be turned into money or another benefit.
+   They are valid as long as Mosaik is operated, and never beyond; no benefit is granted "for
+   life".
+f) Changing or ending the programme. We may change the programme (number of days, cap,
+   validation rules) or end it at any time, without notice; the change applies from then on.
+   Days already granted remain usable until they run out, except in case of abuse. If Mosaik or
+   the programme ends, no compensation is owed for free or earned days, used or not.
+g) Abuse. Invitations must be for real people. Sign-ups made to earn days (fake devices,
+   automation, multiple accounts) do not count, and we may withdraw the days obtained that way.
+h) Leaderboard and monthly bonus. The app shows the people whose invitations counted the most,
+   this month and all time. You appear there under a name only if you choose one; otherwise you
+   are listed without a name. At the end of each calendar month (UTC), the 3 people whose
+   invitations counted the most that month (at least one; on a tie, whoever reached that number
+   first) receive extra days of Premium (currently 30), given like other earned days (cap,
+   subscribers, nature of the days). This bonus has no cash value, may change or end like the
+   rest of the programme, and is not given for abusive invitations.
+
+7. Availability and warranty
+Mosaik is provided as is. We do our best for it to work, but we do not guarantee that it works
+without interruption or error, or that a network stays reachable. If a network becomes lastingly
+unreachable through Mosaik you may cancel your subscription; if you paid yearly, we refund on
+request the share of the full months left.
+
+8. Liability
+As far as the law allows, our liability is limited to direct damage and to the amount you paid
+us in the last 12 months. We are not liable for lost messages or data (back up what matters to
+you), nor for the networks' actions. These limits do not apply to intent or gross negligence, or
+to mandatory consumer rights.
+
+9. Ending use
+You may stop using Mosaik at any time by uninstalling it. We may suspend a licence used in breach
+of these terms, after writing to you if we know your address.
+
+10. Changes
+We may change these terms (for the referral programme, see also section 6a f). The new version is published in the app with its date; if it is less
+favourable to you, it is announced at least 30 days ahead and you may cancel at no cost.
+
+11. Governing law and jurisdiction
+These terms are governed by Swiss law. The courts at the publisher's place of residence have
+jurisdiction, subject to mandatory jurisdictions in favour of consumers (notably their place of
+residence). If you are a consumer living in the European Union, you also keep the protection of
+your country's mandatory rules.

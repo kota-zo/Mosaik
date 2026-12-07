@@ -1,0 +1,144 @@
+[package]
+name = "omnicore"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Omnichat's core: every network in one store, behind one typed API for the apps"
+# Licence: PolyForm Shield 1.0.0 (LICENSE at the repository root). Shipped dependencies must stay
+# permissive or MPL-2.0 (tools/rust-notices.py fails on anything else: no GPL/AGPL/LGPL).
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[build-dependencies]
+# An empty "crypto" library for the link line SQLCipher's build asks for (see build.rs).
+cc = "1"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+# Discord calls: DAVE (MIT) for the end-to-end MLS group, Opus in pure Rust (BSD-3).
+davey = "0.2"
+opus-pure = "0.2"
+# Messenger and Instagram calls: WebRTC to Meta's media server (MIT/Apache, pure-Rust crypto).
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+# WhatsApp (MIT), from ref/whatsapp-rust at the commit pinned in ref-versions.txt.
+whatsapp-rust = { path = "../../ref/whatsapp-rust", default-features = false, features = [
+    "sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native",
+    "voip-mlow", "voip-relay-native",
+] }
+wacore = { path = "../../ref/whatsapp-rust/wacore" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
+uniffi = { version = "0.29", features = ["tokio"] }
+# SQLCipher (BSD-3-Clause), bundled: every database the engine keeps is encrypted with the device's
+# data key (at_rest.rs). Its crypto is the engine's own Rust code (at_rest/sqlcipher.rs, chosen by
+# LIBSQLITE3_FLAGS in .cargo/config.toml), so no OpenSSL is built or linked. whatsapp-rust's
+# store links the same SQLite (one libsqlite3-sys in the tree).
+rusqlite = { version = "0.42", features = ["bundled-sqlcipher"] }
+# The WhatsApp store's connections, keyed as they open (already in the lock through whatsapp-rust).
+diesel = { version = "2.4", default-features = false, features = ["sqlite"] }
+# PBKDF2 for SQLCipher's key derivations (MIT/Apache-2.0, already in the lock).
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+thiserror = "2"
+log = "0.4"
+anyhow = "1"
+grammers-client = "0.12"
+grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
+grammers-mtsender = "0.12"
+grammers-crypto = "0.12"
+num-bigint = "0.5"
+sha1 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json", "cookies"] }
+# The web clients of Instagram, Messenger, Discord and LinkedIn: HTTP over BoringSSL with the
+# TLS ClientHello and HTTP/2 settings of the Chrome named in client_id (chrome_net.rs).
+# wreq, btls and wreq-proto: Apache-2.0; btls-sys: MIT; BoringSSL: Apache-2.0.
+wreq = { version = "0.16.5", default-features = false, features = [
+    "tokio-rt", "webpki-roots", "cookies", "gzip", "brotli", "zstd", "deflate", "json", "form", "query", "multipart", "stream",
+] }
+# Chrome's certificate compression (brotli), which wreq leaves to its user (BSD-3-Clause/MIT).
+brotli = "9"
+qrcode = { version = "0.14", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+getrandom = "0.2"
+tokio-websockets = { version = "0.13.3", features = ["client", "rustls-webpki-roots", "rustls-bring-your-own-connector", "ring", "rand"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rsa = "0.9"
+rand_core = { version = "0.6", features = ["getrandom"] }
+# Messenger encrypted chats: the RNG wacore-libsignal takes (same version, already in the lock).
+rand = "0.10"
+percent-encoding = "2"
+url = "2"
+# The phone's time zone for Discord's x-discord-timezone (MIT/Apache-2.0, already in the lock via chrono).
+iana-time-zone = "0.1"
+ed25519-dalek = "2"
+# Messenger's backup: ristretto255 (Vesta's OPAQUE), X25519 and XEdDSA keys (BSD-3-Clause).
+curve25519-dalek = "4"
+sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+p256 = { version = "0.13", features = ["ecdh", "pkcs8"] }
+base64 = "0.22"
+zeroize = "1"
+aes = "0.9"
+# Telegram calls: AES-256-CTR of the signalling (tgcalls EncryptedConnection), TURN's long-term
+# key (MD5), gzipped signalling messages.
+ctr = "0.10"
+md-5 = "0.10"
+flate2 = "1"
+cbc = { version = "0.2", features = ["alloc"] }
+# "hazmat" for the 8-byte tags of Discord's DAVE frames.
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "hazmat"] }
+# Sealed boxes for the password encryption of Meta's web logins (MIT/Apache-2.0).
+crypto_box = { version = "0.9", features = ["seal"] }
+# Discord calls: the transport cipher Discord falls back to (aead_xchacha20_poly1305_rtpsize).
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+# ML-KEM (libcrux, Apache-2.0): Kyber-1024 pre-keys of Signal linked devices, ML-KEM-768 of the
+# Labyrinth mailbox keys of Messenger backups. Signal: TLS pinned to Signal's own
+# root certificate (chat.signal.org is not signed by a public CA).
+libcrux-ml-kem = { version = "0.0.8", default-features = false, features = ["kyber", "mlkem768", "mlkem1024"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+http = "1"
+# Sealed sender v2 (group messages): AES-256-GCM-SIV (RustCrypto, MIT/Apache-2.0).
+aes-gcm-siv = { version = "0.12.1", default-features = false, features = ["aes", "alloc"] }
+# Signal groups (zero-knowledge group credentials, signal/zk*.rs): ristretto255 with the Lizard
+# encoding of user IDs into points (curve25519-dalek 5, BSD-3-Clause, already in the lock), and
+# the SHA-256 its Lizard decoding hashes with.
+curve25519-dalek-5 = { package = "curve25519-dalek", version = "5.0", features = ["lizard", "alloc", "precomputed-tables"] }
+sha2-11 = { package = "sha2", version = "0.11" }
+subtle = "2.6"
+snow = { version = "0.10", default-features = false, features = ["std", "default-resolver", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+rqrr = "0.11"
+
+# Voice messages to text, on the phone and the computer (whisper.cpp, MIT; its bindings, Unlicense).
+[target.'cfg(any(all(target_os = "android", target_arch = "aarch64"), all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))))'.dependencies]
+whisper-rs = { version = "0.16", default-features = false }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+# The phone's model and Android version for Telegram's session list (MIT/Apache-2.0, in the lock).
+android_system_properties = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+# Test and lab builds stay small on disk (no debug info, no incremental cache: tens of GB otherwise).
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://kota-zo.github.io/Mosaik/sitemap.xml

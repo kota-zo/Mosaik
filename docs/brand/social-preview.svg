@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6C5CE7"/><stop offset="1" stop-color="#00C2FF"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.25" cy="0.5" r="0.6">
+      <stop offset="0" stop-color="#3B2F8F" stop-opacity="0.55"/><stop offset="1" stop-color="#0B0B14" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="640" fill="#0B0B14"/>
+  <rect width="1280" height="640" fill="url(#glow)"/>
+  <g transform="translate(100,170)">
+    <rect width="300" height="300" rx="68" fill="url(#g)"/>
+    <g transform="scale(2.7778) translate(0,0)" transform-origin="0 0">
+      <g transform="translate(0,0)">
+        <path fill="#FFFFFF" fill-opacity="0.5" d="M32,30h32a6,6 0,0 1,6 6v20a6,6 0,0 1,-6 6H42l-10,8v-8a6,6 0,0 1,-6 -6V36a6,6 0,0 1,6 -6z"/>
+        <path fill="#FFFFFF" d="M46,44h32a6,6 0,0 1,6 6v20a6,6 0,0 1,-6 6h-2v8l-10,-8H46a6,6 0,0 1,-6 -6V50a6,6 0,0 1,6 -6z"/>
+        <path fill="#6C5CE7" d="M62,52l8,8l-8,8l-8,-8z"/>
+      </g>
+    </g>
+  </g>
+  <text x="470" y="300" font-family="DejaVu Sans" font-weight="bold" font-size="112" fill="#FFFFFF">Mosaik</text>
+  <text x="474" y="368" font-family="DejaVu Sans" font-size="36" fill="#C9C9DA">All your messages in one Android app</text>
+  <text x="474" y="428" font-family="DejaVu Sans" font-size="23" fill="#8A8AA3">WhatsApp · Instagram · Messenger · Telegram</text>
+  <text x="474" y="462" font-family="DejaVu Sans" font-size="23" fill="#8A8AA3">Signal · Discord · Snapchat · TikTok</text>
+</svg>

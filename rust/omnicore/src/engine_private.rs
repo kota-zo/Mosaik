@@ -1,0 +1,381 @@
+// The private space's API (Extra Privacy): see private_space.rs. Everything here but the
+// knock answers only while a session is open; opening one needs the plan and the way in the
+// user chose. Without the plan the private chats stay where they are, hidden.
+
+use rusqlite::params;
+use serde_json::{Value, json};
+
+use crate::engine::{Engine, EngineError};
+use crate::private_space::{IDLE_CHOICES, conf, same, set_conf, valid_gesture};
+
+type R<T> = Result<T, EngineError>;
+
+fn closed() -> EngineError {
+    EngineError::msg("private space closed")
+}
+
+impl Engine {
+    /// Refuses what concerns a private chat while no session is open: as if the chat didn't exist.
+    pub(crate) fn private_guard(&self, room: &str) -> R<()> {
+        if self.inbox.private.hidden(room) { Err(EngineError::msg("no such chat")) } else { Ok(()) }
+    }
+
+    fn private_session(&self) -> R<()> {
+        if self.inbox.private.open_now() { Ok(()) } else { Err(closed()) }
+    }
+
+    fn gesture(&self) -> Option<String> {
+        conf(&self.inbox.db(), "gesture")
+    }
+}
+
+#[uniffi::export]
+impl Engine {
+    /// Sets the private space up with its way in (see `private_space::valid_gesture`). Extra
+    /// Privacy. Once set up, a new set-up changes nothing (and says nothing about it): the way
+    /// in changes from inside the space only.
+    pub fn private_setup(&self, gesture: String) -> R<()> {
+        self.paid_allowed("private")?;
+        if !valid_gesture(&gesture) {
+            return Err(EngineError::msg("unknown way in"));
+        }
+        if self.gesture().is_none() {
+            set_conf(&self.inbox.db(), "gesture", &gesture)?;
+        }
+        Ok(())
+    }
+
+    /// Whether this is the way in (the app then asks for the phone's authentication).
+    pub fn private_knock(&self, gesture: String) -> bool {
+        self.gesture().is_some_and(|g| same(&g, &gesture))
+    }
+
+    /// Opens a session, after the way in and the phone's authentication. Extra Privacy.
+    pub fn private_open(&self, gesture: String) -> R<()> {
+        if !self.private_knock(gesture) {
+            return Err(closed());
+        }
+        self.paid_allowed("private")?;
+        self.inbox.private.start();
+        Ok(())
+    }
+
+    /// The user is still in the space: the session goes on. False once it has ended.
+    pub fn private_touch(&self) -> bool {
+        self.inbox.private.touch()
+    }
+
+    /// Ends the session (the app left the screen, the user closed the space).
+    pub fn private_close(&self) {
+        self.inbox.private.end();
+    }
+
+    /// The private chats, as `list_rooms` gives chats. Open session only.
+    pub fn private_rooms(&self) -> R<String> {
+        self.private_session()?;
+        self.rooms_json_in("", 0, None, "", true)
+    }
+
+    /// Moves a chat into the private space or back to the inbox. Open session only.
+    pub fn private_move(&self, room_id: String, private: bool) -> R<()> {
+        self.private_session()?;
+        self.paid_allowed("private")?;
+        {
+            let db = self.inbox.db();
+            if private {
+                db.execute("INSERT OR IGNORE INTO private_room (room_id, ts) VALUES (?1, ?2)", params![room_id, crate::inbox::now_ms()])?;
+            } else {
+                db.execute("DELETE FROM private_room WHERE room_id=?", [&room_id])?;
+            }
+        }
+        if private {
+            // The inbox and the computer forget it: told as a deleted chat, before the flag hides
+            // its changes.
+            self.inbox.emit("room_deleted", &room_id, "", "", None);
+            self.inbox.private.set_room(&room_id, true);
+        } else {
+            self.inbox.private.set_room(&room_id, false);
+            self.inbox.emit("room", &room_id, "", "", None);
+        }
+        Ok(())
+    }
+
+    /// The space's settings: `{gesture, notify: "none"|"neutral", idle_secs, idle_choices}`.
+    /// Open session only.
+    pub fn private_settings(&self) -> R<String> {
+        self.private_session()?;
+        Ok(json!({
+            "gesture": self.gesture().unwrap_or_default(),
+            "notify": self.inbox.private.notify(),
+            "idle_secs": self.inbox.private.idle_secs(),
+            "idle_choices": IDLE_CHOICES,
+        })
+        .to_string())
+    }
+
+    /// Changes some of the space's settings (`{gesture?, notify?, idle_secs?}`). Open session only.
+    pub fn set_private_settings(&self, settings_json: String) -> R<()> {
+        self.private_session()?;
+        let v: Value = serde_json::from_str(&settings_json).map_err(|e| EngineError::msg(e.to_string()))?;
+        let db = self.inbox.db();
+        if let Some(g) = v["gesture"].as_str() {
+            if !valid_gesture(g) {
+                return Err(EngineError::msg("unknown way in"));
+            }
+            set_conf(&db, "gesture", g)?;
+        }
+        if let Some(n) = v["notify"].as_str() {
+            let n = if n == "neutral" { "neutral" } else { "none" };
+            set_conf(&db, "notify", n)?;
+            self.inbox.private.set_notify(n);
+        }
+        if let Some(s) = v["idle_secs"].as_u64() {
+            if !IDLE_CHOICES.contains(&s) {
+                return Err(EngineError::msg("unknown delay"));
+            }
+            set_conf(&db, "idle", &s.to_string())?;
+            self.inbox.private.set_idle(s);
+        }
+        Ok(())
+    }
+
+    /// Removes the private space: its chats go back to the inbox, its way in and settings go.
+    /// Open session only (the plan isn't needed to leave).
+    pub fn private_remove(&self) -> R<()> {
+        self.private_session()?;
+        let rooms = self.inbox.private.rooms();
+        {
+            let db = self.inbox.db();
+            db.execute_batch("DELETE FROM private_room; DELETE FROM private_conf;")?;
+        }
+        self.inbox.private.load(&self.inbox.db());
+        self.inbox.private.end();
+        for r in rooms {
+            self.inbox.emit("room", &r, "", "", None);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::Engine;
+    use crate::inbox::{ChangeListener, NewMessage};
+    use crate::premium::with_tier;
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Collect(Mutex<Vec<String>>);
+    impl ChangeListener for Collect {
+        fn on_change(&self, c: String) {
+            self.0.lock().unwrap().push(c);
+        }
+    }
+
+    fn engine() -> (Arc<Engine>, Arc<Collect>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("omnicore-private-{}", crate::engine::session_id()));
+        let sink = Arc::new(Collect::default());
+        let e = Engine::open(dir.to_string_lossy().into(), sink.clone()).unwrap();
+        (e, sink, dir)
+    }
+
+    fn msg<'a>(room: &'a str, id: &'a str, text: &str) -> NewMessage<'a> {
+        NewMessage { room, remote_id: id, remote_sender: "33611111111@s.whatsapp.net", mine: false, ts: crate::inbox::now_ms(), content: json!({ "msgtype": "m.text", "body": text }), status: "", live: true }
+    }
+
+    fn ids(list: &str) -> Vec<String> {
+        serde_json::from_str::<Vec<Value>>(list).unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn private_chats_stay_out_of_everything_else() {
+        let (e, sink, dir) = engine();
+        let (secret, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33611111111@s.whatsapp.net", true, "Secret");
+        let (open, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33622222222@s.whatsapp.net", true, "Open");
+        e.inbox.add_message("whatsapp", msg(&secret, "s1", "rendezvous caché"));
+        e.inbox.add_message("whatsapp", msg(&open, "o1", "rendezvous public"));
+        with_tier("privacy", || {
+            // Set up, then a wrong way in and a right one.
+            assert!(e.private_setup("nope".into()).is_err());
+            e.private_setup("row:about".into()).unwrap();
+            // A second set-up changes nothing.
+            e.private_setup("title".into()).unwrap();
+            assert!(!e.private_knock("title".into()));
+            assert!(e.private_knock("row:about".into()));
+            assert!(e.private_open("title".into()).is_err());
+            assert!(e.private_rooms().is_err());
+            e.private_open("row:about".into()).unwrap();
+            e.private_move(secret.clone(), true).unwrap();
+            assert_eq!(ids(&e.private_rooms().unwrap()), vec![secret.clone()]);
+            e.private_close();
+        });
+        // Closed: nowhere outside, nothing readable.
+        let all = ids(&e.list_rooms(String::new(), 0, false).unwrap());
+        assert!(all.contains(&open) && !all.contains(&secret));
+        assert_eq!(e.get_room(secret.clone()).unwrap(), "{}");
+        assert!(e.timeline(secret.clone(), 0, 20).is_err());
+        assert!(e.room_info(secret.clone()).is_err());
+        assert!(e.export_chat(secret.clone()).is_err());
+        let found = e.search("rendezvous".into(), 50).unwrap();
+        assert!(found.contains(&open) && !found.contains(&secret), "{found}");
+        let found = e.search_messages("rendezvous".into(), String::new(), 0, 50).unwrap();
+        assert!(found.contains(&open) && !found.contains(&secret), "{found}");
+        assert!(e.search_messages("rendezvous".into(), secret.clone(), 0, 50).is_err());
+        assert!(e.search("Secret".into(), 50).unwrap() == "[]");
+        // A new message: no change names the chat; by default not even a neutral one.
+        sink.0.lock().unwrap().clear();
+        e.inbox.add_message("whatsapp", msg(&secret, "s2", "encore"));
+        assert!(sink.0.lock().unwrap().iter().all(|c| !c.contains(&secret)), "{:?}", sink.0.lock().unwrap());
+        assert!(!sink.0.lock().unwrap().iter().any(|c| c.contains("private_notify")));
+        // Neutral notifications, set inside the space.
+        with_tier("privacy", || {
+            e.private_open("row:about".into()).unwrap();
+            e.set_private_settings(r#"{"notify":"neutral","idle_secs":30}"#.into()).unwrap();
+            assert!(e.set_private_settings(r#"{"idle_secs":7}"#.into()).is_err());
+            // Open: the space's own screens hear its changes, marked private.
+            sink.0.lock().unwrap().clear();
+            e.inbox.add_message("whatsapp", msg(&secret, "s3", "dans l'espace"));
+            assert!(sink.0.lock().unwrap().iter().filter(|c| c.contains(&secret)).all(|c| c.contains("\"private\":true")));
+            assert!(e.timeline(secret.clone(), 0, 20).is_ok());
+            e.private_close();
+        });
+        sink.0.lock().unwrap().clear();
+        e.inbox.add_message("whatsapp", msg(&secret, "s4", "dehors"));
+        let got = sink.0.lock().unwrap().clone();
+        assert!(got.iter().all(|c| !c.contains(&secret) && !c.contains("dehors")));
+        assert!(got.iter().any(|c| c == r#"{"kind":"private_notify"}"#), "{got:?}");
+        // The plan ended: the chats stay hidden and the space doesn't open.
+        with_tier("", || {
+            assert!(e.private_open("row:about".into()).is_err());
+            assert!(!ids(&e.list_rooms(String::new(), 0, false).unwrap()).contains(&secret));
+        });
+        // Statistics leave it out.
+        with_tier("premium", || {
+            let stats = e.activity_stats(30, "{\"groups\":true}".into()).unwrap();
+            assert!(!stats.contains(&secret), "{stats}");
+        });
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sessions_end_by_themselves() {
+        let (e, _, dir) = engine();
+        with_tier("privacy", || {
+            e.private_setup("version:7".into()).unwrap();
+            e.private_open("version:7".into()).unwrap();
+            assert!(e.private_touch());
+            assert!(e.private_settings().is_ok());
+            e.inbox.private.expire_now();
+            assert!(e.private_settings().is_err());
+            assert!(!e.private_touch());
+            // Leaving needs no plan, but an open session.
+            e.private_open("version:7".into()).unwrap();
+        });
+        e.private_remove().unwrap();
+        assert!(!e.private_knock("version:7".into()));
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_computer_never_gets_a_private_chat() {
+        let (e, _, dir) = engine();
+        let (secret, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33611111111@s.whatsapp.net", true, "Secret");
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let h = heard.clone();
+        e.inbox.set_tap(Arc::new(move |c: &str| h.lock().unwrap().push(c.to_string())));
+        with_tier("privacy", || {
+            e.private_setup("about".into()).unwrap();
+            e.private_open("about".into()).unwrap();
+            e.private_move(secret.clone(), true).unwrap();
+        });
+        heard.lock().unwrap().clear();
+        // Even with the session open, nothing of it goes to the computer.
+        e.inbox.add_message("whatsapp", msg(&secret, "s1", "pour le téléphone seul"));
+        assert!(heard.lock().unwrap().is_empty(), "{:?}", heard.lock().unwrap());
+        assert!(!e.inbox.shared_room(&secret));
+        assert!(e.link_rooms_shared().iter().all(|(r, _, _)| r != &secret));
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reports_say_nothing_of_it() {
+        let (e, _, dir) = engine();
+        let (secret, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33611111111@s.whatsapp.net", true, "Secret Name");
+        let log = format!("start\nopened {secret}\nsync 33611111111@s.whatsapp.net\nrenamed Secret Name\nend");
+        // Without a private space, the log is left as it is.
+        assert_eq!(e.inbox.without_private(&log), log);
+        with_tier("privacy", || {
+            e.private_setup("title".into()).unwrap();
+            e.private_open("title".into()).unwrap();
+            e.private_move(secret.clone(), true).unwrap();
+        });
+        e.private_close();
+        assert_eq!(e.inbox.without_private(&log), "start\nend");
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn calls_of_a_private_chat_ring_only_as_the_space_says() {
+        use crate::private_space::CallShow;
+        let (e, sink, dir) = engine();
+        let login = "33600000000@s.whatsapp.net";
+        let (secret, _) = e.inbox.room_for("whatsapp", login, "33611111111@s.whatsapp.net", true, "Secret");
+        let (open, _) = e.inbox.room_for("whatsapp", login, "33622222222@s.whatsapp.net", true, "Open");
+        let (ig_secret, _) = e.inbox.room_for("instagram", "1000", "340282366841710300949128123456789", true, "Insta");
+        e.inbox.set_member(&ig_secret, &crate::inbox::Inbox::user_id("instagram", "17841400000000001"), "Insta", "");
+        // The chat of a call is found by its ID on the network, or by the person in it.
+        assert_eq!(e.inbox.dm_room_of("whatsapp", login, &["nobody@lid".into(), "33611111111@s.whatsapp.net".into()], ""), secret);
+        assert_eq!(e.inbox.dm_room_of("instagram", "1000", &[], "17841400000000001"), ig_secret);
+        assert_eq!(e.inbox.dm_room_of("instagram", "1000", &[], "999"), "");
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let h = heard.clone();
+        e.inbox.set_tap(Arc::new(move |c: &str| h.lock().unwrap().push(c.to_string())));
+        let call = || json!({ "id": "wa:1", "network": "whatsapp", "state": "ringing", "name": "Secret Person", "emojis": "🐶🐱🐭🐹" });
+        let calls = |sink: &Collect| sink.0.lock().unwrap().iter().filter(|c| c.contains("\"kind\":\"call\"")).cloned().collect::<Vec<_>>();
+        // Not private: as before, to the app and the computer.
+        assert_eq!(e.inbox.private.call_show(&open), CallShow::Normal);
+        assert_eq!(e.inbox.private.call_show(""), CallShow::Normal);
+        e.inbox.emit_call("whatsapp", CallShow::Normal, call());
+        assert_eq!(calls(&sink).len(), 1);
+        assert_eq!(heard.lock().unwrap().len(), 1);
+        with_tier("privacy", || {
+            e.private_setup("about".into()).unwrap();
+            e.private_open("about".into()).unwrap();
+            e.private_move(secret.clone(), true).unwrap();
+            e.private_move(ig_secret.clone(), true).unwrap();
+            // Open: it rings with its name, for the app alone.
+            assert_eq!(e.inbox.private.call_show(&secret), CallShow::Private);
+        });
+        sink.0.lock().unwrap().clear();
+        heard.lock().unwrap().clear();
+        e.inbox.emit_call("whatsapp", CallShow::Private, call());
+        let got = calls(&sink);
+        assert!(got.len() == 1 && got[0].contains("Secret Person") && got[0].contains("\"private\":true"), "{got:?}");
+        // Closed, no notification chosen: nothing anywhere.
+        e.private_close();
+        assert_eq!(e.inbox.private.call_show(&secret), CallShow::Silent);
+        assert_eq!(e.inbox.private.call_show(&ig_secret), CallShow::Silent);
+        sink.0.lock().unwrap().clear();
+        e.inbox.emit_call("whatsapp", CallShow::Silent, call());
+        assert!(calls(&sink).is_empty());
+        // Neutral notifications: it rings as "Mosaik", nothing of the person.
+        with_tier("privacy", || {
+            e.private_open("about".into()).unwrap();
+            e.set_private_settings(r#"{"notify":"neutral"}"#.into()).unwrap();
+            e.private_close();
+        });
+        assert_eq!(e.inbox.private.call_show(&secret), CallShow::Neutral);
+        e.inbox.emit_call("whatsapp", CallShow::Neutral, call());
+        let got = calls(&sink);
+        assert!(got.len() == 1 && got[0].contains("\"name\":\"Mosaik\"") && !got[0].contains("Secret") && !got[0].contains("🐶"), "{got:?}");
+        // The computer heard none of the private ones.
+        assert!(heard.lock().unwrap().is_empty(), "{:?}", heard.lock().unwrap());
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

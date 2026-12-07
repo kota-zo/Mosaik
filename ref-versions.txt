@@ -1,0 +1,2 @@
+whatsapp-rust https://github.com/oxidezap/whatsapp-rust.git cfa157dec966ced9bab712e4275b19d62efe0b1e
+whatsmeow 10b99a98616e083f06e2f1960efa9bf1ac11ed21 (MPL-2.0) — Messenger E2EE reference

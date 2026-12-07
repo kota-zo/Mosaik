@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Download Mosaik</title>
+<link rel="canonical" href="https://kota-zo.github.io/Mosaik/">
+<link rel="icon" href="../assets/icon.png" type="image/png">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main class="page center">
+<img src="../assets/icon.png" alt="Mosaik" width="96" height="96">
+<h1>Mosaik</h1>
+<p data-status>Starting the download…</p>
+<p><a href="https://github.com/kota-zo/Mosaik/releases">GitHub releases</a></p>
+</main>
+<script src="../assets/download.js"></script>
+<script>mosaikLatest().then(a => { if (a) location.replace(a.url); else document.querySelector("[data-status]").textContent = "Open the releases to download Mosaik."; });</script>
+</body>
+</html>

@@ -1,0 +1,772 @@
+//! Premium: a licence token signed by Omnichat's licence server (server/license), checked
+//! here, in native code, rather than in the app's Kotlin, which patchers rewrite easily.
+//!
+//! A token counts when its Ed25519 signature matches the public key built in, it was issued
+//! for this install, it has not expired (tokens last two weeks and are renewed online), and,
+//! on Android, the running APK carries Omnichat's own signing certificate (a patched APK has
+//! to be re-signed with another key). Builds without a public key are development builds
+//! with everything unlocked.
+//!
+//! Built in at compile time: PREMIUM_PUBLIC_KEY, PREMIUM_CERT_SHA256, LICENSE_SERVER. A
+//! release engine (RELEASE=1, tools/build-release.sh) refuses to compile without all three, so
+//! the published app can never be a development build with everything unlocked.
+//!
+//! Offline, a token keeps working until it expires; setting the phone's clock back does not
+//! stretch it: the token's issue time and the latest time seen with it bound the clock.
+//!
+//! Beside the licence a phone may hold a gift token (plan "premium_gift", gift.json): the welcome
+//! Premium and the days earned by inviting friends (server/license/referral.js). It is checked
+//! the same way; the phone gets whichever of the two unlocks more.
+
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+const PUBLIC_KEY: Option<&str> = option_env!("PREMIUM_PUBLIC_KEY");
+const CERT_SHA256: Option<&str> = option_env!("PREMIUM_CERT_SHA256");
+const SERVER: Option<&str> = option_env!("LICENSE_SERVER");
+
+const fn set(v: Option<&str>) -> bool {
+    match v {
+        Some(s) => !s.is_empty(),
+        None => false,
+    }
+}
+
+/// Whether a build without the premium key unlocks everything (a development build). Only
+/// when asked for at build time (DEV_UNLOCK=1, which tools/build-omnicore.sh sets for test
+/// builds): an engine built any other way without the key unlocks nothing.
+const DEV_UNLOCK: bool = cfg!(test) || set(option_env!("DEV_UNLOCK"));
+
+const fn https(v: Option<&str>) -> bool {
+    match v {
+        Some(s) => {
+            let (b, p) = (s.as_bytes(), b"https://");
+            if b.len() <= p.len() {
+                return false;
+            }
+            let mut i = 0;
+            while i < p.len() {
+                if b[i] != p[i] {
+                    return false;
+                }
+                i += 1;
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+// The published engine: premium must be checked, never a development build.
+const _: () = assert!(
+    option_env!("RELEASE").is_none() || (set(PUBLIC_KEY) && set(CERT_SHA256) && https(SERVER) && !set(option_env!("DEV_UNLOCK"))),
+    "RELEASE=1 needs PREMIUM_PUBLIC_KEY, PREMIUM_CERT_SHA256 and an https LICENSE_SERVER (lab/secrets/premium.env and release.env), and no DEV_UNLOCK"
+);
+
+/// How far behind the token's issue time (or the latest time seen) the clock may be.
+const CLOCK_SLACK: i64 = 86_400;
+
+#[derive(Default, Serialize, Deserialize)]
+struct PremiumFile {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct Claims {
+    v: i64,
+    #[allow(dead_code)]
+    k: String,
+    p: String,
+    d: String,
+    e: i64,
+    /// When the server issued the token (absent in the first tokens).
+    #[serde(default)]
+    i: i64,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub struct State {
+    pub active: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub plan: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub expires: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dev: bool,
+    /// "plus", "premium" or "privacy" (which has all of premium) while active, empty otherwise.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tier: String,
+    /// The licence server's plans address (no install ID in it): the app asks for the plans
+    /// and prices offered to this phone with `premium_request("/plans")`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub plans: String,
+}
+
+/// The tier a plan unlocks: "plus_monthly" → plus; the first plans (one tier) were premium.
+pub fn plan_tier(plan: &str) -> &'static str {
+    match plan.split('_').next() {
+        Some("plus") => "plus",
+        Some("privacy") => "privacy",
+        _ => "premium",
+    }
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+static CACHE: Mutex<Option<(State, Instant)>> = Mutex::new(None);
+static APK_OK: Mutex<Option<bool>> = Mutex::new(None);
+static LAST_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn key() -> Option<&'static str> {
+    PUBLIC_KEY.filter(|k| !k.is_empty())
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn read_file(dir: &Path) -> PremiumFile {
+    std::fs::read(dir.join("premium.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn write_file(dir: &Path, f: &PremiumFile) -> std::io::Result<()> {
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // A new token (or none) starts the clock check again.
+    let _ = std::fs::remove_file(dir.join("premium-clock"));
+    crate::link::write_private(&dir.join("premium.json"), &serde_json::to_vec(f).unwrap_or_default())
+}
+
+/// The latest time (unix seconds) seen while the current token was valid.
+fn clock_seen(dir: &Path, clock: &str) -> i64 {
+    std::fs::read_to_string(dir.join(clock)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+}
+
+/// This install's random ID. It goes to the licence server only, in the body of its requests
+/// (never in an address); the server and reports keep hashes of it.
+pub fn install_id(dir: &Path) -> String {
+    let p = dir.join("install-id");
+    if let Ok(s) = std::fs::read_to_string(&p) {
+        let s = s.trim().to_string();
+        if s.len() == 32 {
+            return s;
+        }
+    }
+    let mut b = [0u8; 16];
+    let _ = getrandom::getrandom(&mut b);
+    let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let _ = std::fs::write(&p, &id);
+    id
+}
+
+/// What reports and suggestions carry instead of the install ID: stable (for the server's daily
+/// limit), but not the ID licences are tied to.
+pub fn report_id(dir: &Path) -> String {
+    let sum = Sha256::digest(format!("mosaik-report:{}", install_id(dir)).as_bytes());
+    URL_SAFE_NO_PAD.encode(sum)[..22].to_string()
+}
+
+fn device_hash(install: &str) -> String {
+    let sum = Sha256::digest(format!("omnichat-device:{install}").as_bytes());
+    URL_SAFE_NO_PAD.encode(sum)[..22].to_string()
+}
+
+fn verify(token: &str) -> Result<Claims, String> {
+    let pk = STANDARD.decode(key().unwrap_or_default()).map_err(|_| "bad public key in build")?;
+    let pk: [u8; 32] = pk.try_into().map_err(|_| "bad public key in build")?;
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk).map_err(|_| "bad public key in build")?;
+    let (body, sig) = token.split_once('.').ok_or("bad licence")?;
+    let sig = URL_SAFE_NO_PAD.decode(sig).map_err(|_| "bad licence")?;
+    let sig = ed25519_dalek::Signature::from_slice(&sig).map_err(|_| "bad licence")?;
+    vk.verify_strict(body.as_bytes(), &sig).map_err(|_| "licence signature does not match")?;
+    let raw = URL_SAFE_NO_PAD.decode(body).map_err(|_| "bad licence")?;
+    let c: Claims = serde_json::from_slice(&raw).map_err(|_| "bad licence")?;
+    if c.v != 1 {
+        return Err("bad licence".into());
+    }
+    Ok(c)
+}
+
+fn check(dir: &Path) -> State {
+    if key().is_none() {
+        if DEV_UNLOCK {
+            return State { active: true, dev: true, reason: "development build".into(), tier: "privacy".into(), ..Default::default() };
+        }
+        return State { reason: "no licence check in this build".into(), ..Default::default() };
+    }
+    let f = read_file(dir);
+    let paid = check_token(dir, &f.token, &f.key, "premium-clock");
+    let gift = read_gift(dir);
+    if gift.token.is_empty() {
+        return paid;
+    }
+    let gift = check_token(dir, &gift.token, "", "gift-clock");
+    if gift.active && tier_rank(&gift.tier) > tier_rank(&paid.tier) {
+        // The licence key stays shown (and renewed) under the gift.
+        return State { key: paid.key, ..gift };
+    }
+    paid
+}
+
+fn tier_rank(tier: &str) -> u8 {
+    match tier {
+        "privacy" => 3,
+        "premium" => 2,
+        "plus" => 1,
+        _ => 0,
+    }
+}
+
+/// One token's state; `clock` is the file keeping the latest time seen with it.
+fn check_token(dir: &Path, token: &str, key: &str, clock: &str) -> State {
+    let mut st = State { key: key.to_string(), ..Default::default() };
+    if token.is_empty() {
+        st.reason = "no licence".into();
+        return st;
+    }
+    let c = match verify(token) {
+        Ok(c) => c,
+        Err(e) => {
+            st.reason = e;
+            return st;
+        }
+    };
+    st.plan = c.p.clone();
+    st.expires = c.e;
+    let t = now();
+    let seen = clock_seen(dir, clock);
+    if c.d != device_hash(&install_id(dir)) {
+        st.reason = "licence for another phone".into();
+    } else if t > c.e {
+        st.reason = "licence expired: connect to the internet to renew it".into();
+    } else if t + CLOCK_SLACK < c.i.max(seen) {
+        st.reason = "the phone's clock is behind: set the date and time automatically, then connect to the internet".into();
+    } else if !apk_signed_by_us() {
+        st.reason = "this copy of Mosaik was modified".into();
+    } else {
+        st.active = true;
+        st.tier = plan_tier(&st.plan).into();
+        // Kept at most hourly; never past the token's end, so a clock set too far ahead and
+        // then corrected only waits for the next renewal (which starts the check again).
+        if t > seen + 3600 {
+            let _ = std::fs::write(dir.join(clock), t.min(c.e).to_string());
+        }
+    }
+    st
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own plan, on its thread only ("" for none): the development unlock otherwise.
+    static TEST_TIER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` as if the phone had `tier` ("", "plus", "premium" or "privacy"), on this thread.
+#[cfg(test)]
+pub(crate) fn with_tier<T>(tier: &str, f: impl FnOnce() -> T) -> T {
+    TEST_TIER.with(|t| *t.borrow_mut() = Some(tier.to_string()));
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    TEST_TIER.with(|t| *t.borrow_mut() = None);
+    out.unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
+pub fn state(dir: &Path) -> State {
+    #[cfg(test)]
+    if let Some(tier) = TEST_TIER.with(|t| t.borrow().clone()) {
+        return State { active: !tier.is_empty(), tier, ..Default::default() };
+    }
+    if let Some((s, at)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && at.elapsed() < Duration::from_secs(60) {
+            return s.clone();
+        }
+    let s = check(dir);
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((s.clone(), Instant::now()));
+    s
+}
+
+/// The Premium features (Premium or Extra Privacy).
+pub fn premium(dir: &Path) -> bool {
+    matches!(state(dir).tier.as_str(), "premium" | "privacy")
+}
+
+/// The Extra Privacy features.
+pub fn privacy(dir: &Path) -> bool {
+    state(dir).tier == "privacy"
+}
+
+/// The Plus features (any plan).
+pub fn plus(dir: &Path) -> bool {
+    !state(dir).tier.is_empty()
+}
+
+pub fn status_json(dir: &Path) -> String {
+    let mut st = state(dir);
+    if let Some(server) = crate::server::base() {
+        // The install ID goes in the request's body (`premium_request`), never in an address
+        // (servers keep addresses in their logs).
+        st.plans = format!("{server}/plans");
+    }
+    serde_json::to_string(&st).unwrap_or_else(|_| "{}".into())
+}
+
+/// Whether the token should be renewed now (less than a week left; at most every 6 hours).
+pub fn refresh_due(dir: &Path) -> Option<String> {
+    let st = state(dir);
+    // Online, the licence is read again at start and every 12 hours, so a cancelled or
+    // refunded one stops soon; offline, its token keeps working until it expires.
+    if st.dev || st.key.is_empty() {
+        return None;
+    }
+    let mut last = LAST_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(12 * 3600)) {
+        return None;
+    }
+    *last = Some(Instant::now());
+    Some(st.key)
+}
+
+pub fn forget(dir: &Path) -> Result<(), String> {
+    write_file(dir, &PremiumFile::default()).map_err(|e| e.to_string())
+}
+
+/// POSTs JSON to the server (crate::server: the built-in address, or where it moved). When the
+/// server can't be reached, looks for a move once and, if it moved, tries the new address.
+async fn send(path: &str, body: &serde_json::Value) -> Result<reqwest::Response, String> {
+    match send_once(path, body).await {
+        Err(e) if e != NO_SERVER && crate::server::unreachable().await => send_once(path, body).await,
+        r => r,
+    }
+}
+
+const NO_SERVER: &str = "this build has no licence server";
+
+async fn send_once(path: &str, body: &serde_json::Value) -> Result<reqwest::Response, String> {
+    let server = crate::server::base().ok_or(NO_SERVER)?;
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    client
+        .post(format!("{server}{path}"))
+        .header("content-type", "application/json")
+        // The app's language: the server's pages (Stripe's, the one after paying) speak it.
+        .header("accept-language", crate::client_id::locale())
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// POST to the licence server; the HTTP status and the JSON answer, whatever the status.
+pub async fn post_status(path: &str, body: serde_json::Value) -> Result<(u16, serde_json::Value), String> {
+    let resp = send(path, &body).await.map_err(|_| "licence server unreachable: check your connection".to_string())?;
+    let code = resp.status().as_u16();
+    Ok((code, serde_json::from_str(&resp.text().await.unwrap_or_default()).unwrap_or(json!({}))))
+}
+
+/// POST to the licence server.
+pub async fn post(path: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+    let resp = send(path, &body).await.map_err(|e| {
+        if e == NO_SERVER {
+            return e;
+        }
+        log::warn!("premium: licence server unreachable: {e}");
+        "licence server unreachable: check your connection".to_string()
+    })?;
+    let ok = resp.status().is_success();
+    let status = resp.status().to_string();
+    let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap_or_default()).unwrap_or(json!({}));
+    if !ok {
+        let code = status.split(' ').next().unwrap_or_default().to_string();
+        return Err(format!("{}{}", if matches!(code.as_str(), "402" | "403" | "404") { ENDED } else { "" }, v["error"].as_str().map(str::to_string).unwrap_or(status)));
+    }
+    Ok(v)
+}
+
+/// Marks an error meaning the licence no longer counts here (cancelled, refunded, unknown,
+/// phone replaced): the token is dropped, the key kept.
+pub const ENDED: &str = "\u{0}ended:";
+
+/// After a refresh: drops the token when the server says the licence ended.
+pub fn refresh_failed(dir: &Path, key: &str, err: &str) {
+    if err.starts_with(ENDED) {
+        let _ = write_file(dir, &PremiumFile { token: String::new(), key: key.to_string() });
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Asks the server for a token (claim, activate, refresh) and keeps it.
+pub async fn call(dir: &Path, path: &str, mut body: serde_json::Value) -> Result<(), String> {
+    body["install"] = json!(install_id(dir));
+    let v = post(path, body).await?;
+    let token = v["token"].as_str().unwrap_or_default().to_string();
+    if key().is_some() {
+        verify(&token)?;
+    }
+    write_file(dir, &PremiumFile { token, key: v["key"].as_str().unwrap_or_default().to_string() }).map_err(|e| e.to_string())
+}
+
+// ---- Welcome Premium and referrals ----
+
+#[derive(Default, Serialize, Deserialize)]
+struct GiftFile {
+    /// The gift token, empty when no gift days are left.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    token: String,
+    /// UTC day (days since 1970) of the last answer from the server.
+    #[serde(default)]
+    day: i64,
+    /// The server's last answer, without the token: the invitation screen's figures.
+    #[serde(default)]
+    status: serde_json::Value,
+}
+
+fn read_gift(dir: &Path) -> GiftFile {
+    std::fs::read(dir.join("gift.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Whether the daily call is due: never made, or made on another UTC day (the server counts the
+/// days of use from these calls, once a day).
+pub fn welcome_due(dir: &Path) -> bool {
+    read_gift(dir).day != now() / 86_400
+}
+
+/// The invitation screen's figures from the last answer ("{}" before the first one).
+pub fn referral_status(dir: &Path) -> String {
+    let g = read_gift(dir);
+    if g.status.is_null() { "{}".into() } else { g.status.to_string() }
+}
+
+/// Keeps the server's answer: its token (checked) apart, the figures for the screen.
+fn keep_gift(dir: &Path, mut v: serde_json::Value) -> Result<String, String> {
+    let token = v["token"].as_str().unwrap_or_default().to_string();
+    if !token.is_empty() && key().is_some() {
+        verify(&token)?;
+    }
+    if let Some(o) = v.as_object_mut() {
+        o.remove("token");
+    }
+    let f = GiftFile { token, day: now() / 86_400, status: v.clone() };
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let _ = std::fs::remove_file(dir.join("gift-clock"));
+    crate::link::write_private(&dir.join("gift.json"), &serde_json::to_vec(&f).unwrap_or_default()).map_err(|e| e.to_string())?;
+    Ok(v.to_string())
+}
+
+/// The daily call (/welcome): the welcome days on a first start, the days of use, the referral's
+/// validation, and the gift token. `device` is the app's hash of the Android ID; `networks` the
+/// number of networks connected. Returns the figures.
+pub async fn welcome(dir: &Path, device: &str, networks: u32) -> Result<String, String> {
+    let mut body = json!({ "install": install_id(dir), "device": device, "networks": networks });
+    let paid = read_file(dir).key;
+    if !paid.is_empty() {
+        body["key"] = json!(paid);
+    }
+    let v = post("/welcome", body).await?;
+    keep_gift(dir, v)
+}
+
+/// An invitation code (with the page's ticket when the server asks for one). Returns the figures,
+/// or `{"page": url}` when the server wants the invitation page opened first.
+pub async fn invite(dir: &Path, device: &str, code: &str, ticket: &str) -> Result<String, String> {
+    let body = json!({ "install": install_id(dir), "device": device, "code": code, "ticket": ticket });
+    match post_status("/invite", body).await? {
+        (428, v) => Ok(json!({ "page": v["page"] }).to_string()),
+        (200, v) => keep_gift(dir, v),
+        (_, v) => Err(v["error"].as_str().unwrap_or("invitation refused").to_string()),
+    }
+}
+
+// ---- Is this our APK? ----
+
+/// Reads the running APK's signing certificate from the APK itself (v2/v3 signing block),
+/// instead of asking Android, which a patch could answer for.
+///
+/// The APK is found by the engine itself, from the file its own code is mapped from in
+/// /proc/self/maps (see `own_apk`): nothing the app's Kotlin says goes into it, so a patched
+/// app can't point it at a genuine copy. A library loaded from anywhere but an installed app's
+/// directory is refused outright.
+///
+/// Only a definite answer is kept: our APK found and read, its signer compared. When the APK
+/// can't be located or opened (an unreadable /proc/self/maps, an I/O error), the check passes
+/// this time and is made again later, so a paying user is never locked out by a failed read.
+/// That tolerance stays on purpose: a legitimate install does hit it, e.g. right after an
+/// update, while the old process still maps the previous directory, which Android has already
+/// deleted (" (deleted)" in the maps, base.apk gone), and some vendor kernels hide paths in
+/// /proc/self/maps. Neither can be caused from the app's Kotlin.
+fn apk_signed_by_us() -> bool {
+    let Some(want) = CERT_SHA256.filter(|c| !c.is_empty()) else { return true };
+    if !cfg!(target_os = "android") {
+        return true;
+    }
+    let mut ok = APK_OK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = *ok {
+        return v;
+    }
+    let want = want.replace(':', "").to_lowercase();
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+        log::warn!("premium: /proc/self/maps unreadable, APK check deferred");
+        return true;
+    };
+    let v = match own_apk(&maps, apk_signed_by_us as *const () as usize) {
+        Located::Unknown => {
+            log::warn!("premium: our APK was not found in /proc/self/maps, APK check deferred");
+            return true;
+        }
+        // Our code mapped from outside an installed app's directory: not the APK we shipped.
+        Located::Foreign => false,
+        Located::Apk(path) => match apk_signer_certs(&path) {
+            Ok(certs) => certs.iter().any(|c| hex(&Sha256::digest(c)) == want),
+            Err(CertError::Io(e)) => {
+                log::warn!("premium: APK unreadable ({e}), check deferred");
+                return true;
+            }
+            Err(CertError::Format(e)) => {
+                log::warn!("premium: APK signing block: {e}");
+                false
+            }
+        },
+    };
+    *ok = Some(v);
+    v
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[derive(Debug, PartialEq)]
+enum Located {
+    /// The base.apk of the app our code was loaded from.
+    Apk(String),
+    /// Our code comes from a file outside an installed app (a library copied and loaded by hand).
+    Foreign,
+    /// Not found: nothing can be said.
+    Unknown,
+}
+
+/// The mapping path of a /proc/self/maps line, without a " (deleted)" mark.
+fn maps_path(line: &str) -> Option<&str> {
+    let i = line.find(" /")?;
+    let p = line[i + 1..].trim_end();
+    Some(p.strip_suffix(" (deleted)").unwrap_or(p))
+}
+
+fn maps_range(line: &str) -> Option<(usize, usize)> {
+    let (a, b) = line.split_whitespace().next()?.split_once('-')?;
+    Some((usize::from_str_radix(a, 16).ok()?, usize::from_str_radix(b, 16).ok()?))
+}
+
+/// Mosaik's own APK, from the file our own code (`addr`) is mapped from: the WebView's or any
+/// other app's base.apk may be mapped too, and earlier. With extracted libraries (the app's
+/// legacy packaging) that file is `<app dir>/lib/<abi>/libomnicore.so`; loaded straight from
+/// the APK it is the APK itself (base.apk or a split). Either way the app's base.apk is in
+/// `<app dir>`.
+fn own_apk(maps: &str, addr: usize) -> Located {
+    let mine = maps
+        .lines()
+        .find(|l| maps_range(l).is_some_and(|(a, b)| a <= addr && addr < b) && maps_path(l).is_some())
+        .or_else(|| maps.lines().find(|l| maps_path(l).is_some_and(|p| p.ends_with("/libomnicore.so"))));
+    let Some(path) = mine.and_then(maps_path) else { return Located::Unknown };
+    let dir = if path.ends_with(".apk") {
+        path.rsplit_once('/').map(|(d, _)| d)
+    } else {
+        path.rfind("/lib/").map(|i| &path[..i])
+    };
+    match dir {
+        Some(d) if (d.starts_with("/data/app/") || d.starts_with("/mnt/expand/")) && !d.contains("/../") => Located::Apk(format!("{d}/base.apk")),
+        _ => Located::Foreign,
+    }
+}
+
+fn u32le(b: &[u8], at: usize) -> Option<u32> {
+    b.get(at..at + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+}
+
+fn u64le(b: &[u8], at: usize) -> Option<u64> {
+    b.get(at..at + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap()))
+}
+
+/// One uint32-length-prefixed item, and what follows it.
+fn lp(b: &[u8]) -> Option<(&[u8], &[u8])> {
+    let n = u32le(b, 0)? as usize;
+    if n > b.len().saturating_sub(4) {
+        return None;
+    }
+    Some((&b[4..4 + n], &b[4 + n..]))
+}
+
+#[derive(Debug)]
+enum CertError {
+    /// The file couldn't be opened or read.
+    Io(String),
+    /// Read, but no valid signing block in it.
+    Format(String),
+}
+
+impl From<std::io::Error> for CertError {
+    fn from(e: std::io::Error) -> Self {
+        CertError::Io(e.to_string())
+    }
+}
+
+impl From<&str> for CertError {
+    fn from(e: &str) -> Self {
+        CertError::Format(e.to_string())
+    }
+}
+
+/// The DER certificates of the APK's first signer (v3, else v2).
+fn apk_signer_certs(path: &str) -> Result<Vec<Vec<u8>>, CertError> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let size = f.metadata()?.len();
+    let tail = size.min(65557);
+    let mut buf = vec![0u8; tail as usize];
+    f.seek(SeekFrom::Start(size - tail))?;
+    f.read_exact(&mut buf)?;
+    let eocd = buf.windows(4).rposition(|w| w == [0x50, 0x4b, 0x05, 0x06]).ok_or("no end of central directory")?;
+    let cd = u32le(&buf, eocd + 16).ok_or("bad end of central directory")? as u64;
+    if cd < 24 || cd > size {
+        return Err("no APK signing block".into());
+    }
+    let mut footer = [0u8; 24];
+    f.seek(SeekFrom::Start(cd - 24))?;
+    f.read_exact(&mut footer)?;
+    if &footer[8..] != b"APK Sig Block 42" {
+        return Err("no APK signing block".into());
+    }
+    let bsize = u64le(&footer, 0).unwrap_or(0);
+    if bsize < 24 || bsize > cd {
+        return Err("bad signing block".into());
+    }
+    let mut block = vec![0u8; (bsize - 24) as usize];
+    f.seek(SeekFrom::Start(cd - bsize))?;
+    f.read_exact(&mut block)?;
+    let mut pairs = std::collections::HashMap::new();
+    let mut p = &block[..];
+    while p.len() >= 12 {
+        let n = u64le(p, 0).unwrap_or(0) as usize;
+        if n < 4 || n > p.len() - 8 {
+            break;
+        }
+        pairs.insert(u32le(p, 8).unwrap_or(0), &p[12..8 + n]);
+        p = &p[8 + n..];
+    }
+    for id in [0xf05368c0u32, 0x7109871a] {
+        let Some(v) = pairs.get(&id) else { continue };
+        let certs = (|| {
+            let (signers, _) = lp(v)?;
+            let (signer, _) = lp(signers)?;
+            let (signed, _) = lp(signer)?;
+            let (_digests, rest) = lp(signed)?;
+            let (mut seq, _) = lp(rest)?;
+            let mut out = vec![];
+            while seq.len() >= 4 {
+                let (c, r) = lp(seq)?;
+                out.push(c.to_vec());
+                seq = r;
+            }
+            Some(out)
+        })();
+        if let Some(c) = certs.filter(|c| !c.is_empty()) {
+            return Ok(c);
+        }
+    }
+    Err("no signer".into())
+}
+
+#[cfg(test)]
+mod tests {
+    /// The plans the licence server sells and the tier each one unlocks: Extra Privacy (Shield)
+    /// needs "privacy", which a paying user of a privacy plan must get.
+    #[test]
+    fn plans_unlock_their_tier() {
+        for (plan, tier) in [
+            ("plus_monthly", "plus"), ("plus_yearly", "plus"), ("premium_monthly", "premium"), ("premium_yearly", "premium"),
+            ("privacy_monthly", "privacy"), ("privacy_yearly", "privacy"), ("privacy_lifetime", "privacy"), ("monthly", "premium"), ("lifetime", "premium"),
+        ] {
+            assert_eq!(super::plan_tier(plan), tier, "{plan}");
+        }
+    }
+
+    /// A gift (premium) wins over a Plus licence, never over Extra Privacy.
+    #[test]
+    fn best_tier_wins() {
+        assert!(super::tier_rank("premium") > super::tier_rank("plus"));
+        assert!(super::tier_rank("privacy") > super::tier_rank("premium"));
+        assert!(super::tier_rank("premium") > super::tier_rank(""));
+        assert_eq!(super::plan_tier("premium_gift"), "premium");
+    }
+
+    /// The WebView's base.apk mapped before ours must not be taken for Mosaik's.
+    #[test]
+    fn own_apk_skips_webview() {
+        use super::Located;
+        let maps = "\
+7000000000-7000100000 r--p 00000000 fd:05 1001                       /data/app/~~Wv==/com.google.android.trichromelibrary_6312-Ab==/base.apk
+7000100000-7000200000 r-xp 00100000 fd:05 1001                       /data/app/~~Wv==/com.google.android.trichromelibrary_6312-Ab==/base.apk
+7100000000-7100400000 r-xp 00000000 fd:05 2002                       /data/app/~~Mo==/chat.mosaik-Xy==/lib/arm64/libomnicore.so
+7200000000-7200001000 rw-p 00000000 00:00 0                          [anon:libc_malloc]
+";
+        let want = Located::Apk("/data/app/~~Mo==/chat.mosaik-Xy==/base.apk".into());
+        assert_eq!(super::own_apk(maps, 0x7100001234), want);
+        // Our address not in the list: found by the library's name.
+        assert_eq!(super::own_apk(maps, 0x1), want);
+        // Loaded straight from the APK (a split for the ABI).
+        let direct = "7100000000-7100400000 r-xp 00000000 fd:05 2002 /data/app/~~Mo==/chat.mosaik-Xy==/split_config.arm64_v8a.apk\n";
+        assert_eq!(super::own_apk(direct, 0x7100000010), want);
+        // A copy loaded from the app's files: not our install.
+        let copied = "7100000000-7100400000 r-xp 00000000 fd:05 2002 /data/data/chat.mosaik/files/libomnicore.so\n";
+        assert_eq!(super::own_apk(copied, 0x7100000010), Located::Foreign);
+        // Adopted storage (an SD card used as internal storage).
+        let adopted = "7100000000-7100400000 r-xp 00000000 fd:05 2002 /mnt/expand/1234-abcd/app/~~Mo==/chat.mosaik-Xy==/lib/arm64/libomnicore.so\n";
+        assert_eq!(super::own_apk(adopted, 0x7100000010), Located::Apk("/mnt/expand/1234-abcd/app/~~Mo==/chat.mosaik-Xy==/base.apk".into()));
+        // Just updated: the old directory is deleted but still mapped; its base.apk is the one
+        // to read (missing: an I/O error, so no verdict).
+        let updated = "7100000000-7100400000 r-xp 00000000 fd:05 2002 /data/app/~~Mo==/chat.mosaik-Xy==/lib/arm64/libomnicore.so (deleted)\n";
+        assert_eq!(super::own_apk(updated, 0x7100000010), want);
+        // A path climbing out of the app's directory is not an install.
+        let climbing = "7100000000-7100400000 r-xp 00000000 fd:05 2002 /data/app/../data/chat.mosaik/lib/arm64/libomnicore.so\n";
+        assert_eq!(super::own_apk(climbing, 0x7100000010), Located::Foreign);
+        // Nothing to go by: no verdict (not cached as a mismatch).
+        let webview_only = maps.lines().take(2).collect::<Vec<_>>().join("\n");
+        assert_eq!(super::own_apk(&webview_only, 0x1), Located::Unknown);
+    }
+
+    /// Our own address is found in the real maps of this process.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn own_apk_finds_own_code() {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let addr = super::own_apk as *const () as usize;
+        assert!(maps.lines().any(|l| super::maps_range(l).is_some_and(|(a, b)| a <= addr && addr < b)));
+        // The test binary is not under /data/app.
+        assert_eq!(super::own_apk(&maps, addr), super::Located::Foreign);
+    }
+
+    #[test]
+    fn missing_apk_is_io_error() {
+        assert!(matches!(super::apk_signer_certs("/nonexistent/base.apk"), Err(super::CertError::Io(_))));
+    }
+
+    #[test]
+    fn apk_cert_matches_apksigner() {
+        let (Ok(apk), Ok(want)) = (std::env::var("OMNICHAT_TEST_APK"), std::env::var("OMNICHAT_TEST_APK_CERT")) else { return };
+        let certs = super::apk_signer_certs(&apk).unwrap();
+        use sha2::Digest;
+        assert_eq!(super::hex(&sha2::Sha256::digest(&certs[0])), want.replace(':', "").to_lowercase());
+    }
+}

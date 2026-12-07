@@ -1,0 +1,84 @@
+# Omnichat licence server (Cloudflare Worker). Secrets are set with `wrangler secret put`:
+#   STRIPE_SECRET, STRIPE_WEBHOOK, SIGNING_KEY
+name = "omnichat-license"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+# The privacy policy and terms the app shows, served as /privacy and /terms.
+[[rules]]
+type = "Text"
+globs = ["**/*.txt"]
+fallthrough = true
+
+# The paired devices' relay (relay.js): one Durable Object per room, WebSockets only, no
+# storage. SQLite-backed class, so it runs on the Workers Free plan.
+[[durable_objects.bindings]]
+name = "LINK_RELAY"
+class_name = "LinkRelay"
+
+[[migrations]]
+tag = "link-relay-v1"
+new_sqlite_classes = ["LinkRelay"]
+
+# The welcome Premium and the referral programme (referral.js): one object, its SQLite holds a
+# row per phone. Written on rare events only (new phone, invitation, validation, reward).
+[[durable_objects.bindings]]
+name = "REFERRALS_DO"
+class_name = "Referrals"
+
+[[migrations]]
+tag = "referrals-v1"
+new_sqlite_classes = ["Referrals"]
+
+# The phones on each licence (seats.js): one object per licence key, so that phones joining at
+# the same moment are counted one after the other (KV is not consistent enough for a limit).
+[[durable_objects.bindings]]
+name = "SEATS_DO"
+class_name = "LicenceSeats"
+
+[[migrations]]
+tag = "licence-seats-v1"
+new_sqlite_classes = ["LicenceSeats"]
+
+[[kv_namespaces]]
+binding = "LICENSES"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+[vars]
+ORIGIN = "https://omnichat-license.REPLACE.workers.dev"
+PRICES = '{"plus_monthly":"","plus_yearly":"","premium_monthly":"","premium_yearly":"","privacy_monthly":"","privacy_yearly":""}'
+TRIALS = '{"premium_monthly":7,"premium_yearly":7}'
+TRIAL_SHARE = "30"
+AUTOMATIC_TAX = "1"
+MAX_DEVICES = "3"
+# New phones a licence may take in 30 days, replacements included (default: 6).
+# NEW_DEVICES_PER_MONTH = "6"
+# Daily limits per connection, counted in the Referrals object (not KV). Defaults:
+# REPORTS_PER_IP = "20"
+# SUGGESTIONS_PER_IP = "30"
+# TRIALS_PER_IP = "5"
+# NEW_PHONES_PER_IP = "20"
+# CHECKOUTS_PER_IP = "30"
+# SESSION_LOOKUPS_PER_IP = "60"
+# Welcome Premium and referrals (referral.js): days for a new phone, a validated friend, the
+# referrer; the most days earned in advance per person. REFERRALS = "off" ends the programme.
+WELCOME_DAYS = "3"
+REF_INVITEE_DAYS = "7"
+REF_REFERRER_DAYS = "5"
+REF_CAP_DAYS = "365"
+REFERRALS = "on"
+# Friends a referrer is rewarded for in 30 days (0: no limit). 6 keeps made-up friends from
+# holding a phone at the cap for ever.
+# REF_MONTH_MAX = "6"
+
+# Product analytics (POST /events): Workers Analytics Engine, free up to 100,000 points a day
+# (KV allows 1,000 writes a day). The /admin dashboard reads it with the secret AE_TOKEN
+# (an API token with "Account Analytics: Read") and CF_ACCOUNT_ID.
+[[analytics_engine_datasets]]
+binding = "ANALYTICS"
+dataset = "mosaik_events"
+
+# The monthly bonus of the best referrers (referral.js, monthlyBonus): paid once per month, the
+# runs of the 2nd and 3rd only catch up when the 1st's failed.
+[triggers]
+crons = ["20 0 1-3 * *"]

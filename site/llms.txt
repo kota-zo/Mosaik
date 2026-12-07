@@ -1,0 +1,99 @@
+# Mosaik
+
+> Mosaik puts WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok messages in one Android app. It connects from your phone: no server reads your messages.
+
+Mosaik is an independent Android app (not affiliated with Meta, Snap, Telegram, Discord, Signal or TikTok) that puts the chats of several messaging networks in one inbox. Messages stay on the phone; Mosaik has no messaging server.
+
+- Networks: WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal, TikTok
+- Platform: Android 10 or newer, 64-bit phones. Installed from its APK (not on Google Play yet). No iPhone version; Linux and Windows versions are being built.
+- Price: free (one account per network, no ads); optional Plus, Premium and Extra Privacy plans.
+- Languages: English, French, German, Spanish, Italian, Portuguese.
+- Download: https://kota-zo.github.io/Mosaik/download/
+- Source code: https://github.com/kota-zo/Mosaik (PolyForm Shield 1.0.0)
+- Privacy policy: https://omnichat-license.mosaik-app.workers.dev/privacy
+
+## Pages
+
+- [Home](https://kota-zo.github.io/Mosaik/): what Mosaik does, networks, plans
+- [FAQ](https://kota-zo.github.io/Mosaik/faq/): questions and answers
+- [Privacy](https://kota-zo.github.io/Mosaik/privacy/): how data is handled
+- [Accueil (français)](https://kota-zo.github.io/Mosaik/fr/)
+- [Questions (français)](https://kota-zo.github.io/Mosaik/fr/faq/)
+
+## Questions and answers
+
+### What is Mosaik?
+
+Mosaik is an Android app that brings your messages from WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok into one inbox. You read and answer every chat without switching apps.
+
+### Which messaging apps does Mosaik support?
+
+WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok. You can connect one or all of them.
+
+### Can I use WhatsApp, Instagram and Snapchat in the same app?
+
+Yes. That is what Mosaik is for: your WhatsApp, Instagram and Snapchat chats, and those of the other networks you connect, show up in the same list, and each chat opens in the look of its network.
+
+### Is Mosaik free?
+
+Yes. The free version has every network, one account per network and no ads. Optional plans add features: Plus (CHF 5.90 a month or CHF 49 a year), Premium (CHF 9.90 a month or CHF 89 a year) and Extra Privacy (CHF 12.90 a month or CHF 119 a year).
+
+### Can Mosaik read my messages?
+
+No. Mosaik connects to each network directly from your phone, as the network's own app or website does. Your messages are stored only on your phone. Mosaik has no messaging server, so it never receives, reads or keeps your messages.
+
+### Where are my messages stored?
+
+In Mosaik's private storage on your phone, encrypted. Mosaik's only server is the licence server for paid plans; it never receives messages.
+
+### Is Mosaik safe to use?
+
+Your messages stay between your phone and each network, and Mosaik's source code can be read on GitHub. Networks don't officially support third-party apps, so in rare cases a network may limit an account that uses one. If an account matters a lot to you, try Mosaik with a secondary account first.
+
+### Can my account be banned for using Mosaik?
+
+It is rare, but possible: networks don't support unofficial apps and may limit an account that uses one. Mosaik connects the way each network's web or desktop client does, to keep that risk low. Use a secondary account if yours matters a lot to you.
+
+### Can I use several accounts of the same network?
+
+Yes, with a plan: up to 3 accounts per network with Plus, and as many as you like with Premium and Extra Privacy. The free version has one account per network.
+
+### Can I read messages without the sender knowing?
+
+Yes, with Plus or Premium. Ghost mode hides read receipts and "typing…" on WhatsApp, Instagram, Snapchat, Telegram and Discord. Premium also watches stories unseen and opens Snaps and view-once media without telling the sender.
+
+### How do I install Mosaik?
+
+Download the APK from this page or from the GitHub releases, open it on your phone and allow the install when Android asks. Mosaik needs Android 10 or newer on a 64-bit phone. Then connect the networks you use from Mosaik's settings.
+
+### Is Mosaik on Google Play?
+
+Not yet. For now Mosaik is installed from its APK, published on GitHub. Mosaik offers its next versions itself, in Settings, About Mosaik.
+
+### How do I know the APK is genuine?
+
+Download it only from this page or from github.com/kota-zo/Mosaik. Each release lists the APK's SHA-256, which you can compare with the file you downloaded.
+
+### Is Mosaik open source?
+
+Mosaik's source code is public on GitHub, under the PolyForm Shield License 1.0.0: you may read it, build it, change it and reuse it for any purpose, except to make a product that competes with Mosaik.
+
+### Can I get Premium for free?
+
+Yes, by inviting friends: every friend who starts using Mosaik with your invitation gives you days of Premium, and them too. Settings, Invite friends.
+
+### Is there a Mosaik for iPhone or computer?
+
+Mosaik is for Android. A version for Linux and Windows computers is being built. There is no iPhone version.
+
+### Which languages is Mosaik in?
+
+English, French, German, Spanish, Italian and Portuguese.
+
+### Is Mosaik made by Meta, WhatsApp or Snapchat?
+
+No. Mosaik is an independent app, not affiliated with or endorsed by Meta, WhatsApp, Instagram, Messenger, Snap, Telegram, Discord, Signal or TikTok.
+
+### Where can I get help or suggest an idea?
+
+In the app: Settings, Report a problem or Suggest an idea. Or on Mosaik's Discord server.

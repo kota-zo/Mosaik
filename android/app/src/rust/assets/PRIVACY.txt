@@ -1,0 +1,370 @@
+POLITIQUE DE CONFIDENTIALITÉ DE MOSAIK
+Version du 7 décembre 2026
+
+(English below.)
+
+1. Qui est responsable
+Le responsable est l'éditeur de Mosaik, une personne physique établie en Suisse (ci-après
+« nous »). Son nom, son adresse postale et son adresse e-mail sont dans les mentions légales :
+https://omnichat-license.mosaik-app.workers.dev/legal. Écrivez à cette adresse
+e-mail pour toute question sur vos données.
+Cette politique suit la loi fédérale suisse sur la protection des données (LPD) et, pour les
+personnes dans l'Union européenne, le règlement général sur la protection des données (RGPD).
+
+2. Le principe : vos messages restent sur votre téléphone
+Mosaik se connecte à WhatsApp, Instagram, Messenger, Telegram, Signal, Discord, TikTok,
+Snapchat et LinkedIn directement depuis votre téléphone, comme le ferait l'application officielle ou le site web de chaque réseau. Vos
+messages, contacts, photos, appels, identifiants de connexion et clés de chiffrement sont
+échangés uniquement entre votre téléphone et le réseau concerné. Ils sont enregistrés seulement
+sur votre téléphone, dans l'espace privé de l'application. Vos messages et vos identifiants de
+connexion y sont chiffrés, avec une clé que seul ce téléphone garde. Nous n'avons pas de serveur de
+messagerie : nous ne recevons, ne lisons et ne conservons aucun de vos messages.
+Si vous reliez Mosaik sur votre ordinateur à votre téléphone et que les deux ne sont pas sur le
+même réseau local, ce qu'ils échangent passe par notre relais (point 4k), chiffré de bout en bout :
+le relais ne peut pas le lire et n'en garde rien.
+Si vous ajoutez vos SMS, Mosaik les lit dans le stockage SMS d'Android et les envoie par votre
+carte SIM, comme votre application SMS ; il cherche les noms dans vos contacts sur le téléphone.
+Si vous en faites votre application SMS, il les reçoit aussi et les enregistre dans ce même
+stockage du téléphone. Rien de tout cela ne nous parvient.
+
+3. Ce que reçoivent les réseaux que vous connectez
+Quand vous connectez un compte, Mosaik transmet à ce réseau ce que son application officielle
+ou son site web transmettrait : vos identifiants, les messages et fichiers que vous envoyez, les
+accusés de lecture et votre statut en ligne (sauf si vous les masquez avec le mode fantôme), et,
+si vous cherchez un contact par numéro, ce numéro. Ces réseaux traitent ces données selon leurs
+propres règles :
+- WhatsApp, Instagram et Messenger (Meta Platforms) : https://www.whatsapp.com/legal/privacy-policy,
+  https://privacycenter.instagram.com/policy et https://www.facebook.com/privacy/policy
+- Telegram : https://telegram.org/privacy
+- Signal : https://signal.org/legal/
+- Discord : https://discord.com/privacy
+- TikTok : https://www.tiktok.com/legal/privacy-policy
+- Snapchat (Snap Inc.) : https://values.snap.com/privacy/privacy-policy
+- LinkedIn : https://www.linkedin.com/legal/privacy-policy
+Pendant certaines inscriptions (Discord, Signal), une vérification anti-robot est chargée depuis
+le service que ce réseau utilise (hCaptcha d'Intuition Machines, ou Signal) ; ce service voit
+alors l'adresse IP du téléphone.
+
+4. Ce que nous recevons, nous
+a) Abonnement (Plus, Premium, Extra Privacy). Si vous payez un abonnement, le paiement est traité par Stripe
+   (Stripe Payments Europe Ltd., Irlande). Stripe reçoit votre adresse e-mail et vos données de
+   paiement ; nous ne voyons jamais votre numéro de carte. Notre serveur de licence (hébergé par
+   Cloudflare, Inc.) conserve : votre clé de licence, l'offre choisie, sa date de fin, l'adresse
+   e-mail et l'identifiant client donnés par Stripe, et une empreinte de chaque téléphone qui
+   utilise la clé (un code calculé à partir du numéro d'installation, un numéro tiré au hasard
+   à l'installation de Mosaik, qui ne dit rien du téléphone ni de vous). Pour un achat, le
+   numéro d'installation lui-même est aussi transmis à Stripe et gardé avec le paiement, pour
+   le relier au téléphone qui l'a fait.
+   But : vous fournir l'abonnement payé, limiter une clé au nombre d'appareils prévu, et tenir
+   la comptabilité. Base : l'exécution du contrat (art. 6 al. 1 let. b RGPD) et nos obligations
+   légales de conservation des pièces comptables (10 ans en Suisse).
+b) Essai gratuit. Pour proposer l'essai une seule fois par téléphone et par carte, le serveur
+   conserve, pendant 2 ans, l'empreinte décrite ci-dessus pour les téléphones qui ont commencé
+   un essai, et l'empreinte de la carte que Stripe calcule (elle ne contient pas son numéro).
+   Un essai gratuit obtenu avec un code bêta (sans carte) est gardé une seule fois par téléphone
+   de la même façon, avec en plus un second code calculé à partir de l'identifiant Android du
+   téléphone pour cette application, pour qu'une réinstallation de Mosaik ne le relance pas ;
+   aucun des deux ne dit qui vous êtes, et les deux sont effacés au bout d'un an.
+c) Vérification de la licence. Si vous avez un abonnement, l'application envoie au serveur, à son
+   démarrage puis toutes les 12 heures, sa clé et le numéro d'installation pour renouveler la
+   licence. Rien d'autre n'est envoyé. Quand vous ouvrez l'écran des offres, l'application
+   demande aussi les prix au serveur, avec ce numéro d'installation, pour savoir si l'essai vous
+   est proposé.
+d) Signalement d'un problème (Réglages → Aide). Seulement si vous appuyez sur « Envoyer à
+   Mosaik », nous recevons : ce que vous avez écrit, les journaux techniques récents de
+   l'application (ce qu'elle a fait, pas le contenu de vos messages ; les numéros de téléphone,
+   adresses e-mail, identifiants, liens et clés en sont retirés sur le téléphone avant l'envoi),
+   la version de l'application, le modèle et la version d'Android du téléphone, votre offre, les
+   noms des réseaux connectés et un code calculé à partir du numéro d'installation (pour limiter
+   le nombre d'envois par jour). Vous pouvez voir le contenu exact avant de l'envoyer, ou
+   l'enregistrer dans un fichier sans rien nous envoyer.
+   But : comprendre et corriger le problème. Base : votre demande (art. 6 al. 1 let. a et b
+   RGPD). Conservation : 90 jours, puis effacement automatique.
+e) Propositions (réseau ou fonctionnalité). Si vous proposez un réseau à ajouter ou une idée,
+   nous recevons son nom ou son texte, le commentaire facultatif que vous écrivez et le même code
+   calculé. But : savoir quels réseaux
+   et fonctionnalités sont les plus demandés. Conservation : 2 ans au plus. Le texte et le
+   commentaire (sans le code) sont aussi publiés dans un salon privé de l'équipe sur Discord
+   (Discord Inc., États-Unis), où l'équipe en discute.
+f) Rapports de plantage. Si l'application plante, un rapport technique (sans contenu de vos
+   messages) est enregistré sur le téléphone pendant 7 jours. Il ne nous parvient que si vous
+   choisissez de le partager ou de le joindre à un signalement.
+g) Mises à jour. La version publiée sur GitHub demande à GitHub (GitHub, Inc., États-Unis) si une
+   nouvelle version existe et la télécharge depuis GitHub. Comme pour tout site, GitHub voit
+   l'adresse IP du téléphone ; nous ne recevons rien. Environ une fois par semaine, et quand notre
+   serveur ne répond pas, l'application lit aussi sur GitHub un petit fichier signé qui indique
+   l'adresse actuelle de notre serveur (sans rien envoyer d'autre que la demande elle-même).
+h) Statistiques anonymes d'usage. Pour améliorer Mosaik et comprendre quelles fonctions et offres
+   sont les plus utiles, l'application envoie à notre serveur Cloudflare des compteurs anonymes,
+   additionnés sur le téléphone et envoyés au plus toutes les 6 heures (version de
+   l'application, langue, formule, version d'Android, réseaux utilisés, fonctions et écrans
+   consultés, offres vues). Aucun identifiant du téléphone ou de l'installation n'est envoyé : le
+   serveur ne garde que ces compteurs et ne peut pas relier un envoi à vous. Aucun message,
+   contact, nom d'utilisateur ni contenu privé n'est jamais envoyé. Vous pouvez vous y opposer à
+   tout moment dans Réglages → À propos (l'interrupteur est aussi sur l'écran d'accueil, avant
+   tout envoi). Conservation : 3 mois environ.
+i) Transcription des messages vocaux (Premium). Elle se fait entièrement sur le téléphone : ni le
+   son ni le texte n'en sortent. Le modèle que vous choisissez est téléchargé depuis Hugging Face
+   (Hugging Face, Inc., États-Unis), qui voit l'adresse IP du téléphone ; nous ne recevons rien.
+j) Extra Privacy. Avec cette offre, les statistiques du point h) ne sont ni comptées ni envoyées, et
+   l'application demande à notre serveur d'effacer les signalements et propositions envoyés
+   depuis ce téléphone (points d et e). Les propositions suivantes partent sans le code calculé :
+   pour limiter les envois, le serveur compte seulement, pour la journée, une empreinte de
+   l'adresse IP mélangée à la date, effacée après deux jours. Seules restent les données de
+   licence (points a à c) et du programme de parrainage (point l).
+k) Relais vers l'ordinateur. Si vous reliez Mosaik sur un ordinateur à votre téléphone et qu'ils
+   ne se trouvent pas sur le même réseau local, leurs échanges passent par notre relais
+   (Cloudflare). Ils sont chiffrés de bout en bout entre vos deux appareils : le relais voit un
+   nom de salon tiré au hasard, l'adresse IP des appareils, l'heure et la taille des envois, mais
+   pas leur contenu, et il ne conserve rien.
+l) Premium offert et parrainage. Pour donner le Premium d'accueil une seule fois par téléphone et
+   faire fonctionner les invitations, l'application envoie au serveur, au plus une fois par
+   jour : le numéro d'installation, un code calculé à partir de l'identifiant Android du
+   téléphone pour cette application, le nombre de réseaux connectés, votre clé de licence si vous
+   en avez une, et le code d'invitation que vous avez reçu, le cas échéant. Le serveur conserve,
+   par téléphone : ce code calculé encore une fois, votre propre code d'invitation, la date de
+   première ouverture et la fin du Premium offert, le nombre de jours différents d'utilisation
+   (jusqu'à 3), le code de la personne qui vous a invité, si votre invitation est validée, le
+   nombre de vos invitations en attente et validées, les jours gagnés et, si vous êtes abonné,
+   votre clé de licence (pour repousser votre prochain prélèvement chez Stripe). Ni adresse IP,
+   ni empreinte de l'appareil, ni nom, sauf le nom que vous choisissez vous-même pour apparaître
+   dans le classement des parrains : il n'y est montré que si vous l'activez, et vous pouvez le
+   retirer à tout moment. Le serveur garde aussi, pour ce téléphone, les numéros d'installation
+   sous forme de code calculé, pour ne donner le Premium d'accueil qu'une fois. La page d'invitation n'enregistre rien. Si nous y activons
+   la vérification anti-robot (Cloudflare Turnstile, sans cookie publicitaire), Cloudflare voit
+   l'adresse IP et des signaux techniques du navigateur pour ce contrôle, et notre serveur garde
+   seulement un numéro de ticket tiré au hasard, effacé après un jour. La personne qui vous a
+   invité voit seulement des nombres, jamais qui vous êtes.
+   But : fournir le Premium offert et les récompenses, une seule fois par téléphone. Base : notre
+   intérêt légitime à faire connaître Mosaik et l'exécution des conditions du programme (art. 6
+   al. 1 let. b et f RGPD). Conservation : tant que le programme existe ; sur demande, avec votre
+   code d'invitation, nous effaçons ces données (le Premium d'accueil n'est alors plus proposé à
+   ce téléphone).
+m) Messages de Mosaik. Toutes les 6 heures au plus, l'application demande au serveur s'il y a un
+   message à afficher (nouveautés, offre d'essai, invitation). Elle envoie le numéro
+   d'installation, la langue, la version de l'application, l'offre, le nombre de jours depuis
+   l'installation et le code calculé à partir de l'identifiant Android. Le serveur ne garde rien
+   de cette demande ; si vous acceptez un essai offert, il le note comme au point b).
+n) Limites contre les abus. Pour limiter les envois automatiques (rapports, essais, invitations,
+   paiements ouverts), le serveur compte les demandes de chaque connexion pendant la journée,
+   sous une empreinte de l'adresse IP mélangée à la date et à une clé secrète, qui ne permet pas
+   de retrouver l'adresse. Ces compteurs sont effacés le lendemain.
+Nous n'utilisons ni publicité ni traceur tiers, et nous ne vendons aucune donnée.
+
+5. Permissions du téléphone
+Mosaik demande les permissions suivantes, uniquement pour la fonction indiquée, et seulement
+quand vous l'utilisez : notifications (nouveaux messages et appels), micro (messages vocaux et
+appels), appareil photo (photos, vidéos et appels vidéo), contacts (trouver vos contacts sur
+WhatsApp et Telegram pour commencer une discussion ; la liste reste sur le téléphone, seul le
+numéro que vous choisissez est envoyé au réseau), position (seulement quand vous envoyez votre
+position), photos et fichiers (pour les envoyer ou les enregistrer).
+
+6. Fonctions Premium sur l'activité de vos contacts
+Les fonctions qui montrent l'activité de vos contacts (heures en ligne, lecture, écriture) et
+celles qui gardent les messages supprimés utilisent seulement ce que le réseau envoie déjà à
+votre compte. Ces informations sont calculées et gardées sur votre téléphone ; elles ne nous
+sont pas envoyées. Utilisez-les dans le respect de vos contacts et de la loi.
+
+7. Durée de conservation
+Les données sur votre téléphone y restent jusqu'à ce que vous déconnectiez le compte, effaciez
+les données de l'application ou la désinstalliez. Les données de licence sont gardées tant que
+l'abonnement est actif, puis le temps exigé par la loi pour la comptabilité (10 ans), et
+les empreintes d'essai pendant 2 ans au plus. Les signalements sont effacés après 90 jours, les
+propositions après 2 ans au plus, les données du parrainage comme dit au point 4l.
+
+8. Transferts hors de Suisse
+Stripe, Cloudflare, GitHub, Hugging Face et hCaptcha peuvent traiter des données aux États-Unis et dans l'Union
+européenne. Ces transferts reposent sur les clauses contractuelles types reconnues par la Suisse
+et l'UE, ou sur le Swiss-U.S. et l'EU-U.S. Data Privacy Framework.
+
+9. Vos droits
+Vous pouvez demander l'accès à vos données, leur correction, leur effacement, leur portabilité,
+ou vous opposer à un traitement, et retirer à tout moment un consentement donné, en écrivant à
+l'adresse e-mail des mentions légales. Nous répondons dans les 30 jours. Vous pouvez aussi saisir le
+Préposé fédéral à la protection des données et à la transparence (PFPDT, www.edoeb.admin.ch)
+ou, dans l'UE, l'autorité de contrôle de votre pays. Aucune décision automatisée ne vous
+concerne.
+
+10. Enfants
+Mosaik ne s'adresse pas aux enfants de moins de 16 ans.
+
+11. Changements
+Si cette politique change, la nouvelle version est publiée dans l'application avec sa date.
+
+
+--------------------------------------------------------------------------------
+
+MOSAIK PRIVACY POLICY
+Version of 7 December 2026
+
+1. Who is responsible
+The controller is the publisher of Mosaik, an individual established in Switzerland ("we").
+Their name, postal address and e-mail address are in the legal notice:
+https://omnichat-license.mosaik-app.workers.dev/legal. Write to that e-mail address with any
+question about your data.
+This policy follows the Swiss Federal Act on Data Protection (FADP) and, for people in the
+European Union, the General Data Protection Regulation (GDPR).
+
+2. The principle: your messages stay on your phone
+Mosaik connects to WhatsApp, Instagram, Messenger, Telegram, Signal, Discord, TikTok, Snapchat and
+LinkedIn directly from your phone, as each network's official app or website would. Your messages, contacts, photos, calls, login
+details and encryption keys go only between your phone and the network concerned, and are
+stored only on your phone, in the app's private storage. Your messages and login details are
+encrypted there, with a key that only this phone keeps. We have no messaging server: we do not
+receive, read or keep any of your messages.
+If you link Mosaik on your computer to your phone and the two are not on the same local network,
+what they exchange goes through our relay (see 4k), end-to-end encrypted: the relay cannot read it
+and keeps nothing of it.
+If you add your SMS, Mosaik reads them from Android's SMS storage and sends them through your
+SIM card, as your SMS app does; it looks up names in your contacts, on the phone. Made your SMS
+app, it also receives them and stores them in that same storage on the phone. None of this
+reaches us.
+
+3. What the networks you connect receive
+When you connect an account, Mosaik sends that network what its official app or website would
+send: your login details, the messages and files you send, read receipts and your online status
+(unless you hide them with ghost mode), and, if you look up a contact by phone number, that
+number. These networks handle that data under their own policies:
+- WhatsApp, Instagram and Messenger (Meta Platforms): https://www.whatsapp.com/legal/privacy-policy,
+  https://privacycenter.instagram.com/policy and https://www.facebook.com/privacy/policy
+- Telegram: https://telegram.org/privacy
+- Signal: https://signal.org/legal/
+- Discord: https://discord.com/privacy
+- TikTok: https://www.tiktok.com/legal/privacy-policy
+- Snapchat (Snap Inc.): https://values.snap.com/privacy/privacy-policy
+- LinkedIn: https://www.linkedin.com/legal/privacy-policy
+During some sign-ups (Discord, Signal), an anti-robot check is loaded from the service that
+network uses (hCaptcha by Intuition Machines, or Signal); that service then sees the phone's IP
+address.
+
+4. What we receive
+a) Subscription (Plus, Premium, Extra Privacy). If you pay for a subscription, Stripe (Stripe Payments Europe
+   Ltd., Ireland) processes the payment. Stripe receives your email address and payment details;
+   we never see your card number. Our licence server (hosted by Cloudflare, Inc.) keeps: your
+   licence key, the plan, its end date, the email address and customer ID given by Stripe, and a
+   fingerprint of each phone that uses the key (a code computed from the install number, a random
+   number drawn when Mosaik is installed, which says nothing about the phone or you). For a
+   purchase, the install number itself is also given to Stripe and kept with the payment, to tie
+   it to the phone that made it.
+   Purpose: to provide the subscription you paid for, to limit a key to the planned number of
+   devices, and to keep accounts. Basis: performance of the contract (Art. 6(1)(b) GDPR) and our
+   legal duty to keep accounting records (10 years in Switzerland).
+b) Free trial. To offer the trial once per phone and per card, the server keeps, for 2 years, the
+   fingerprint described above for phones that started a trial, and the card fingerprint Stripe
+   computes (it does not contain the card number).
+   A free trial from a beta code (without a card) is kept once per phone in the same way, plus
+   a second code computed from the phone's Android ID for this app, so that reinstalling
+   Mosaik doesn't start it over; neither tells who you are, and both are deleted after a year.
+c) Licence check. If you have a subscription, the app sends the server its key and the install
+   number when it starts and then every 12 hours, to renew the licence. Nothing else is
+   sent. When you open the plans screen, the app also asks the server for the prices, with this
+   install number, to know whether the trial is offered to you.
+d) Problem reports (Settings → Help). Only if you tap "Send to Mosaik" do we receive: what you
+   wrote, the app's recent technical logs (what the app did, not the content of your messages;
+   phone numbers, email addresses, IDs, links and keys are removed on the phone before sending),
+   the app version, the phone model and Android version, your plan, the names of the connected
+   networks and a code computed from the install number (to limit how many reports a phone can
+   send per day). You can see exactly what is sent first, or save it to a file without sending
+   us anything.
+   Purpose: to understand and fix the problem. Basis: your request (Art. 6(1)(a) and (b) GDPR).
+   Kept for 90 days, then deleted automatically.
+e) Suggestions (network or feature). If you suggest a network to add or an idea, we receive its
+   name or text, the optional comment you write and the same computed code. Purpose: to know
+   which networks and features are most wanted.
+   Kept for 2 years at most. The text and the comment (without the code) are also posted in a
+   private team channel on Discord (Discord Inc., United States), where the team discusses them.
+f) Crash reports. If the app crashes, a technical report (without the content of your messages)
+   is saved on the phone for 7 days. It reaches us only if you choose to share it or to add it
+   to a problem report.
+g) Updates. The version published on GitHub asks GitHub (GitHub, Inc., United States) whether a
+   new version exists and downloads it from GitHub. As with any website, GitHub sees the phone's
+   IP address; we receive nothing. About once a week, and when our server does not answer, the
+   app also reads a small signed file on GitHub giving our server's current address (sending
+   nothing but the request itself).
+h) Anonymous usage statistics. To improve Mosaik and understand which features and plans are most
+   useful, the app sends anonymous counters to our Cloudflare server, added up on the phone and
+   sent at most every 6 hours (app version, language, plan, Android version, active networks,
+   features and screens used, offers seen). No phone or install identifier is sent: the server
+   keeps only these counters and cannot tie a batch to you. No messages, contacts, usernames or
+   private content are ever sent. You can object at any time in Settings → About (the switch is also on the welcome screen,
+   before anything is sent). Kept for about
+   3 months.
+i) Voice message transcription (Premium). It happens entirely on the phone: neither the sound nor the
+   text leaves it. The model you choose is downloaded from Hugging Face (Hugging Face, Inc.,
+   United States), which sees the phone's IP address; we receive nothing.
+j) Extra Privacy. With this plan, the statistics of h) are neither counted nor sent, and the app asks
+   our server to delete the reports and suggestions sent from this phone (d and e). Later
+   suggestions go without the computed code: to limit sends, the server only counts, for the
+   day, a hash of the IP address mixed with the date, deleted after two days. Only the licence
+   data (a to c) and the referral programme's (l) stay.
+k) Relay to the computer. If you link Mosaik on a computer to your phone and they are not on the
+   same local network, their exchanges go through our relay (Cloudflare). They are end-to-end
+   encrypted between your two devices: the relay sees a random room name, the devices' IP
+   addresses, the time and size of what is sent, but not its content, and it keeps nothing.
+l) Free Premium and referrals. To give the welcome Premium only once per phone and to run
+   invitations, the app sends the server, at most once a day: the install number, a code
+   computed from the phone's Android ID for this app, the number of connected networks, your
+   licence key if you have one, and the invitation code you received, if any. The server keeps,
+   per phone: that code computed once more, your own invitation code, the date of first opening
+   and the end of the free Premium, the number of different days of use (up to 3), the code of
+   the person who invited you, whether your invitation is validated, how many of your
+   invitations are pending and validated, the days earned and, if you subscribe, your licence
+   key (to move your next Stripe charge back). No IP address, no device fingerprint, no name,
+   except the name you choose yourself to appear on the referrers' leaderboard: it is shown only
+   if you turn it on, and you can take it off at any time. The server also keeps, for this phone,
+   its install numbers as computed codes, to give the welcome Premium only once.
+   The invitation page records nothing. If we turn on its anti-robot check (Cloudflare
+   Turnstile, no advertising cookie), Cloudflare sees the IP address and technical browser
+   signals for that check, and our server keeps only a random ticket number, deleted after a day.
+   The person who invited you sees only numbers, never who you are.
+   Purpose: to give the free Premium and the rewards, once per phone. Basis: our legitimate
+   interest in making Mosaik known and performing the programme's terms (Art. 6(1)(b) and (f)
+   GDPR). Kept as long as the programme exists; on request, with your invitation code, we delete
+   this data (the welcome Premium is then no longer offered to that phone).
+m) Messages from Mosaik. At most every 6 hours, the app asks the server whether there is a
+   message to show (what's new, a trial offer, an invitation). It sends the install number, the
+   language, the app version, the plan, the number of days since it was installed and the code
+   computed from the Android ID. The server keeps nothing of this request; if you accept a trial
+   offered, it is recorded as in b).
+n) Limits against abuse. To limit automated sends (reports, trials, invitations, payments
+   opened), the server counts each connection's requests during the day, under a hash of the IP
+   address mixed with the date and a secret key, from which the address cannot be found. These
+   counters are deleted the next day.
+We use no advertising and no third-party trackers, and we sell no data.
+
+5. Phone permissions
+Mosaik asks for these permissions only for the purpose given, and only when you use it:
+notifications (new messages and calls), microphone (voice messages and calls), camera (photos,
+videos and video calls), contacts (finding your contacts on WhatsApp and Telegram to start a
+chat; the list stays on the phone, only the number you pick is sent to the network), location
+(only when you send your location), photos and files (to send or save them).
+
+6. Premium features about your contacts' activity
+Features that show your contacts' activity (online times, reading, typing) and those that keep
+deleted messages use only what the network already sends to your account. This information is
+computed and kept on your phone; it is not sent to us. Use them with respect for your contacts
+and the law.
+
+7. How long data is kept
+Data on your phone stays there until you disconnect the account, clear the app's data or
+uninstall it. Licence data is kept while the subscription is active, then as long as accounting
+law requires (10 years); trial fingerprints for 2 years at most. Problem reports are deleted
+after 90 days, suggestions after 2 years at most, referral data as said in 4l.
+
+8. Transfers outside Switzerland
+Stripe, Cloudflare, GitHub, Hugging Face and hCaptcha may process data in the United States and the European Union.
+These transfers rely on the standard contractual clauses recognised by Switzerland and the EU,
+or on the Swiss-U.S. and EU-U.S. Data Privacy Framework.
+
+9. Your rights
+You may ask for access to your data, its correction, erasure or portability, object to its
+processing, and withdraw a consent at any time, by writing to the e-mail address in the legal
+notice. We answer within 30 days. You may also complain to the Swiss Federal Data Protection and
+Information Commissioner (FDPIC, www.edoeb.admin.ch) or, in the EU, to your country's
+supervisory authority. No automated decision is made about you.
+
+10. Children
+Mosaik is not meant for children under 16.
+
+11. Changes
+If this policy changes, the new version is published in the app with its date.

@@ -1,0 +1,127 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Mosaik",
+  "mainBinaryName": "mosaik",
+  "version": "0.2.0",
+  "identifier": "app.mosaik.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Mosaik",
+        "width": 1180,
+        "height": 780,
+        "minWidth": 400,
+        "minHeight": 520,
+        "decorations": false,
+        "transparent": true,
+        "center": true,
+        "visible": true,
+        "create": false,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: mosaik-media: http://mosaik-media.localhost",
+        "media-src": "'self' data: blob: mediastream: mosaik-media: http://mosaik-media.localhost",
+        "connect-src": "'self' ipc: http://ipc.localhost mosaik-media: http://mosaik-media.localhost",
+        "font-src": "'self' data:",
+        "worker-src": "'self' blob:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-src": "'none'",
+        "frame-ancestors": "'none'"
+      },
+      "devCsp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'unsafe-inline' http://localhost:1420",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: mosaik-media: http://mosaik-media.localhost",
+        "media-src": "'self' data: blob: mediastream: mosaik-media: http://mosaik-media.localhost",
+        "connect-src": "'self' ipc: http://ipc.localhost mosaik-media: http://mosaik-media.localhost ws://localhost:1420 ws://127.0.0.1:1420 http://localhost:1420",
+        "font-src": "'self' data:",
+        "worker-src": "'self' blob:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-src": "'none'",
+        "frame-ancestors": "'none'"
+      },
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "deb",
+      "rpm",
+      "appimage",
+      "nsis",
+      "msi"
+    ],
+    "createUpdaterArtifacts": false,
+    "category": "SocialNetworking",
+    "shortDescription": "All your chats in one inbox",
+    "longDescription": "Mosaik puts your WhatsApp, Instagram, Messenger, Telegram, Discord, Signal, Snapchat and TikTok chats in one inbox. Everything runs on your computer, with no server in between.",
+    "copyright": "kotazo — PolyForm Shield 1.0.0",
+    "icon": [
+      "icons/32x32.png",
+      "icons/48x48.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/256x256.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libasound2t64 | libasound2"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "alsa-lib"
+        ]
+      }
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com",
+      "certificateThumbprint": null,
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "publisher": "kotazo",
+    "license": "PolyForm-Shield-1.0.0",
+    "licenseFile": "../../LICENSE"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": []
+    }
+  }
+}

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Fetches the one source dependency the Rust engine builds against, whatsapp-rust (MIT), into
+# ref/ at the exact commit listed in ref-versions.txt (rust/omnicore/Cargo.toml points there).
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$root/ref"
+while read -r name url commit; do
+  [ -n "${name:-}" ] && [ "${name#\#}" = "$name" ] || continue
+  dir="$root/ref/$name"
+  if [ ! -d "$dir/.git" ]; then git clone --quiet --filter=blob:none "$url" "$dir"; fi
+  git -C "$dir" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$dir" fetch --quiet origin "$commit"
+  git -C "$dir" -c advice.detachedHead=false checkout --quiet --force "$commit"
+  echo "$name $(git -C "$dir" log -1 --format='%h %cs')"
+done < "$root/ref-versions.txt"

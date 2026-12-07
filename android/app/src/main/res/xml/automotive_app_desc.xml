@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mosaik's messages in the car: Android Auto shows and reads the message notifications.
+     "sms": when Mosaik is the default SMS app, Android Auto leaves texts to it instead of
+     notifying them a second time with its own SMS handler. -->
+<automotiveApp>
+    <uses name="notification" />
+    <uses name="sms" />
+</automotiveApp>

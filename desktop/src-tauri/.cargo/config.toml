@@ -1,0 +1,3 @@
+# whisper.cpp built for any AVX2 processor, not only the one that builds it.
+[env]
+GGML_NATIVE = "OFF"

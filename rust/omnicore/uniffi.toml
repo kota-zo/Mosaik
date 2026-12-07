@@ -1,0 +1,3 @@
+[bindings.kotlin]
+package_name = "app.omnichat.rs"
+cdylib_name = "omnicore"

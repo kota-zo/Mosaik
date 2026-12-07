@@ -1,0 +1,33 @@
+# Mosaik for Arch Linux: the .deb of the GitHub release, unpacked (no build here).
+# After each release: set _ver (the release's tag without "v"), run `updpkgsums`, then
+# `makepkg --printsrcinfo > .SRCINFO`, and push both files to the AUR repository mosaik-bin.
+# Updates come through the AUR: the app doesn't update itself in this package.
+pkgname=mosaik-bin
+_ver=0.2.0
+pkgver=${_ver//-/_}
+pkgrel=1
+pkgdesc="All your chats in one inbox: WhatsApp, Instagram, Messenger, Telegram, Discord, Signal, Snapchat, TikTok"
+arch=('x86_64')
+url="https://github.com/kota-zo/Mosaik"
+license=('LicenseRef-PolyForm-Shield-1.0.0')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'alsa-lib' 'dbus' 'hicolor-icon-theme')
+provides=('mosaik')
+conflicts=('mosaik')
+options=('!strip' '!debug')
+source_x86_64=("Mosaik_${_ver}_amd64.deb::${url}/releases/download/v${_ver}/Mosaik_${_ver}_amd64.deb")
+source=("LICENSE-${_ver}::https://raw.githubusercontent.com/kota-zo/Mosaik/v${_ver}/LICENSE")
+sha256sums=('SKIP')
+sha256sums_x86_64=('SKIP')
+
+package() {
+	bsdtar -xf data.tar.* -C "$pkgdir"
+	chmod -R u=rwX,go=rX "$pkgdir/usr"
+	# The licence, and the third-party notices the app also shows in Settings › About.
+	local lic="$pkgdir/usr/share/licenses/$pkgname" f
+	install -d "$lic"
+	install -m644 "LICENSE-${_ver}" "$lic/LICENSE"
+	for f in "$pkgdir"/usr/lib/*/THIRD_PARTY_NOTICES.txt; do
+		[ -f "$f" ] && ln -s "${f#"$pkgdir"}" "$lic/THIRD_PARTY_NOTICES.txt"
+	done
+	return 0
+}
