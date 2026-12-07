@@ -108,7 +108,7 @@ English, French, German, Spanish, Italian and Portuguese.
 
 ### How can I support Mosaik?
 
-By taking Plus or Premium, by a donation on Ko-fi (ko-fi.com/myspoti) or GitHub Sponsors (github.com/sponsors/kota-zo), or simply by telling people about it.
+By taking Plus or Premium, by sponsoring it on GitHub (github.com/sponsors/kota-zo), or simply by telling people about it.
 
 ### Is Mosaik made by Meta, WhatsApp or Snapchat?
 

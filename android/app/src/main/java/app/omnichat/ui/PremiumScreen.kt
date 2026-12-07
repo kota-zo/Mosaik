@@ -18,7 +18,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.animation.animateContentSize
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -205,7 +215,9 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
             val hadPlan = (state.active && !gift) || state.dev || state.key.isNotEmpty()
             // Monthly or yearly, for both cards.
             Row(
-                Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceVariant).padding(4.dp),
+                Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), RoundedCornerShape(50)).padding(4.dp),
             ) {
                 val yearLabel = when {
                     freeMonths >= 2 -> tr("Yearly · %1\$s months free", freeMonths)
@@ -214,17 +226,19 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
                 }
                 listOf(false to tr("Monthly"), true to yearLabel).forEach { (y, label) ->
                     val pillBg by androidx.compose.animation.animateColorAsState(
-                        if (yearly == y) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        if (yearly == y) MaterialTheme.colorScheme.surface else Color.Transparent,
                         androidx.compose.animation.core.tween(180),
                         label = "periodBg",
                     )
                     val pillText by androidx.compose.animation.animateColorAsState(
-                        if (yearly == y) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        if (yearly == y) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         androidx.compose.animation.core.tween(180),
                         label = "periodFg",
                     )
                     Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(50))
+                        Modifier.weight(1f)
+                            .then(if (yearly == y) Modifier.shadow(3.dp, RoundedCornerShape(50)) else Modifier)
+                            .clip(RoundedCornerShape(50))
                             .background(pillBg)
                             .clickable { yearly = y }.padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
@@ -249,7 +263,7 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
             )
             TierCard(
                 name = tr("Plus"), tagline = tr("For everyday chatting"),
-                gradient = PlusGradient,
+                icon = Icons.Default.Bolt, gradient = PlusGradient,
                 plan = plans.firstOrNull { it.id == "plus_$period" }?.let { if (hadPlan) it.copy(trialDays = 0) else it },
                 lines = listOf(
                     tr("3 accounts per network"),
@@ -273,7 +287,7 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
             Spacer(Modifier.height(14.dp))
             TierCard(
                 name = tr("Premium"), tagline = tr("For work and several accounts"),
-                gradient = PremiumGradient,
+                icon = Icons.Default.WorkspacePremium, gradient = PremiumGradient,
                 plan = plans.firstOrNull { it.id == "premium_$period" }?.let { if (hadPlan) it.copy(trialDays = 0) else it },
                 lines = listOf(
                     tr("Everything in Plus"),
@@ -304,7 +318,7 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
             val privacy = plans.firstOrNull { it.id == "privacy_$period" }
             TierCard(
                 name = tr("Extra Privacy"), tagline = tr("No one follows you, not even us"),
-                gradient = PrivacyGradient,
+                icon = Icons.Default.Shield, gradient = PrivacyGradient,
                 plan = privacy?.let { if (hadPlan) it.copy(trialDays = 0) else it },
                 lines = listOf(
                     tr("Everything in Premium"),
@@ -327,11 +341,15 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
                 busy = busy != null,
                 highlight = Upsell.focus == "privacy",
             )
-            Spacer(Modifier.height(14.dp))
-            Text(
-                tr("Payment on Stripe's secure page. Cancel any time; your plan then lasts until the end of the period you paid for. A free trial ends by itself if you cancel before it ends."),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Spacer(Modifier.height(18.dp))
+            Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(horizontal = 4.dp)) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(15.dp))
+                Text(
+                    tr("Payment on Stripe's secure page. Cancel any time; your plan then lasts until the end of the period you paid for. A free trial ends by itself if you cancel before it ends."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 10.dp),
+                )
+            }
             TextButton(onClick = { terms = true }) { Text(tr("Terms of use")) }
             when {
                 paying && !state.dev -> {
@@ -446,54 +464,96 @@ private fun LicenceKeyRow(key: String) {
     }
 }
 
-/** One offer: its name, price for the chosen period, a trial if this phone gets one, and what it adds. */
+/**
+ * One offer: its mark and name, the price for the chosen period, what it adds (the first lines,
+ * all of them on the card that stands out), and the button, in the offer's colours.
+ */
 @Composable
 private fun TierCard(
-    name: String, tagline: String, gradient: List<Color>, plan: Premium.Plan?, lines: List<String>,
+    name: String, tagline: String, icon: ImageVector, gradient: List<Color>, plan: Premium.Plan?, lines: List<String>,
     current: Boolean, action: (() -> Unit)?, actionLabel: String?, busy: Boolean, highlight: Boolean = false,
 ) {
+    val shape = RoundedCornerShape(26.dp)
+    val accent = gradient.last()
+    val short = 5
+    var all by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (highlight) 0.9f else 0.6f))
-            .then(if (highlight) Modifier.border(1.5.dp, Brush.linearGradient(gradient), RoundedCornerShape(24.dp)) else Modifier)
-            .padding(18.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
-                modifier = Modifier.background(Brush.linearGradient(gradient), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 2.dp),
-                color = Color.White,
+        Modifier.fillMaxWidth().clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            // A faint wash of the offer's colour at the top, a little stronger on the one that stands out.
+            .background(Brush.verticalGradient(listOf(gradient.first().copy(alpha = if (highlight) 0.16f else 0.07f), Color.Transparent), endY = 480f))
+            .border(
+                if (highlight) 1.5.dp else 1.dp,
+                if (highlight) Brush.linearGradient(gradient) else SolidColor(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                shape,
             )
-            Spacer(Modifier.weight(1f))
-            if (plan != null) Column(horizontalAlignment = Alignment.End) {
-                Text(money(plan.amount, plan.currency), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(if (plan.period == "yearly") tr("per year") else tr("per month"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            .animateContentSize()
+            .padding(20.dp),
+    ) {
+        if (highlight && !current) Text(
+            tr("Recommended"), color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 14.dp).clip(RoundedCornerShape(50)).background(Brush.linearGradient(gradient)).padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(Brush.linearGradient(gradient)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp)) }
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(tagline, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Text(tagline, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp))
-        lines.forEach { line ->
-            Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Check, contentDescription = null, tint = gradient.last(), modifier = Modifier.size(18.dp))
-                Text(line, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 10.dp))
+        if (plan != null) Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 18.dp)) {
+            Text(money(plan.amount, plan.currency), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(
+                " " + (if (plan.period == "yearly") tr("per year") else tr("per month")),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 2.dp, bottom = 5.dp),
+            )
+        }
+        Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)))
+        val shown = if (all || highlight || lines.size <= short + 1) lines else lines.take(short)
+        shown.forEach { line ->
+            Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
+                Box(
+                    Modifier.padding(top = 1.dp).size(20.dp).clip(RoundedCornerShape(50)).background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Default.Check, contentDescription = null, tint = accent, modifier = Modifier.size(13.dp)) }
+                Text(line, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 12.dp))
             }
         }
-        Spacer(Modifier.height(12.dp))
+        if (!highlight && lines.size > short + 1) Text(
+            if (all) tr("Show less") else tr("Show all") + " (${lines.size})",
+            color = accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(8.dp)).clickable { all = !all }.padding(vertical = 6.dp, horizontal = 2.dp),
+        )
+        Spacer(Modifier.height(18.dp))
         val trial = plan?.trialDays ?: 0
         when {
-            current -> Text(tr("Your plan"), fontWeight = FontWeight.SemiBold, color = gradient.last())
-            action != null -> Button(
-                onClick = action, enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = gradient.last()),
+            current -> Row(
+                Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(16.dp)).background(accent.copy(alpha = 0.14f)),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                Text(tr("Your plan"), fontWeight = FontWeight.SemiBold, color = accent, modifier = Modifier.padding(start = 8.dp))
+            }
+            action != null -> Box(
+                Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp))
+                    .background(Brush.horizontalGradient(gradient), alpha = if (busy) 0.5f else 1f)
+                    .clickable(enabled = !busy, onClick = action),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     actionLabel ?: if (trial > 0) tr("Try free for %1\$s days", trial) else tr("Choose %1\$s", name),
-                    fontWeight = FontWeight.SemiBold, color = Color.White,
+                    fontWeight = FontWeight.SemiBold, color = Color.White, style = MaterialTheme.typography.titleSmall,
                 )
             }
         }
         if (trial > 0 && !current && action != null && actionLabel == null) Text(
             tr("Then %1\$s. Cancel before the end and nothing is charged.", plan?.let { money(it.amount, it.currency) + " " + (if (it.period == "yearly") tr("per year") else tr("per month")) }.orEmpty()),
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         )
     }
 }
