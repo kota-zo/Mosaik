@@ -259,30 +259,76 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
   .section::before, .section::after { display: none; }
 }
 
-/* Phones and tablets */
+/* Only on phones: the header's download button, each step's own screen, the site's links in the footer. */
+.get, .mini, .site-links { display: none; }
+
+/* Phones and tablets: an app's page. A compact header with one button, a short first screen,
+   cards to swipe for the steps and the plans (the browser's own scrolling, snapping). */
 @media (max-width: 900px) {
-  .section { padding: 80px 22px; }
-  .hero { padding: 72px 22px 0; }
-  .hero { padding-bottom: 72px; }
-  .hero-device { margin-top: 56px; }
-  .bar { grid-template-columns: auto 1fr auto; padding: 12px 14px; }
-  .pill { justify-self: center; }
-  .pill a { padding: 6px 10px; font-size: 13px; }
-  .pill a:first-of-type { display: none; }
-  .brand span { display: none; }
-  .bar { gap: 10px; }
+  .section { padding: 64px 20px; }
+  .title { margin-bottom: 32px; font-size: clamp(28px, 8vw, 40px); }
+  .title.big { font-size: clamp(30px, 8.6vw, 44px); }
+
+  .bar { grid-template-columns: 1fr auto auto; gap: 14px; padding: 10px 14px 10px 16px; }
+  .pill { display: none; }
+  .brand span { display: inline; font-size: 17px; }
+  .lang { font-size: 13px; }
   .lang .long { display: none; }
   .lang .short { display: inline; }
-  .story-grid { grid-template-columns: 1fr; gap: 0; }
-  .sticky { position: sticky; top: 72px; order: -1; z-index: 1; padding: 8px 0 24px; background: var(--bg); border-bottom: 1px solid var(--line); }
-  .story-device { width: min(38vw, 170px); padding: 5px; border-radius: 30px; }
-  .story-device .glass { border-radius: 26px; }
-  .step, .step:first-child { min-height: 58vh; padding-left: 20px; }
-  .cells, .cells.four { grid-template-columns: 1fr; }
+  .get {
+    display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; border-radius: 999px;
+    background: var(--text); color: #0a0a0b; font-size: 14px; font-weight: 600;
+  }
+  .get svg { width: 16px; height: 16px; }
+
+  .hero { padding: 48px 20px 56px; }
+  .eyebrow { font-size: 12px; margin-bottom: 18px; }
+  .headline { font-size: clamp(40px, 12vw, 58px); letter-spacing: -0.04em; }
+  .lead { font-size: 16.5px; margin: 20px auto 28px; }
+  .buttons { width: 100%; }
+  .button { width: 100%; max-width: 420px; height: 54px; justify-content: center; font-size: 17px; }
+  .buttons .ghost { display: none; }
+  .hero-device { display: none; }
+  .hero + .section { padding-top: 40px; }
+
+  .networks .kicker { margin-bottom: 16px; }
+  .names { gap: 8px; }
+  .names li { font-size: 14px; font-weight: 500; padding: 7px 14px; border: 1px solid var(--line-strong); border-radius: 999px; letter-spacing: 0; }
+
+  /* The steps: cards side by side, swiped. */
+  .story-grid { display: block; }
+  .sticky { display: none; }
+  .steps { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; margin: 0 -20px; padding: 0 20px 6px; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .steps::-webkit-scrollbar { display: none; }
+  .steps::after { display: none; }
+  .step, .step:first-child {
+    flex: 0 0 min(80%, 330px); min-height: 0; scroll-snap-align: center; justify-content: flex-start;
+    padding: 14px 14px 20px; border: 1px solid var(--line); border-radius: 28px; background: var(--raise);
+  }
+  .js .step.active, .step.active { border-color: var(--line); }
+  .mini { display: block; width: 72%; margin: 6px auto 18px; padding: 5px; border-radius: 30px; background: #151618; border: 1px solid var(--line-strong); }
+  .mini img { width: 100%; height: auto; border-radius: 25px; aspect-ratio: 540 / 1170; }
+  .step .num { margin-bottom: 6px; color: var(--mute); }
+  .step h3 { font-size: 21px; color: var(--text); }
+  .step p { font-size: 15px; color: var(--dim); margin-top: 6px; }
+
+  /* The facts: cards. */
+  .cells { display: grid; grid-template-columns: 1fr; gap: 10px; border: 0; }
+  .cells li { border: 1px solid var(--line); border-radius: 22px; padding: 20px; background: var(--raise); }
+  .cells h3 { font-size: 17px; }
+  .cells p { font-size: 14.5px; }
+  /* The plans: cards side by side, swiped. */
+  .cells.four { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; margin: 0 -20px; padding: 0 20px 6px; scrollbar-width: none; }
+  .cells.four::-webkit-scrollbar { display: none; }
+  .cells.four li { flex: 0 0 min(78%, 300px); scroll-snap-align: center; }
+
+  .accordion summary { font-size: 16px; }
   .docs { grid-template-columns: 1fr; }
   .side { display: none; }
-  .doc { padding: 40px 22px 72px; }
-  footer.section { padding: 40px 22px 56px; }
+  .doc { padding: 36px 20px 64px; }
+  footer.section { padding: 36px 20px 48px; }
+  .site-links { display: flex; margin-top: 18px; }
+  .site-links a { color: var(--text); }
 }
 @media (min-width: 901px) and (max-width: 1100px) {
   .cells.four { grid-template-columns: repeat(2, 1fr); }

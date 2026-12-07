@@ -60,6 +60,7 @@ T = {
         "head_a": "All your messages.",
         "head_b": "One app.",
         "secondary": "How it works",
+        "get": "Download",
         "story_title": "Everything your apps do.",
         "story_sub": "In one place, for every network.",
         "story": [
@@ -195,6 +196,7 @@ T = {
         "head_a": "Tous vos messages.",
         "head_b": "Une seule app.",
         "secondary": "Comment ça marche",
+        "get": "Télécharger",
         "story_title": "Tout ce que font vos apps.",
         "story_sub": "Au même endroit, pour chaque réseau.",
         "story": [
@@ -365,6 +367,7 @@ def nav(t: dict, page: str, depth: int) -> str:
 <a href="{home}privacy/"{cur('privacy')}>{e(t['nav_privacy'])}</a>
 <a href="{REPO}">GitHub</a>
 </nav>
+<a class="get" href="{r}download/">{ARROW}<span>{e(t['get'])}</span></a>
 <a class="lang" href="{url(other, page)}" hreflang="{other}" lang="{other}" aria-label="{e(t['nav_lang'])}"><span class="long">{e(t['nav_lang'])}</span><span class="short">{other.upper()}</span></a>
 </header>
 """
@@ -383,10 +386,15 @@ def download_button(t: dict, secondary: str = "") -> str:
 """
 
 
+def home_of(t: dict, r: str) -> str:
+    return r if t["lang"] == "en" else f"{r}fr/"
+
+
 def footer(t: dict, depth: int) -> str:
     r = rel(depth)
     return f"""<footer class="section">
 <p class="disclaimer">{e(t['disclaimer'])}</p>
+<p class="links site-links"><a href="{home_of(t, r)}faq/">{e(t['nav_faq'])}</a><a href="{home_of(t, r)}privacy/">{e(t['nav_privacy'])}</a><a href="{url('fr' if t['lang'] == 'en' else 'en', 'home')}" lang="{'fr' if t['lang'] == 'en' else 'en'}">{e(t['nav_lang'])}</a></p>
 <p class="links"><a href="{REPO}">GitHub</a><a href="{DISCORD}">Discord</a><a href="{REPO}/blob/main/LICENSE">{e(t['footer_licence'])}</a><a href="{TERMS}">{e(t['footer_terms'])}</a><a href="{PRIVACY}">{e(t['privacy_link'])}</a><a href="{LEGAL}" rel="nofollow">{e(t['footer_legal'])}</a></p>
 </footer>
 </div>
@@ -464,7 +472,7 @@ def home(t: dict) -> str:
     home_url = rel(depth) if t["lang"] == "en" else f"{rel(depth)}fr/"
     nets = "".join(f"<li>{e(n)}</li>" for n in NETWORKS)
     steps = "".join(
-        f'<li class="step" data-screen="{n}"><span class="num">0{i + 1}</span><h3>{e(a)}</h3><p>{e(b)}</p></li>'
+        f'<li class="step" data-screen="{n}"><div class="mini"><img src="{rel(depth)}assets/screens/{n}.webp" alt="" width="{SCREEN_W}" height="{SCREEN_H}" loading="lazy" decoding="async"></div><span class="num">0{i + 1}</span><h3>{e(a)}</h3><p>{e(b)}</p></li>'
         for i, (a, b, n) in enumerate(t["story"])
     )
     facts = "".join(f'<li class="reveal"><h3>{e(a)}</h3><p>{e(b)}</p></li>' for a, b in t["facts"])
