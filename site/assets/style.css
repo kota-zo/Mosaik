@@ -65,7 +65,7 @@ h1, h2, h3 { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "
 .pill a { padding: 6px 14px; border-radius: 999px; color: var(--dim); font-size: 14px; transition: color 0.2s, background 0.2s; }
 .pill a:hover { color: var(--text); }
 .pill a[aria-current="page"] { color: var(--text); background: rgba(255, 255, 255, 0.07); }
-.lang { justify-self: end; color: var(--dim); font-size: 14px; }
+.lang { color: var(--dim); font-size: 14px; }
 .lang:hover { color: var(--text); }
 .lang .short { display: none; }
 .brand img { flex: none; }
@@ -97,9 +97,45 @@ h1, h2, h3 { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "
 .version:empty { display: none; }
 
 /* Under the hero's button: the way to the computer version. */
-.also { margin: 18px 0 0; font-size: 14px; }
-.also a { color: var(--dim); border-bottom: 1px solid var(--line-strong); padding-bottom: 2px; transition: color 0.2s, border-color 0.2s; }
-.also a:hover { color: var(--text); border-color: var(--text); }
+/* Under the Android button: the other systems, in a short list that opens below. */
+.platforms { position: relative; display: inline-block; margin: 22px 0 0; border: 0; }
+.platforms summary { list-style: none; cursor: pointer; height: 44px; padding: 0 18px 0 22px; font-size: 15px; color: var(--dim); }
+.platforms summary::-webkit-details-marker, .platforms summary::after { display: none; }
+.platforms summary:hover, .platforms[open] summary { color: var(--text); border-color: rgba(255, 255, 255, 0.3); }
+.platforms summary svg { transition: transform 0.25s var(--ease); }
+.platforms[open] summary svg { transform: rotate(180deg); }
+.menu {
+  position: absolute; z-index: 5; top: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+  width: 300px; margin: 0; padding: 6px; list-style: none; text-align: left;
+  background: #121315; border: 1px solid var(--line-strong); border-radius: 18px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+}
+.platforms[open] .menu { animation: menu-in 0.22s var(--ease); }
+@keyframes menu-in { from { opacity: 0; transform: translate(-50%, -6px); } }
+.menu a, .menu .off { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-radius: 12px; font-size: 15px; font-weight: 600; }
+.menu a:hover { background: rgba(255, 255, 255, 0.06); }
+.menu small { margin-left: auto; color: var(--mute); font-size: 12.5px; font-weight: 400; }
+.menu .off { color: var(--mute); padding-left: 41px; }
+.menu a.off { color: var(--mute); cursor: default; padding-left: 12px; }
+.menu a.off:hover { background: none; }
+/* The visitor's own system is the main button: not in the list again. */
+.platforms[data-current="android"] [data-os="android"], .platforms[data-current="windows"] [data-os="windows"],
+.platforms[data-current="linux"] [data-os="linux"], .platforms[data-current="apple"] [data-os="apple"] { display: none; }
+.menu .all { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
+.menu .all a { font-size: 13.5px; font-weight: 500; color: var(--dim); }
+.menu .all a:hover { color: var(--text); }
+/* Nothing to download on this system yet. */
+.button[aria-disabled] { background: rgba(255, 255, 255, 0.08); color: var(--text); cursor: default; }
+.button[aria-disabled]:hover { transform: none; background: rgba(255, 255, 255, 0.08); }
+.button[aria-disabled] svg { display: none; }
+
+/* The top bar's right end: GitHub, then the language. */
+.end { justify-self: end; display: flex; align-items: center; gap: 18px; }
+.gh {
+  display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px 0 12px; border-radius: 999px;
+  border: 1px solid var(--line-strong); color: var(--dim); font-size: 14px; transition: color 0.2s, border-color 0.2s;
+}
+.gh:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.3); }
 
 /* The computer version: its buttons, centred under its title. */
 .computer .title { margin-bottom: 40px; }
@@ -284,7 +320,7 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
   .title { margin-bottom: 32px; font-size: clamp(28px, 8vw, 40px); }
   .title.big { font-size: clamp(30px, 8.6vw, 44px); }
 
-  .bar { grid-template-columns: 1fr auto auto; gap: 14px; padding: 10px 14px 10px 16px; }
+  .bar { grid-template-columns: 1fr auto; gap: 14px; padding: 10px 14px 10px 16px; }
   .pill { display: none; }
   .brand span { display: inline; font-size: 17px; }
   .lang { font-size: 13px; }
@@ -304,7 +340,14 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
   .button { width: 100%; max-width: 420px; height: 54px; justify-content: center; font-size: 17px; }
   .buttons .ghost { display: none; }
   .hero-device { display: none; }
-  .also { margin-top: 14px; }
+  .platforms { display: block; margin-top: 16px; }
+  .platforms summary { justify-content: center; height: 48px; }
+  /* In the page's flow on a phone: the first screen would cut a list that floats. */
+  .menu { position: static; transform: none; width: auto; margin-top: 8px; }
+  @keyframes menu-in { from { opacity: 0; transform: translateY(-6px); } }
+  .end { gap: 10px; }
+  .gh { width: 36px; height: 36px; padding: 0; justify-content: center; }
+  .gh span { display: none; }
   /* On a phone the Android button is the one: the computer's are small links beside each other. */
   .desktop .buttons { gap: 8px; }
   .desktop .button, .desktop .ghost { height: 40px; padding: 0 16px; font-size: 14px; font-weight: 500; width: auto; background: transparent; color: var(--dim); border: 1px solid var(--line-strong); }

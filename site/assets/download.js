@@ -35,46 +35,130 @@ function mosaikLatest() {
 
 // The newest published desktop app: Windows installer, Linux AppImage.
 function mosaikDesktop() {
-  return remembered("mosaik-desktop", rel => {
+  return remembered("mosaik-desktop-2", rel => {
     const assets = rel.assets || [];
     const win = assets.find(a => a.name.endsWith("-setup.exe"));
     const linux = assets.find(a => a.name.endsWith(".AppImage"));
-    return (win || linux) && { win: win && win.browser_download_url, linux: linux && linux.browser_download_url, page: rel.html_url };
+    const mb = a => a && (a.size / 1048576).toFixed(0);
+    return (win || linux) && {
+      win: win && win.browser_download_url, winSize: mb(win),
+      linux: linux && linux.browser_download_url, linuxSize: mb(linux),
+      version: (rel.tag_name || "").replace(/^v/, ""), page: rel.html_url,
+    };
   });
 }
 
+// The visitor's system: android, ios, mac, windows or linux (Android when unsure: a Chromebook
+// runs Android apps).
+function mosaikPlatform() {
+  const ua = navigator.userAgent || "";
+  const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  if (/Android/i.test(ua)) return "android";
+  if (/iPhone|iPad|iPod/.test(ua) || (/Mac/.test(p) && navigator.maxTouchPoints > 1)) return "ios";
+  if (/Mac/i.test(p) || /Macintosh/.test(ua)) return "mac";
+  if (/Win/i.test(p) || /Windows/.test(ua)) return "windows";
+  if (/CrOS|Chrome OS/.test(ua + p)) return "android";
+  if (/Linux|X11/i.test(p + ua)) return "linux";
+  return "android";
+}
+
+// What the main button offers here: the desktop app on Windows and Linux once it is published
+// (the APK until then), "coming soon" on an iPhone or a Mac.
+async function mosaikFor() {
+  const os = mosaikPlatform();
+  if (os === "ios" || os === "mac") return { os, soon: true };
+  const [apk, desk] = await Promise.all([mosaikLatest(), mosaikDesktop()]);
+  if (os === "windows" && desk && desk.win) return { os, url: desk.win, version: desk.version, size: desk.winSize, apk, desk };
+  if (os === "linux" && desk && desk.linux) return { os, url: desk.linux, version: desk.version, size: desk.linuxSize, apk, desk };
+  return { os: "android", url: apk && apk.url, version: apk && apk.version, size: apk && apk.size, apk, desk };
+}
+
+// The download boxes: the button, its note and the version, for this system.
 document.addEventListener("DOMContentLoaded", async () => {
   const boxes = document.querySelectorAll(".download");
   if (!boxes.length) return;
-  boxes.forEach(b => { const l = b.querySelector("[data-label]"); if (l) l.textContent = b.dataset.loading || ""; });
-  const apk = await mosaikLatest();
+  const os = mosaikPlatform();
+  const apple = os === "ios" || os === "mac";
+  boxes.forEach(b => {
+    const l = b.querySelector("[data-label]");
+    if (l) l.textContent = apple ? "" : (b.dataset.loading || "");
+    if (!apple) return;
+    // Nothing to download here yet: the button says so, the note says where Mosaik already is.
+    const a = b.querySelector("[data-apk]");
+    a.removeAttribute("href");
+    a.setAttribute("aria-disabled", "true");
+    b.querySelector("[data-main]").textContent = b.dataset[os === "ios" ? "soonIos" : "soonMac"];
+    b.querySelector("[data-note]").textContent = b.dataset.noteApple;
+  });
+  // The header's download button would give an iPhone an APK.
+  if (apple) document.querySelectorAll(".get").forEach(g => { g.style.display = "none"; });
+  const f = await mosaikFor();
+  setPlatforms(apple ? "apple" : f.os, f.apk, f.desk);
+  if (apple) return;
   boxes.forEach(b => {
     const label = b.querySelector("[data-label]");
-    if (!apk) { if (label) label.textContent = ""; return; }
-    const a = b.querySelector("[data-apk]");
-    if (a) a.href = apk.url;
-    if (label) label.textContent = (b.dataset.version || "").replace("{v}", apk.version).replace("{size}", apk.size);
+    if (f.os !== "android") {
+      b.querySelector("[data-main]").textContent = b.dataset[f.os === "windows" ? "dlWindows" : "dlLinux"];
+      b.querySelector("[data-note]").textContent = b.dataset[f.os === "windows" ? "noteWindows" : "noteLinux"];
+    }
+    if (!f.url) { if (label) label.textContent = ""; return; }
+    b.querySelector("[data-apk]").href = f.url;
+    if (label) label.textContent = (b.dataset.version || "").replace("{v}", f.version).replace("{size}", f.size);
   });
 });
 
-// The computer section: until a desktop app is published, the buttons give way to a short
-// "very soon"; on Linux, the Linux button comes first.
+// "Other platforms" under the main button: every system but the visitor's own; until a desktop
+// app is published, Windows and Linux say "soon" instead of their formats.
+function setPlatforms(current, apk, desk) {
+  document.querySelectorAll(".platforms").forEach((l) => {
+    l.dataset.current = current;
+    const link = (os) => l.querySelector('[data-os="' + os + '"] a');
+    const android = link("android");
+    if (android && apk) android.href = apk.url;
+    ["windows", "linux"].forEach((os) => {
+      const a = link(os);
+      if (!a) return;
+      const url = desk && (os === "windows" ? desk.win : desk.linux);
+      if (url) { a.href = url; return; }
+      a.removeAttribute("href");
+      a.setAttribute("aria-disabled", "true");
+      a.classList.add("off");
+      const small = a.querySelector("small");
+      if (small) small.textContent = l.dataset.soon || "";
+    });
+    const all = l.querySelector(".all a");
+    if (all && desk && desk.page && current !== "android") all.href = desk.page;
+  });
+}
+
+// The list closes on a click elsewhere, or Escape.
+document.addEventListener("DOMContentLoaded", () => {
+  const lists = document.querySelectorAll(".platforms");
+  if (!lists.length) return;
+  document.addEventListener("click", (ev) => {
+    lists.forEach((l) => { if (l.open && !l.contains(ev.target)) l.open = false; });
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") lists.forEach((l) => { if (l.open) { l.open = false; l.querySelector("summary").focus(); } });
+  });
+});
+
+// The computer section: until a desktop app is published, the buttons wait greyed with "very
+// soon"; on Linux, the Linux button comes first; on a phone they stay small.
 document.addEventListener("DOMContentLoaded", async () => {
   const box = document.querySelector(".desktop");
   if (!box) return;
   const win = box.querySelector('[data-os="windows"]');
   const linux = box.querySelector('[data-os="linux"]');
-  // On a phone (even held sideways) the Android button above is the one: these stay small.
-  if (/Android|iPhone|iPad|Mobile/.test(navigator.userAgent)) box.classList.add("compact");
-  const onLinux = /Linux/.test(navigator.platform || "") && !/Android/.test(navigator.userAgent);
-  if (onLinux && win && linux) {
+  const os = mosaikPlatform();
+  if (os === "android" || os === "ios" || /Mobile/.test(navigator.userAgent)) box.classList.add("compact");
+  if (os === "linux" && win && linux) {
     win.parentNode.insertBefore(linux, win);
     linux.className = "button";
     win.className = "ghost";
   }
   const d = await mosaikDesktop();
   if (!d) {
-    // The two systems stay on show, greyed, with the date to come instead of the formats.
     box.classList.add("waiting");
     [win, linux].forEach((a) => { if (a) { a.removeAttribute("href"); a.setAttribute("aria-disabled", "true"); } });
     const more = box.querySelector(".more-formats");

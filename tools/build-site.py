@@ -61,7 +61,19 @@ T = {
         "head_b": "One app.",
         "secondary": "How it works",
         "get": "Download",
-        "also_desktop": "Also on Windows and Linux",
+        "others": "Other platforms",
+        "dl_windows": "Download for Windows",
+        "dl_linux": "Download for Linux",
+        "soon_ios": "Coming soon to iPhone",
+        "soon_mac": "Coming soon to Mac",
+        "note_windows": "Free · Windows 10 or newer · Preview",
+        "note_linux": "Free · AppImage · Preview (.deb and .rpm under Other platforms)",
+        "note_apple": "Meanwhile, Mosaik is on Android, Windows and Linux",
+        "android_req": "Android 10 or newer",
+        "all_versions": "All versions on GitHub",
+        "soon_short": "Soon",
+        "win_req": "Windows 10 or newer",
+        "linux_req": "AppImage, .deb, .rpm",
         "desk_title": "On your computer too.",
         "desk_sub": "Mosaik for Windows and Linux: the same inbox and your calls, on a big screen.",
         "desk_win": "Download for Windows",
@@ -206,7 +218,19 @@ T = {
         "head_b": "Une seule app.",
         "secondary": "Comment ça marche",
         "get": "Télécharger",
-        "also_desktop": "Aussi sur Windows et Linux",
+        "others": "Autres plateformes",
+        "dl_windows": "Télécharger pour Windows",
+        "dl_linux": "Télécharger pour Linux",
+        "soon_ios": "Bientôt sur iPhone",
+        "soon_mac": "Bientôt sur Mac",
+        "note_windows": "Gratuit · Windows 10 ou plus récent · Aperçu",
+        "note_linux": "Gratuit · AppImage · Aperçu (.deb et .rpm dans Autres plateformes)",
+        "note_apple": "En attendant, Mosaik est sur Android, Windows et Linux",
+        "android_req": "Android 10 ou plus récent",
+        "all_versions": "Toutes les versions sur GitHub",
+        "soon_short": "Bientôt",
+        "win_req": "Windows 10 ou plus récent",
+        "linux_req": "AppImage, .deb, .rpm",
         "desk_title": "Aussi sur votre ordinateur.",
         "desk_sub": "Mosaik pour Windows et Linux : la même boîte de réception et vos appels, sur grand écran.",
         "desk_win": "Télécharger pour Windows",
@@ -383,10 +407,12 @@ def nav(t: dict, page: str, depth: int) -> str:
 <a href="{home}"{cur('home')}>{e('Mosaik')}</a>
 <a href="{home}faq/"{cur('faq')}>{e(t['nav_faq'])}</a>
 <a href="{home}privacy/"{cur('privacy')}>{e(t['nav_privacy'])}</a>
-<a href="{REPO}">GitHub</a>
 </nav>
+<div class="end">
+<a class="gh" href="{REPO}" aria-label="GitHub">{GITHUB}<span>GitHub</span></a>
 <a class="get" href="{r}download/">{ARROW}<span>{e(t['get'])}</span></a>
 <a class="lang" href="{url(other, page)}" hreflang="{other}" lang="{other}" aria-label="{e(t['nav_lang'])}"><span class="long">{e(t['nav_lang'])}</span><span class="short">{other.upper()}</span></a>
+</div>
 </header>
 """
 
@@ -394,17 +420,39 @@ def nav(t: dict, page: str, depth: int) -> str:
 # Simple Icons paths (CC0): Windows and Tux.
 WINDOWS = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M0 3.4 9.8 2v9.5H0zm10.9-1.6L24 0v11.4H10.9zM0 12.6h9.8V22L0 20.6zm10.9 0H24V24l-13.1-1.8z"/></svg>'
 LINUX = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M12.5 2c-1.9 0-3.2 1.6-3.2 4 0 1.1.2 2 .1 2.8-.2 1.1-1.3 2.2-2.2 3.8-.9 1.6-1.6 3.4-1.4 4.7-.5.3-1 .9-1.3 1.3-.4.5-.2 1 .3 1.3.6.4 1.1.7 1.5 1.2.6.6 1.6 1.1 2.6.8.5-.2.9-.5 1.1-.9 1 .2 2.6.2 3.9 0 .2.4.6.7 1.1.9 1 .3 2-.2 2.6-.8.4-.5.9-.8 1.5-1.2.5-.3.7-.8.3-1.3-.3-.4-.8-1-1.3-1.3.2-1.3-.5-3.1-1.4-4.7-.9-1.6-2-2.7-2.2-3.8-.1-.8.1-1.7.1-2.8 0-2.4-1.3-4-3.1-4zm-1.2 3.4c.4 0 .7.5.7 1.1 0 .3-.1.6-.2.8l-.5-.1c.1-.2.1-.4.1-.6 0-.4-.1-.6-.2-.6s-.3.2-.3.6v.3l-.4.2c-.1-.2-.1-.4-.1-.6 0-.6.4-1.1.9-1.1zm2.6 0c.5 0 .9.5.9 1.1 0 .3 0 .5-.1.7l-.5-.2c.1-.1.1-.3.1-.5 0-.4-.2-.6-.4-.6s-.3.3-.3.6v.2l-.5-.1V6.5c0-.6.4-1.1.8-1.1zm-1.4 2.3c.6 0 1.4.4 1.9.6.3.1.3.4.1.5-.6.3-1.3.8-2 .8s-1.3-.5-1.8-.8c-.2-.1-.2-.4 0-.5.5-.3 1.2-.6 1.8-.6z"/></svg>'
+GITHUB = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 0-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.7 18.3 5 18.3 5c.7 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .3"/></svg>'
+ANDROID = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="m17.6 9.5 1.8-3.2a.4.4 0 0 0-.6-.4l-1.9 3.2a11.4 11.4 0 0 0-9.8 0L5.2 5.9a.4.4 0 1 0-.6.4l1.8 3.2A10.8 10.8 0 0 0 1 18h22a10.8 10.8 0 0 0-5.4-8.5zM7 15.3a1.3 1.3 0 1 1 0-2.6 1.3 1.3 0 0 1 0 2.6zm10 0a1.3 1.3 0 1 1 0-2.6 1.3 1.3 0 0 1 0 2.6z"/></svg>'
+CHEVRON = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>'
 ARROW = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>'
 
 
 def download_button(t: dict, secondary: str = "") -> str:
     second = f'<a class="ghost" href="{secondary}">{e(t["secondary"])}</a>' if secondary else ""
-    return f"""<div class="download" data-version="{e(t['version'])}" data-loading="{e(t['loading'])}">
-<div class="buttons"><a class="button" href="{REPO}/releases" data-apk>{ARROW}{e(t['download'])}</a>{second}</div>
-<p class="note">{e(t['download_note'])}</p>
+    # The button and its note change to the visitor's system (download.js): Windows and Linux
+    # once their app is published, "coming soon" on an iPhone or a Mac.
+    per_os = " ".join(f'data-{k.replace("_", "-")}="{e(t[k])}"' for k in
+                      ("dl_windows", "dl_linux", "soon_ios", "soon_mac", "note_windows", "note_linux", "note_apple"))
+    return f"""<div class="download" data-version="{e(t['version'])}" data-loading="{e(t['loading'])}" {per_os}>
+<div class="buttons"><a class="button" href="{REPO}/releases" data-apk>{ARROW}<span data-main>{e(t['download'])}</span></a>{second}</div>
+<p class="note" data-note>{e(t['download_note'])}</p>
 <p class="note version" data-label></p>
+{platforms(t)}
 </div>
 """
+
+
+def platforms(t: dict) -> str:
+    """The other systems, one button under the Android one that opens a short list."""
+    return f"""<details class="platforms" data-soon="{e(t['soon_short'])}" data-current="android">
+<summary class="ghost">{e(t['others'])}{CHEVRON}</summary>
+<ul class="menu">
+<li data-os="android"><a href="{REPO}/releases">{ANDROID}<span>Android</span><small>{e(t['android_req'])}</small></a></li>
+<li data-os="windows"><a href="{REPO}/releases">{WINDOWS}<span>Windows</span><small>{e(t['win_req'])}</small></a></li>
+<li data-os="linux"><a href="{REPO}/releases">{LINUX}<span>Linux</span><small>{e(t['linux_req'])}</small></a></li>
+<li data-os="apple"><span class="off"><span>iPhone · Mac</span><small>{e(t['soon_short'])}</small></span></li>
+<li class="all"><a href="{REPO}/releases">{e(t['all_versions'])}</a></li>
+</ul>
+</details>"""
 
 
 def home_of(t: dict, r: str) -> str:
@@ -512,7 +560,6 @@ def home(t: dict) -> str:
 <h1 class="headline lit" data-lit="top">{words(t['head_a'], False)}<span class="keep">{words(t['head_b'], True).rstrip()}</span></h1>
 <p class="lead reveal">{e(t['lead'])}</p>
 <div class="reveal">{download_button(t, '#story')}</div>
-<p class="also reveal"><a href="#computer">{e(t['also_desktop'])} →</a></p>
 {device(t, depth, ['inbox'], 'hero-device reveal')}
 </section>
 <section class="section networks" aria-label="{e(t['networks_line'])}">
@@ -599,8 +646,9 @@ def privacy(t: dict) -> str:
 
 
 def download_page() -> str:
-    # Sends straight to the newest published APK (drafts are never public); the releases page
-    # if GitHub can't be asked.
+    # Sends straight to the newest published download for the visitor's system (drafts are never
+    # public): the APK, or the desktop app once it is out; "coming soon" on Apple's; the releases
+    # page if GitHub can't be asked.
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -620,7 +668,7 @@ def download_page() -> str:
 <p><a href="{REPO}/releases">GitHub releases</a></p>
 </main>
 <script src="../assets/download.js?{stamp('download.js')}"></script>
-<script>mosaikLatest().then(a => {{ if (a) location.replace(a.url); else document.querySelector("[data-status]").textContent = "Open the releases to download Mosaik."; }});</script>
+<script>mosaikFor().then(f => {{ const s = document.querySelector("[data-status]"); if (f.soon) s.textContent = "Mosaik is coming soon to iPhone and Mac. Meanwhile, it is on Android, Windows and Linux."; else if (f.url) location.replace(f.url); else s.textContent = "Open the releases to download Mosaik."; }});</script>
 </body>
 </html>
 """
