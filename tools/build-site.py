@@ -5,8 +5,8 @@
 
 One text per language: the pages, the FAQ's structured data (for search engines) and llms.txt
 (for AI assistants) all come from it, so they never say different things. Screenshots are taken
-from site/assets/screens/<name>.png and the video from site/assets/video/mosaik.mp4 when they
-are there.
+from site/assets/screens/<name>.png (the page shows a lighter WebP copy, made here from it) and
+the video from site/assets/video/mosaik.mp4 when they are there.
 """
 import html
 import json
@@ -51,19 +51,34 @@ T = {
         "version": "Version {v} · {size} MB",
         "source": "Source code",
         "nav_faq": "FAQ",
+        "on_page": "On this page",
         "nav_privacy": "Privacy",
         "nav_lang": "Français",
         "screens_title": "A look inside",
         "video_title": "Mosaik in a few seconds",
-        "features_title": "What it does",
-        "features": [
-            ("One inbox", "Every chat from every network in one list, with filters per network, folders and search across all of them."),
-            ("Each network's look", "Snapchat looks like Snapchat, WhatsApp like WhatsApp. Or one look for all of them: you choose."),
-            ("Everything you already use", "Photos, videos, voice messages, reactions, replies, polls, stories, Snaps, view-once messages, groups, and voice and video calls."),
-            ("Private by design", "Mosaik talks to each network straight from your phone. Your messages stay on your phone; no Mosaik server sees them."),
-            ("Several accounts", "Personal and work side by side: several accounts on the same network (Plus and Premium)."),
-            ("Ghost mode", "Read without read receipts and type without \"typing…\", across WhatsApp, Instagram, Snapchat, Telegram and Discord (Plus and Premium)."),
+        "eyebrow": "Android · Free · Source on GitHub",
+        "head_a": "All your messages.",
+        "head_b": "One app.",
+        "secondary": "How it works",
+        "story_title": "One app for every chat.",
+        "story_sub": "Everything you already use, in one place, the way you like it.",
+        "story": [
+            ("One inbox", "Every chat from every network in one list. Filter by network, sort into folders, search everything at once.", "inbox"),
+            ("Each network keeps its look", "Snapchat looks like Snapchat, WhatsApp like WhatsApp. Or give them all Mosaik's own look.", "chat"),
+            ("Several accounts", "Personal and work side by side, on every network, each with its own list.", "accounts"),
+            ("Ghost mode", "Read without read receipts, type without \"typing…\". With Premium, stories and Snaps unseen too.", "ghost-mode"),
         ],
+        "statement_a": "Local.",
+        "statement_b": "No server in the middle reads your messages. They go from your phone to the network, and nowhere else.",
+        "facts": [
+            ("On your phone", "Mosaik talks to each network straight from your phone. Messages are stored only there, encrypted."),
+            ("Source on GitHub", "Every line of Mosaik can be read, built and checked by anyone."),
+            ("No ads, no trackers", "Nothing in Mosaik shows ads or follows what you do."),
+            ("Checked downloads", "Every APK is signed with the same key and comes with its SHA-256."),
+        ],
+        "networks_line": "Works with",
+        "final_a": "Ready when you are.",
+        "final_b": "Free, in under a minute.",
         "networks_title": "Works with",
         "plans_title": "Free, with optional plans",
         "plans": [
@@ -116,6 +131,8 @@ T = {
              "Yes, by inviting friends: every friend who starts using Mosaik with your invitation gives you days of Premium, and them too. Settings, Invite friends."),
             ("Is there a Mosaik for iPhone or computer?",
              "Mosaik is for Android. A version for Linux and Windows computers is being built. There is no iPhone version."),
+            ("Is Mosaik like Beeper?",
+             "Both bring several messaging networks into one app. Mosaik is independent and needs no Mosaik account and no server in between: it runs on your Android phone, connects to each network itself and keeps your messages there."),
             ("Which languages is Mosaik in?",
              "English, French, German, Spanish, Italian and Portuguese."),
             ("Is Mosaik made by Meta, WhatsApp or Snapchat?",
@@ -163,19 +180,34 @@ T = {
         "version": "Version {v} · {size} Mo",
         "source": "Code source",
         "nav_faq": "Questions",
+        "on_page": "Sur cette page",
         "nav_privacy": "Confidentialité",
         "nav_lang": "English",
         "screens_title": "Aperçu",
         "video_title": "Mosaik en quelques secondes",
-        "features_title": "Ce que fait Mosaik",
-        "features": [
-            ("Une seule boîte", "Toutes les discussions de tous les réseaux dans une liste, avec des filtres par réseau, des dossiers et une recherche dans tout."),
-            ("Le style de chaque réseau", "Snapchat ressemble à Snapchat, WhatsApp à WhatsApp. Ou un seul style pour tous : vous choisissez."),
-            ("Tout ce que vous utilisez déjà", "Photos, vidéos, messages vocaux, réactions, réponses, sondages, stories, Snaps, messages à vue unique, groupes, et appels audio et vidéo."),
-            ("Privé dès le départ", "Mosaik parle à chaque réseau directement depuis votre téléphone. Vos messages restent sur votre téléphone ; aucun serveur de Mosaik ne les voit."),
-            ("Plusieurs comptes", "Perso et travail côte à côte : plusieurs comptes sur le même réseau (Plus et Premium)."),
-            ("Mode fantôme", "Lire sans accusé de lecture et écrire sans « en train d'écrire », sur WhatsApp, Instagram, Snapchat, Telegram et Discord (Plus et Premium)."),
+        "eyebrow": "Android · Gratuit · Code source sur GitHub",
+        "head_a": "Tous vos messages.",
+        "head_b": "Une seule app.",
+        "secondary": "Comment ça marche",
+        "story_title": "Une app pour toutes vos discussions.",
+        "story_sub": "Tout ce que vous utilisez déjà, au même endroit, comme vous l'aimez.",
+        "story": [
+            ("Une seule boîte", "Toutes les discussions de tous les réseaux dans une liste. Filtrez par réseau, rangez dans des dossiers, cherchez partout à la fois.", "inbox"),
+            ("Chaque réseau garde son style", "Snapchat ressemble à Snapchat, WhatsApp à WhatsApp. Ou donnez-leur à tous le style de Mosaik.", "chat"),
+            ("Plusieurs comptes", "Perso et travail côte à côte, sur chaque réseau, chacun avec sa liste.", "accounts"),
+            ("Mode fantôme", "Lire sans accusé de lecture, écrire sans « en train d'écrire ». Avec Premium, stories et Snaps sans être vu.", "ghost-mode"),
         ],
+        "statement_a": "Local.",
+        "statement_b": "Aucun serveur au milieu ne lit vos messages. Ils vont de votre téléphone au réseau, et nulle part ailleurs.",
+        "facts": [
+            ("Sur votre téléphone", "Mosaik parle à chaque réseau directement depuis votre téléphone. Les messages ne sont enregistrés que là, chiffrés."),
+            ("Code source sur GitHub", "Chaque ligne de Mosaik peut être lue, compilée et vérifiée par tous."),
+            ("Pas de pub, pas de traceur", "Rien dans Mosaik n'affiche de publicité ni ne suit ce que vous faites."),
+            ("Téléchargements vérifiables", "Chaque APK est signé avec la même clé et donné avec son SHA-256."),
+        ],
+        "networks_line": "Fonctionne avec",
+        "final_a": "Prêt quand vous l'êtes.",
+        "final_b": "Gratuit, en moins d'une minute.",
         "networks_title": "Fonctionne avec",
         "plans_title": "Gratuit, avec des offres en option",
         "plans": [
@@ -228,6 +260,8 @@ T = {
              "Oui, en invitant des amis : chaque ami qui commence à utiliser Mosaik avec votre invitation vous donne des jours de Premium, à lui aussi. Réglages, Inviter des amis."),
             ("Y a-t-il Mosaik pour iPhone ou ordinateur ?",
              "Mosaik est fait pour Android. Une version pour ordinateurs Linux et Windows est en préparation. Il n'y a pas de version iPhone."),
+            ("Mosaik est-il comme Beeper ?",
+             "Les deux réunissent plusieurs messageries dans une app. Mosaik est indépendant et ne demande ni compte Mosaik ni serveur au milieu : il tourne sur votre téléphone Android, se connecte lui-même à chaque réseau et y garde vos messages."),
             ("En quelles langues est Mosaik ?",
              "Français, anglais, allemand, espagnol, italien et portugais."),
             ("Mosaik est-il fait par Meta, WhatsApp ou Snapchat ?",
@@ -295,10 +329,11 @@ def head(t: dict, page: str, title: str, description: str, depth: int, ld: list)
 <meta property="og:url" content="{url(t['lang'], page)}">
 <meta property="og:image" content="{BASE}/assets/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#0b0b12">
+<meta name="theme-color" content="#08090a">
 <link rel="icon" href="{r}assets/icon.png" type="image/png">
 <link rel="apple-touch-icon" href="{r}assets/icon.png">
-<link rel="stylesheet" href="{r}assets/style.css">
+<link rel="stylesheet" href="{r}assets/style.css?{stamp('style.css')}">
+<script>document.documentElement.classList.add("js");setTimeout(function(){{if(!window.mosaikMotion)document.documentElement.classList.remove("js")}},3000)</script>
 {lds}
 </head>
 <body>
@@ -309,23 +344,27 @@ def nav(t: dict, page: str, depth: int) -> str:
     r = rel(depth)
     other = "fr" if t["lang"] == "en" else "en"
     home = r if t["lang"] == "en" else f"{r}fr/"
-    return f"""<header class="top">
-<a class="brand" href="{home}"><img src="{r}assets/icon.png" alt="" width="32" height="32"><span>Mosaik</span></a>
-<nav>
-<a href="{home}faq/">{e(t['nav_faq'])}</a>
-<a href="{home}privacy/">{e(t['nav_privacy'])}</a>
+    cur = lambda p: ' aria-current="page"' if p == page else ""
+    return f"""<header class="bar">
+<a class="brand" href="{home}"><img src="{r}assets/icon.png" alt="" width="26" height="26"><span>Mosaik</span></a>
+<nav class="pill" aria-label="Mosaik">
+<a href="{home}"{cur('home')}>{e('Mosaik')}</a>
+<a href="{home}faq/"{cur('faq')}>{e(t['nav_faq'])}</a>
+<a href="{home}privacy/"{cur('privacy')}>{e(t['nav_privacy'])}</a>
 <a href="{REPO}">GitHub</a>
-<a href="{url(other, page)}" hreflang="{other}" lang="{other}">{e(t['nav_lang'])}</a>
 </nav>
+<a class="lang" href="{url(other, page)}" hreflang="{other}" lang="{other}" aria-label="{e(t['nav_lang'])}"><span class="long">{e(t['nav_lang'])}</span><span class="short">{other.upper()}</span></a>
 </header>
 """
 
 
-def download_button(t: dict) -> str:
+ARROW = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>'
+
+
+def download_button(t: dict, secondary: str = "") -> str:
+    second = f'<a class="ghost" href="{secondary}">{e(t["secondary"])}</a>' if secondary else ""
     return f"""<div class="download" data-version="{e(t['version'])}" data-loading="{e(t['loading'])}">
-<a class="button" href="{REPO}/releases" data-apk>
-<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>
-{e(t['download'])}</a>
+<div class="buttons"><a class="button" href="{REPO}/releases" data-apk>{ARROW}{e(t['download'])}</a>{second}</div>
 <p class="note">{e(t['download_note'])}</p>
 <p class="note version" data-label></p>
 </div>
@@ -334,11 +373,13 @@ def download_button(t: dict) -> str:
 
 def footer(t: dict, depth: int) -> str:
     r = rel(depth)
-    return f"""<footer>
+    return f"""<footer class="section">
 <p class="disclaimer">{e(t['disclaimer'])}</p>
-<p class="links"><a href="{REPO}">GitHub</a> · <a href="{DISCORD}">Discord</a> · <a href="{REPO}/blob/main/LICENSE">{e(t['footer_licence'])}</a> · <a href="{TERMS}">{e(t['footer_terms'])}</a> · <a href="{PRIVACY}">{e(t['privacy_link'])}</a> · <a href="{LEGAL}" rel="nofollow">{e(t['footer_legal'])}</a></p>
+<p class="links"><a href="{REPO}">GitHub</a><a href="{DISCORD}">Discord</a><a href="{REPO}/blob/main/LICENSE">{e(t['footer_licence'])}</a><a href="{TERMS}">{e(t['footer_terms'])}</a><a href="{PRIVACY}">{e(t['privacy_link'])}</a><a href="{LEGAL}" rel="nofollow">{e(t['footer_legal'])}</a></p>
 </footer>
-<script src="{r}assets/download.js" defer></script>
+</div>
+<script src="{r}assets/download.js?{stamp('download.js')}" defer></script>
+<script src="{r}assets/motion.js?{stamp('motion.js')}" defer></script>
 </body>
 </html>
 """
@@ -352,6 +393,7 @@ def app_ld(t: dict) -> dict:
         "description": t["description"],
         "url": url(t["lang"], "home"),
         "image": f"{BASE}/assets/icon.png",
+        "screenshot": [f"{BASE}/assets/screens/{n}.png" for n, _ in SCREENS],
         "operatingSystem": "Android 10 or newer",
         "applicationCategory": "CommunicationApplication",
         "inLanguage": ["en", "fr", "de", "es", "it", "pt"],
@@ -380,16 +422,17 @@ def faq_ld(t: dict) -> dict:
     }
 
 
-def screens(t: dict, depth: int) -> str:
+def caption(t: dict, name: str) -> str:
+    return next((c[t["lang"]] for n, c in SCREENS if n == name), "")
+
+
+def device(t: dict, depth: int, names: list, cls: str = "") -> str:
     r = rel(depth)
-    shots = [(n, c[t["lang"]]) for n, c in SCREENS if (OUT / "assets" / "screens" / f"{n}.png").exists()]
-    if not shots:
-        return ""
-    items = "".join(
-        f'<figure><img src="{r}assets/screens/{n}.png" alt="{e(c)}" loading="lazy" width="540" height="960"><figcaption>{e(c)}</figcaption></figure>'
-        for n, c in shots
+    imgs = "".join(
+        f'<img src="{r}assets/screens/{n}.webp" alt="{e(caption(t, n))}" width="540" height="960" data-screen="{n}"{" class=\"on\"" if i == 0 else ""}{"" if i == 0 else " loading=\"lazy\""}>'
+        for i, n in enumerate(names)
     )
-    return f'<section class="screens"><h2>{e(t["screens_title"])}</h2><div class="shots">{items}</div></section>\n'
+    return f'<div class="device {cls}"><div class="glass">{imgs}</div></div>'
 
 
 def video(t: dict, depth: int) -> str:
@@ -397,71 +440,111 @@ def video(t: dict, depth: int) -> str:
     if not (OUT / "assets" / "video" / "mosaik.mp4").exists():
         return ""
     poster = f' poster="{r}assets/video/poster.jpg"' if (OUT / "assets" / "video" / "poster.jpg").exists() else ""
-    return f"""<section class="video"><h2>{e(t['video_title'])}</h2>
-<video controls muted playsinline preload="none"{poster}><source src="{r}assets/video/mosaik.mp4" type="video/mp4"></video>
+    return f"""<section class="section video" aria-labelledby="video-title">
+<h2 id="video-title" class="title reveal">{e(t['video_title'])}</h2>
+<div class="frame reveal"><video controls muted playsinline preload="none"{poster}><source src="{r}assets/video/mosaik.mp4" type="video/mp4"></video></div>
 </section>
 """
 
 
 def home(t: dict) -> str:
     depth = 0 if t["lang"] == "en" else 1
-    feats = "".join(f"<li><h3>{e(a)}</h3><p>{e(b)}</p></li>" for a, b in t["features"])
-    nets = "".join(f"<li>{e(n)}</li>" for n in NETWORKS)
-    plans = "".join(f"<li><h3>{e(a)}</h3><p>{e(b)}</p></li>" for a, b in t["plans"])
-    faq_short = "".join(f"<details><summary>{e(q)}</summary><p>{e(a)}</p></details>" for q, a in t["faq"][:6])
     home_url = rel(depth) if t["lang"] == "en" else f"{rel(depth)}fr/"
+    nets = "".join(f"<li>{e(n)}</li>" for n in NETWORKS)
+    steps = "".join(
+        f'<li class="step" data-screen="{n}"><span class="num">0{i + 1}</span><h3>{e(a)}</h3><p>{e(b)}</p></li>'
+        for i, (a, b, n) in enumerate(t["story"])
+    )
+    facts = "".join(f'<li class="reveal"><h3>{e(a)}</h3><p>{e(b)}</p></li>' for a, b in t["facts"])
+    plans = "".join(f'<li class="reveal"><h3>{e(a)}</h3><p>{e(b)}</p></li>' for a, b in t["plans"])
+    faq_short = "".join(f"<details class=\"reveal\"><summary>{e(q)}</summary><div><p>{e(a)}</p></div></details>" for q, a in t["faq"][:6])
+    words = lambda text, dim: "".join(f'<span class="w{" dim lw" if dim else ""}">{e(w)}</span> ' for w in text.split())
+    # Words that light up one after another as the page scrolls (grey without the script).
+    lit = lambda text: '<span class="dim">' + " ".join(f'<span class="lw">{e(w)}</span>' for w in text.split()) + "</span>"
     return (
         head(t, "home", t["title"], t["description"], depth, [app_ld(t), faq_ld(t)])
+        + '<div class="page-frame">\n'
         + nav(t, "home", depth)
         + f"""<main>
 <section class="hero">
-<img class="icon" src="{rel(depth)}assets/icon.png" alt="Mosaik" width="112" height="112">
-<h1>{e(t['tagline'])}</h1>
-<p class="lead">{e(t['lead'])}</p>
-{download_button(t)}
-<p class="small"><a href="{REPO}">{e(t['source'])}</a></p>
+<p class="eyebrow reveal">{e(t['eyebrow'])}</p>
+<h1 class="headline lit" data-lit="top">{words(t['head_a'], False)}{words(t['head_b'], True)}</h1>
+<p class="lead reveal">{e(t['lead'])}</p>
+<div class="reveal">{download_button(t, '#story')}</div>
+{device(t, depth, ['inbox'], 'hero-device reveal')}
 </section>
-<section class="networks"><h2>{e(t['networks_title'])}</h2><ul>{nets}</ul></section>
-{screens(t, depth)}{video(t, depth)}<section class="features"><h2>{e(t['features_title'])}</h2><ul>{feats}</ul></section>
-<section class="plans"><h2>{e(t['plans_title'])}</h2><ul>{plans}</ul><p class="note">{e(t['plans_note'])}</p></section>
-<section class="faq"><h2>{e(t['nav_faq'])}</h2>{faq_short}<p><a href="{home_url}faq/">{e(t['faq_title'])} →</a></p></section>
-<section class="again">{download_button(t)}</section>
+<section class="section networks" aria-label="{e(t['networks_line'])}">
+<p class="kicker reveal">{e(t['networks_line'])}</p>
+<ul class="names reveal">{nets}</ul>
+</section>
+<section class="section story" id="story" aria-labelledby="story-title">
+<h2 id="story-title" class="title lit reveal">{e(t['story_title'])} {lit(t['story_sub'])}</h2>
+<div class="story-grid">
+<ol class="steps">{steps}</ol>
+<div class="sticky">{device(t, depth, [n for _, _, n in t['story']], 'story-device')}</div>
+</div>
+</section>
+<section class="section statement">
+<h2 class="title big lit reveal">{e(t['statement_a'])} {lit(t['statement_b'])}</h2>
+<ul class="cells">{facts}</ul>
+</section>
+{video(t, depth)}<section class="section plans" aria-labelledby="plans-title">
+<h2 id="plans-title" class="title reveal">{e(t['plans_title'])}</h2>
+<ul class="cells four">{plans}</ul>
+<p class="note center reveal">{e(t['plans_note'])}</p>
+</section>
+<section class="section faq" aria-labelledby="faq-title">
+<h2 id="faq-title" class="title reveal">{e(t['nav_faq'])}</h2>
+<div class="accordion">{faq_short}</div>
+<p class="center reveal"><a class="more" href="{home_url}faq/">{e(t['faq_title'])} →</a></p>
+</section>
+<section class="section final">
+<h2 class="title big lit reveal">{e(t['final_a'])} {lit(t['final_b'])}</h2>
+<div class="reveal">{download_button(t)}</div>
+</section>
 </main>
+"""
+        + footer(t, depth)
+    )
+
+
+def slug(text: str) -> str:
+    import re as _re
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return _re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:60]
+
+
+def docs(t: dict, page: str, title: str, description: str, items: list, ld: list, after: str) -> str:
+    depth = 1 if t["lang"] == "en" else 2
+    side = "".join(f'<li><a href="#{slug(a)}">{e(a)}</a></li>' for a, _ in items)
+    body = "".join(f'<article id="{slug(a)}" class="reveal"><h2>{e(a)}</h2><p>{e(b)}</p></article>' for a, b in items)
+    return (
+        head(t, page, title, description, depth, ld)
+        + '<div class="page-frame">\n'
+        + nav(t, page, depth)
+        + f"""<div class="docs">
+<aside class="side"><p class="kicker">{e(t['on_page'])}</p><ul>{side}</ul></aside>
+<main class="doc">
+<p class="eyebrow reveal">Mosaik</p>
+<h1 class="doc-title reveal">{e(title)}</h1>
+<p class="lead reveal">{e(description)}</p>
+{body}
+{after}
+</main>
+</div>
 """
         + footer(t, depth)
     )
 
 
 def faq(t: dict) -> str:
-    depth = 1 if t["lang"] == "en" else 2
-    items = "".join(f"<article><h2>{e(q)}</h2><p>{e(a)}</p></article>" for q, a in t["faq"])
-    return (
-        head(t, "faq", t["faq_title"], t["faq_description"], depth, [faq_ld(t)])
-        + nav(t, "faq", depth)
-        + f"""<main class="page">
-<h1>{e(t['faq_title'])}</h1>
-{items}
-{download_button(t)}
-</main>
-"""
-        + footer(t, depth)
-    )
+    return docs(t, "faq", t["faq_title"], t["faq_description"], t["faq"], [faq_ld(t)], f'<div class="reveal end">{download_button(t)}</div>')
 
 
 def privacy(t: dict) -> str:
-    depth = 1 if t["lang"] == "en" else 2
-    items = "".join(f"<article><h2>{e(a)}</h2><p>{e(b)}</p></article>" for a, b in t["privacy"])
-    return (
-        head(t, "privacy", t["privacy_title"], t["privacy_description"], depth, [])
-        + nav(t, "privacy", depth)
-        + f"""<main class="page">
-<h1>{e(t['privacy_title'])}</h1>
-{items}
-<p class="note">{e(t['privacy_full'])} <a href="{PRIVACY}">{e(t['privacy_link'])}</a></p>
-</main>
-"""
-        + footer(t, depth)
-    )
+    after = f'<p class="note reveal">{e(t["privacy_full"])} <a href="{PRIVACY}">{e(t["privacy_link"])}</a></p>'
+    return docs(t, "privacy", t["privacy_title"], t["privacy_description"], t["privacy"], [], after)
 
 
 def download_page() -> str:
@@ -476,7 +559,7 @@ def download_page() -> str:
 <title>Download Mosaik</title>
 <link rel="canonical" href="{BASE}/">
 <link rel="icon" href="../assets/icon.png" type="image/png">
-<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/style.css?{stamp('style.css')}">
 </head>
 <body>
 <main class="page center">
@@ -485,7 +568,7 @@ def download_page() -> str:
 <p data-status>Starting the download…</p>
 <p><a href="{REPO}/releases">GitHub releases</a></p>
 </main>
-<script src="../assets/download.js"></script>
+<script src="../assets/download.js?{stamp('download.js')}"></script>
 <script>mosaikLatest().then(a => {{ if (a) location.replace(a.url); else document.querySelector("[data-status]").textContent = "Open the releases to download Mosaik."; }});</script>
 </body>
 </html>
@@ -501,7 +584,7 @@ def not_found() -> str:
 <meta name="robots" content="noindex">
 <title>Mosaik</title>
 <link rel="icon" href="/Mosaik/assets/icon.png" type="image/png">
-<link rel="stylesheet" href="/Mosaik/assets/style.css">
+<link rel="stylesheet" href="/Mosaik/assets/style.css?{stamp('style.css')}">
 </head>
 <body>
 <main class="page center">
@@ -569,7 +652,29 @@ def write(path: str, text: str) -> None:
     p.write_text(text, encoding="utf-8")
 
 
+def stamp(name: str) -> str:
+    """A few characters of the file's hash: a changed file gets a new address, so no browser
+    keeps showing the old one from its cache."""
+    import hashlib
+    return hashlib.sha256((OUT / "assets" / name).read_bytes()).hexdigest()[:8]
+
+
+def webp_copies() -> None:
+    """A WebP copy of each screenshot, about a quarter of the PNG's weight, for the page."""
+    for n, _ in SCREENS:
+        png = OUT / "assets" / "screens" / f"{n}.png"
+        webp = png.with_suffix(".webp")
+        if not png.exists() or (webp.exists() and webp.stat().st_mtime >= png.stat().st_mtime):
+            continue
+        try:
+            from PIL import Image
+        except ImportError:
+            raise SystemExit(f"{webp.name} is missing or older than {png.name}: install Pillow (pip install pillow)")
+        Image.open(png).save(webp, "WEBP", quality=88, method=6)
+
+
 def main() -> None:
+    webp_copies()
     for lang, t in T.items():
         prefix = "" if lang == "en" else "fr/"
         write(f"{prefix}index.html", home(t))

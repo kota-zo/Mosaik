@@ -27,9 +27,13 @@ apk=android/app/build/outputs/apk/release/app-release.apk
 bt="${ANDROID_HOME:-$HOME/android-sdk}/build-tools"
 bt="$bt/$(ls "$bt" | sort -V | tail -1)"
 want=$(sed -n 's/^PREMIUM_CERT_SHA256=//p' lab/secrets/release.env | tr -d ' :"' | tr 'A-F' 'a-f')
-got=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-[ -n "$want" ] && [ "$got" = "$want" ] || { echo "refused: the APK is not signed with the release key ($got)" >&2; exit 1; }
-[ "$("$bt/apksigner" verify --print-certs "$apk" | grep -o '^Signer #[0-9]*' | sort -u | wc -l)" = 1 ] || { echo "refused: more than one signer" >&2; exit 1; }
+# Newer apksigner versions name the signer differently ("Signer #1", "Signer (minSdkVersion=…)"):
+# the first certificate digest is the one to compare.
+certs=$("$bt/apksigner" verify --print-certs "$apk" 2>&1) || { echo "$certs" >&2; echo "refused: the APK does not verify" >&2; exit 1; }
+got=$(printf '%s\n' "$certs" | sed -n 's/^Signer.* certificate SHA-256 digest: //p' | head -1)
+[ -n "$want" ] || { echo "refused: PREMIUM_CERT_SHA256 is missing from lab/secrets/release.env" >&2; exit 1; }
+[ "$got" = "$want" ] || { printf '%s\n' "$certs" | grep -v '^WARNING' >&2; echo "refused: the APK is not signed with the release key (${got:-no certificate found})" >&2; exit 1; }
+[ "$(printf '%s\n' "$certs" | sed -n 's/^Signer.* certificate SHA-256 digest: //p' | sort -u | wc -l)" = 1 ] || { echo "refused: more than one signing certificate" >&2; exit 1; }
 if "$bt/aapt2" dump badging "$apk" | grep -q "application-debuggable"; then
   echo "refused: the APK is debuggable" >&2; exit 1
 fi

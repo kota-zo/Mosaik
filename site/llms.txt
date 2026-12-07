@@ -86,6 +86,10 @@ Yes, by inviting friends: every friend who starts using Mosaik with your invitat
 
 Mosaik is for Android. A version for Linux and Windows computers is being built. There is no iPhone version.
 
+### Is Mosaik like Beeper?
+
+Both bring several messaging networks into one app. Mosaik is independent and needs no Mosaik account and no server in between: it runs on your Android phone, connects to each network itself and keeps your messages there.
+
 ### Which languages is Mosaik in?
 
 English, French, German, Spanish, Italian and Portuguese.
