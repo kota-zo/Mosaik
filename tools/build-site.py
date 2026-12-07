@@ -17,6 +17,8 @@ OUT = ROOT / "site"
 BASE = "https://kota-zo.github.io/Mosaik"
 REPO = "https://github.com/kota-zo/Mosaik"
 DISCORD = "https://discord.gg/Nzz67Vp6ZQ"
+KOFI = "https://ko-fi.com/myspoti"
+SPONSORS = "https://github.com/sponsors/kota-zo"
 LEGAL = "https://omnichat-license.mosaik-app.workers.dev/legal"
 PRIVACY = "https://omnichat-license.mosaik-app.workers.dev/privacy"
 TERMS = "https://omnichat-license.mosaik-app.workers.dev/terms"
@@ -163,6 +165,8 @@ T = {
              "Both bring several messaging networks into one app. Mosaik needs no Mosaik account and no server in between: it runs on your phone, connects to each network itself and keeps your messages there."),
             ("Which languages is Mosaik in?",
              "English, French, German, Spanish, Italian and Portuguese."),
+            ("How can I support Mosaik?",
+             "By taking Plus or Premium, by a donation on Ko-fi (ko-fi.com/myspoti) or GitHub Sponsors (github.com/sponsors/kota-zo), or simply by telling people about it."),
             ("Is Mosaik made by Meta, WhatsApp or Snapchat?",
              "No. Mosaik is an independent app, not affiliated with or endorsed by Meta, WhatsApp, Instagram, Messenger, Snap, Telegram, Discord, Signal or TikTok."),
             ("Where can I get help or suggest an idea?",
@@ -320,6 +324,8 @@ T = {
              "Les deux réunissent plusieurs messageries dans une app. Mosaik ne demande ni compte Mosaik ni serveur au milieu : il tourne sur votre téléphone, se connecte lui-même à chaque réseau et y garde vos messages."),
             ("En quelles langues est Mosaik ?",
              "Français, anglais, allemand, espagnol, italien et portugais."),
+            ("Comment soutenir Mosaik ?",
+             "En prenant Plus ou Premium, par un don sur Ko-fi (ko-fi.com/myspoti) ou GitHub Sponsors (github.com/sponsors/kota-zo), ou simplement en en parlant autour de vous."),
             ("Mosaik est-il fait par Meta, WhatsApp ou Snapchat ?",
              "Non. Mosaik est une app indépendante, ni affiliée à Meta, WhatsApp, Instagram, Messenger, Snap, Telegram, Discord, Signal ou TikTok, ni approuvée par eux."),
             ("Où trouver de l'aide ou proposer une idée ?",
@@ -464,7 +470,7 @@ def footer(t: dict, depth: int) -> str:
     return f"""<footer class="section">
 <p class="disclaimer">{e(t['disclaimer'])}</p>
 <p class="links site-links"><a href="{home_of(t, r)}faq/">{e(t['nav_faq'])}</a><a href="{home_of(t, r)}privacy/">{e(t['nav_privacy'])}</a><a href="{url('fr' if t['lang'] == 'en' else 'en', 'home')}" lang="{'fr' if t['lang'] == 'en' else 'en'}">{e(t['nav_lang'])}</a></p>
-<p class="links"><a href="{REPO}">GitHub</a><a href="{DISCORD}">Discord</a><a href="{REPO}/blob/main/LICENSE">{e(t['footer_licence'])}</a><a href="{TERMS}">{e(t['footer_terms'])}</a><a href="{PRIVACY}">{e(t['privacy_link'])}</a><a href="{LEGAL}" rel="nofollow">{e(t['footer_legal'])}</a></p>
+<p class="links"><a href="{REPO}">GitHub</a><a href="{DISCORD}">Discord</a><a href="{KOFI}">Ko-fi</a><a href="{SPONSORS}">GitHub Sponsors</a><a href="{REPO}/blob/main/LICENSE">{e(t['footer_licence'])}</a><a href="{TERMS}">{e(t['footer_terms'])}</a><a href="{PRIVACY}">{e(t['privacy_link'])}</a><a href="{LEGAL}" rel="nofollow">{e(t['footer_legal'])}</a></p>
 </footer>
 </div>
 <script src="{r}assets/download.js?{stamp('download.js')}" defer></script>
@@ -841,6 +847,8 @@ def main() -> None:
         write(f"{prefix}faq/index.html", faq(t))
         write(f"{prefix}privacy/index.html", privacy(t))
     write("download/index.html", download_page())
+    # Google Search Console's proof of ownership: to stay, or the site stops being verified.
+    write("googlef7574187f9dfbb61.html", "google-site-verification: googlef7574187f9dfbb61.html")
     write("404.html", not_found())
     write("llms.txt", llms())
     write("sitemap.xml", sitemap())
