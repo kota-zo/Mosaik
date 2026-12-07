@@ -5,6 +5,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$root/ref"
 while read -r name url commit _; do
+  # A Windows checkout may end the lines with CR: never part of a name, address or commit.
+  name=${name%$'\r'}; url=${url%$'\r'}; commit=${commit%$'\r'}
   [ -n "${name:-}" ] && [ "${name#\#}" = "$name" ] || continue
   # Lines without an address only note a reference read as a spec (nothing builds against it).
   case "$url" in https://*) ;; *) continue ;; esac

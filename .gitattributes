@@ -1,0 +1,3 @@
+# Text files keep LF on every system (a Windows checkout would turn them to CRLF, which
+# breaks the shell scripts and the files they read).
+* text=auto eol=lf

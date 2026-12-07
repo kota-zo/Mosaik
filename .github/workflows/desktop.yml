@@ -82,6 +82,10 @@ jobs:
       - name: whatsapp-rust
         run: tools/fetch-refs.sh
 
+      # The crates come down before the licence notices read them offline.
+      - name: Crates
+        run: cargo fetch --manifest-path desktop/src-tauri/Cargo.toml --locked
+
       - name: Keys
         env:
           TELEGRAM_APP_ENV: ${{ secrets.TELEGRAM_APP_ENV }}
