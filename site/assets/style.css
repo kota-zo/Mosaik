@@ -96,6 +96,21 @@ h1, h2, h3 { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "
 .download .note + .note { margin-top: 4px; }
 .version:empty { display: none; }
 
+/* Under the hero's button: the way to the computer version. */
+.also { margin: 18px 0 0; font-size: 14px; }
+.also a { color: var(--dim); border-bottom: 1px solid var(--line-strong); padding-bottom: 2px; transition: color 0.2s, border-color 0.2s; }
+.also a:hover { color: var(--text); border-color: var(--text); }
+
+/* The computer version: its buttons, centred under its title. */
+.computer .title { margin-bottom: 40px; }
+.desktop { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.desktop .note a { color: var(--dim); border-bottom: 1px solid var(--line-strong); }
+.desktop .note a:hover { color: var(--text); }
+.desktop.compact .button, .desktop.compact .ghost { height: 40px; padding: 0 16px; font-size: 14px; font-weight: 500; width: auto; background: transparent; color: var(--dim); border: 1px solid var(--line-strong); }
+.desktop [hidden] { display: none !important; }
+.desktop.waiting .buttons a { opacity: 0.55; cursor: default; pointer-events: none; }
+.desktop .soon { color: var(--text); font-size: 15px; font-weight: 600; margin: 18px 0 0; }
+
 /* Phones */
 /* A real phone's shape (19.5 by 9), thin edges; never taller than the window leaves room for. */
 .device {
@@ -289,6 +304,12 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
   .button { width: 100%; max-width: 420px; height: 54px; justify-content: center; font-size: 17px; }
   .buttons .ghost { display: none; }
   .hero-device { display: none; }
+  .also { margin-top: 14px; }
+  /* On a phone the Android button is the one: the computer's are small links beside each other. */
+  .desktop .buttons { gap: 8px; }
+  .desktop .button, .desktop .ghost { height: 40px; padding: 0 16px; font-size: 14px; font-weight: 500; width: auto; background: transparent; color: var(--dim); border: 1px solid var(--line-strong); }
+  .desktop .buttons .ghost { display: inline-flex; }
+  .desktop svg { width: 15px; height: 15px; }
   .hero + .section { padding-top: 40px; }
 
   .networks .kicker { margin-bottom: 16px; }
@@ -333,3 +354,4 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
 @media (min-width: 901px) and (max-width: 1100px) {
   .cells.four { grid-template-columns: repeat(2, 1fr); }
 }
+.desktop .note.apple { margin-top: 22px; color: var(--dim); }

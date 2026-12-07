@@ -1,11 +1,11 @@
 # Mosaik
 
-> Mosaik puts WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok messages in one Android app. It connects from your phone: no server reads your messages.
+> Mosaik puts WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok messages in one app, on Android, Windows and Linux. It connects from your device: no server reads your messages.
 
-Mosaik is an independent Android app (not affiliated with Meta, Snap, Telegram, Discord, Signal or TikTok) that puts the chats of several messaging networks in one inbox. Messages stay on the phone; Mosaik has no messaging server.
+Mosaik is an independent app for Android, Windows and Linux (not affiliated with Meta, Snap, Telegram, Discord, Signal or TikTok) that puts the chats of several messaging networks in one inbox. Messages stay on the device; Mosaik has no messaging server.
 
 - Networks: WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal, TikTok
-- Platform: Android 10 or newer, 64-bit phones. Installed from its APK (not on Google Play yet). No iPhone version; Linux and Windows versions are being built.
+- Platforms: Android 10 or newer, 64-bit phones, installed from its APK (not on Google Play yet); Windows 10 or newer and Linux (AppImage, .deb, .rpm), a preview. iPhone and Mac versions are coming soon.
 - Price: free (one account per network, no ads); optional Plus, Premium and Extra Privacy plans.
 - Languages: English, French, German, Spanish, Italian, Portuguese.
 - Download: https://kota-zo.github.io/Mosaik/download/
@@ -24,7 +24,7 @@ Mosaik is an independent Android app (not affiliated with Meta, Snap, Telegram, 
 
 ### What is Mosaik?
 
-Mosaik is an Android app that brings WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok into one inbox. You chat, call, send Snaps and watch stories on all your accounts without switching apps, with a ghost mode to read unseen.
+Mosaik is an app for Android, Windows and Linux that brings WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok into one inbox. You chat, call, send Snaps and watch stories on all your accounts without switching apps, with a ghost mode to read unseen.
 
 ### Which messaging apps does Mosaik support?
 
@@ -94,9 +94,9 @@ Mosaik's source code is public on GitHub, under the PolyForm Shield License 1.0.
 
 Yes, by inviting friends: every friend who starts using Mosaik with your invitation gives you days of Premium, and them too. Settings, Invite friends.
 
-### Is there a Mosaik for iPhone or computer?
+### Is there a Mosaik for computers or iPhone?
 
-Mosaik is for Android. A version for Linux and Windows computers is being built. There is no iPhone version.
+Yes for computers: Mosaik runs on Windows 10 or newer and on Linux (AppImage, .deb or .rpm), with the same engine as on the phone. The computer version is a preview: some of the phone's features are still to come. iPhone and Mac versions are coming soon.
 
 ### Is Mosaik like Beeper?
 

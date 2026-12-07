@@ -34,10 +34,10 @@ T = {
     "en": {
         "lang": "en",
         "locale": "en_US",
-        "title": "Mosaik: WhatsApp, Instagram, Snapchat and more in one Android app",
+        "title": "Mosaik: WhatsApp, Instagram, Snapchat and more in one app, on Android, Windows and Linux",
         "description": (
             "Mosaik puts WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok "
-            "messages in one Android app. It connects from your phone: no server reads your messages."
+            "messages in one app, on Android, Windows and Linux. It connects from your device: no server reads your messages."
         ),
         "tagline": "All your messages. One app.",
         "lead": (
@@ -61,6 +61,15 @@ T = {
         "head_b": "One app.",
         "secondary": "How it works",
         "get": "Download",
+        "also_desktop": "Also on Windows and Linux",
+        "desk_title": "On your computer too.",
+        "desk_sub": "Mosaik for Windows and Linux: the same inbox and your calls, on a big screen.",
+        "desk_win": "Download for Windows",
+        "desk_linux": "Download for Linux",
+        "desk_note": "Windows 10 or newer · Linux: AppImage, .deb or .rpm · Preview",
+        "desk_more": "Other formats",
+        "desk_soon": "Available very soon.",
+        "desk_apple": "iPhone and Mac: coming soon.",
         "story_title": "Everything your apps do.",
         "story_sub": "In one place, for every network.",
         "story": [
@@ -98,10 +107,10 @@ T = {
         "footer_legal": "Legal notice",
         "footer_licence": "Licence",
         "faq_title": "Mosaik: questions and answers",
-        "faq_description": "Answers about Mosaik, the Android app for WhatsApp, Instagram, Snapchat, Telegram, Discord, Signal, Messenger and TikTok: price, privacy, installation, accounts.",
+        "faq_description": "Answers about Mosaik, the app for Android, Windows and Linux that brings together WhatsApp, Instagram, Snapchat, Telegram, Discord, Signal, Messenger and TikTok: price, privacy, installation, accounts.",
         "faq": [
             ("What is Mosaik?",
-             "Mosaik is an Android app that brings WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok into one inbox. You chat, call, send Snaps and watch stories on all your accounts without switching apps, with a ghost mode to read unseen."),
+             "Mosaik is an app for Android, Windows and Linux that brings WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok into one inbox. You chat, call, send Snaps and watch stories on all your accounts without switching apps, with a ghost mode to read unseen."),
             ("Which messaging apps does Mosaik support?",
              "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok. You can connect one or all of them."),
             ("Is Mosaik free?",
@@ -136,8 +145,8 @@ T = {
              "Mosaik's source code is public on GitHub, under the PolyForm Shield License 1.0.0: you may read it, build it, change it and reuse it for any purpose, except to make a product that competes with Mosaik."),
             ("Can I get Premium for free?",
              "Yes, by inviting friends: every friend who starts using Mosaik with your invitation gives you days of Premium, and them too. Settings, Invite friends."),
-            ("Is there a Mosaik for iPhone or computer?",
-             "Mosaik is for Android. A version for Linux and Windows computers is being built. There is no iPhone version."),
+            ("Is there a Mosaik for computers or iPhone?",
+             "Yes for computers: Mosaik runs on Windows 10 or newer and on Linux (AppImage, .deb or .rpm), with the same engine as on the phone. The computer version is a preview: some of the phone's features are still to come. iPhone and Mac versions are coming soon."),
             ("Is Mosaik like Beeper?",
              "Both bring several messaging networks into one app. Mosaik needs no Mosaik account and no server in between: it runs on your phone, connects to each network itself and keeps your messages there."),
             ("Which languages is Mosaik in?",
@@ -170,10 +179,10 @@ T = {
     "fr": {
         "lang": "fr",
         "locale": "fr_FR",
-        "title": "Mosaik : WhatsApp, Instagram, Snapchat et plus dans une seule app Android",
+        "title": "Mosaik : WhatsApp, Instagram, Snapchat et plus dans une seule app, sur Android, Windows et Linux",
         "description": (
             "Mosaik réunit vos messages WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal "
-            "et TikTok dans une seule app Android. Connexion depuis votre téléphone : aucun serveur ne lit vos messages."
+            "et TikTok dans une seule app, sur Android, Windows et Linux. Connexion depuis votre appareil : aucun serveur ne lit vos messages."
         ),
         "tagline": "Tous vos messages. Une seule app.",
         "lead": (
@@ -197,6 +206,15 @@ T = {
         "head_b": "Une seule app.",
         "secondary": "Comment ça marche",
         "get": "Télécharger",
+        "also_desktop": "Aussi sur Windows et Linux",
+        "desk_title": "Aussi sur votre ordinateur.",
+        "desk_sub": "Mosaik pour Windows et Linux : la même boîte de réception et vos appels, sur grand écran.",
+        "desk_win": "Télécharger pour Windows",
+        "desk_linux": "Télécharger pour Linux",
+        "desk_note": "Windows 10 ou plus récent · Linux : AppImage, .deb ou .rpm · Aperçu",
+        "desk_more": "Autres formats",
+        "desk_soon": "Disponible très bientôt.",
+        "desk_apple": "iPhone et Mac : bientôt.",
         "story_title": "Tout ce que font vos apps.",
         "story_sub": "Au même endroit, pour chaque réseau.",
         "story": [
@@ -234,10 +252,10 @@ T = {
         "footer_legal": "Mentions légales",
         "footer_licence": "Licence",
         "faq_title": "Mosaik : questions et réponses",
-        "faq_description": "Réponses sur Mosaik, l'app Android pour WhatsApp, Instagram, Snapchat, Telegram, Discord, Signal, Messenger et TikTok : prix, confidentialité, installation, comptes.",
+        "faq_description": "Réponses sur Mosaik, l'app pour Android, Windows et Linux qui réunit WhatsApp, Instagram, Snapchat, Telegram, Discord, Signal, Messenger et TikTok : prix, confidentialité, installation, comptes.",
         "faq": [
             ("Qu'est-ce que Mosaik ?",
-             "Mosaik est une app Android qui réunit WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal et TikTok dans une seule boîte de réception. Vous discutez, appelez, envoyez des Snaps et regardez les stories sur tous vos comptes sans changer d'app, avec un mode fantôme pour lire sans être vu."),
+             "Mosaik est une app pour Android, Windows et Linux qui réunit WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal et TikTok dans une seule boîte de réception. Vous discutez, appelez, envoyez des Snaps et regardez les stories sur tous vos comptes sans changer d'app, avec un mode fantôme pour lire sans être vu."),
             ("Quelles messageries Mosaik prend-il en charge ?",
              "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal et TikTok. Vous pouvez en connecter un seul ou tous."),
             ("Mosaik est-il gratuit ?",
@@ -272,8 +290,8 @@ T = {
              "Le code source de Mosaik est public sur GitHub, sous licence PolyForm Shield 1.0.0 : vous pouvez le lire, le compiler, le modifier et le réutiliser pour tout usage, sauf pour faire un produit concurrent de Mosaik."),
             ("Peut-on avoir Premium gratuitement ?",
              "Oui, en invitant des amis : chaque ami qui commence à utiliser Mosaik avec votre invitation vous donne des jours de Premium, à lui aussi. Réglages, Inviter des amis."),
-            ("Y a-t-il Mosaik pour iPhone ou ordinateur ?",
-             "Mosaik est fait pour Android. Une version pour ordinateurs Linux et Windows est en préparation. Il n'y a pas de version iPhone."),
+            ("Y a-t-il Mosaik pour ordinateur ou iPhone ?",
+             "Oui pour les ordinateurs : Mosaik fonctionne sur Windows 10 ou plus récent et sur Linux (AppImage, .deb ou .rpm), avec le même moteur que sur le téléphone. La version ordinateur est un aperçu : certaines fonctions du téléphone arrivent encore. Les versions iPhone et Mac arrivent bientôt."),
             ("Mosaik est-il comme Beeper ?",
              "Les deux réunissent plusieurs messageries dans une app. Mosaik ne demande ni compte Mosaik ni serveur au milieu : il tourne sur votre téléphone, se connecte lui-même à chaque réseau et y garde vos messages."),
             ("En quelles langues est Mosaik ?",
@@ -373,6 +391,9 @@ def nav(t: dict, page: str, depth: int) -> str:
 """
 
 
+# Simple Icons paths (CC0): Windows and Tux.
+WINDOWS = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M0 3.4 9.8 2v9.5H0zm10.9-1.6L24 0v11.4H10.9zM0 12.6h9.8V22L0 20.6zm10.9 0H24V24l-13.1-1.8z"/></svg>'
+LINUX = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M12.5 2c-1.9 0-3.2 1.6-3.2 4 0 1.1.2 2 .1 2.8-.2 1.1-1.3 2.2-2.2 3.8-.9 1.6-1.6 3.4-1.4 4.7-.5.3-1 .9-1.3 1.3-.4.5-.2 1 .3 1.3.6.4 1.1.7 1.5 1.2.6.6 1.6 1.1 2.6.8.5-.2.9-.5 1.1-.9 1 .2 2.6.2 3.9 0 .2.4.6.7 1.1.9 1 .3 2-.2 2.6-.8.4-.5.9-.8 1.5-1.2.5-.3.7-.8.3-1.3-.3-.4-.8-1-1.3-1.3.2-1.3-.5-3.1-1.4-4.7-.9-1.6-2-2.7-2.2-3.8-.1-.8.1-1.7.1-2.8 0-2.4-1.3-4-3.1-4zm-1.2 3.4c.4 0 .7.5.7 1.1 0 .3-.1.6-.2.8l-.5-.1c.1-.2.1-.4.1-.6 0-.4-.1-.6-.2-.6s-.3.2-.3.6v.3l-.4.2c-.1-.2-.1-.4-.1-.6 0-.6.4-1.1.9-1.1zm2.6 0c.5 0 .9.5.9 1.1 0 .3 0 .5-.1.7l-.5-.2c.1-.1.1-.3.1-.5 0-.4-.2-.6-.4-.6s-.3.3-.3.6v.2l-.5-.1V6.5c0-.6.4-1.1.8-1.1zm-1.4 2.3c.6 0 1.4.4 1.9.6.3.1.3.4.1.5-.6.3-1.3.8-2 .8s-1.3-.5-1.8-.8c-.2-.1-.2-.4 0-.5.5-.3 1.2-.6 1.8-.6z"/></svg>'
 ARROW = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg>'
 
 
@@ -491,6 +512,7 @@ def home(t: dict) -> str:
 <h1 class="headline lit" data-lit="top">{words(t['head_a'], False)}<span class="keep">{words(t['head_b'], True).rstrip()}</span></h1>
 <p class="lead reveal">{e(t['lead'])}</p>
 <div class="reveal">{download_button(t, '#story')}</div>
+<p class="also reveal"><a href="#computer">{e(t['also_desktop'])} →</a></p>
 {device(t, depth, ['inbox'], 'hero-device reveal')}
 </section>
 <section class="section networks" aria-label="{e(t['networks_line'])}">
@@ -502,6 +524,15 @@ def home(t: dict) -> str:
 <div class="story-grid">
 <ol class="steps">{steps}</ol>
 <div class="sticky">{device(t, depth, [n for _, _, n in t['story']], 'story-device')}</div>
+</div>
+</section>
+<section class="section computer" id="computer" aria-labelledby="computer-title">
+<h2 id="computer-title" class="title lit reveal">{e(t['desk_title'])} {lit(t['desk_sub'])}</h2>
+<div class="desktop reveal" data-soon="{e(t['desk_soon'])}">
+<div class="buttons"><a class="button" data-os="windows" href="{REPO}/releases">{WINDOWS}<span>{e(t['desk_win'])}</span></a><a class="ghost" data-os="linux" href="{REPO}/releases">{LINUX}<span>{e(t['desk_linux'])}</span></a></div>
+<p class="note">{e(t['desk_note'])}</p>
+<p class="note"><a class="more-formats" href="{REPO}/releases">{e(t['desk_more'])}</a></p>
+<p class="note apple">{e(t['desk_apple'])}</p>
 </div>
 </section>
 <section class="section statement">
@@ -624,12 +655,12 @@ def llms() -> str:
         "",
         f"> {t['description']}",
         "",
-        "Mosaik is an independent Android app (not affiliated with Meta, Snap, Telegram, Discord, Signal or TikTok) "
-        "that puts the chats of several messaging networks in one inbox. Messages stay on the phone; Mosaik has no "
+        "Mosaik is an independent app for Android, Windows and Linux (not affiliated with Meta, Snap, Telegram, Discord, Signal or TikTok) "
+        "that puts the chats of several messaging networks in one inbox. Messages stay on the device; Mosaik has no "
         "messaging server.",
         "",
         "- Networks: " + ", ".join(NETWORKS),
-        "- Platform: Android 10 or newer, 64-bit phones. Installed from its APK (not on Google Play yet). No iPhone version; Linux and Windows versions are being built.",
+        "- Platforms: Android 10 or newer, 64-bit phones, installed from its APK (not on Google Play yet); Windows 10 or newer and Linux (AppImage, .deb, .rpm), a preview. iPhone and Mac versions are coming soon.",
         "- Price: free (one account per network, no ads); optional Plus, Premium and Extra Privacy plans.",
         "- Languages: English, French, German, Spanish, Italian, Portuguese.",
         f"- Download: {BASE}/download/",
