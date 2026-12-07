@@ -11,6 +11,10 @@ cd "$root"
 for f in telegram-app.env premium.env release.env release-signing.properties mosaik-release.jks; do
   [ -f "lab/secrets/$f" ] || { echo "missing lab/secrets/$f" >&2; exit 1; }
 done
+# An update shows "What's new" (ui/WhatsNew.kt): the version must have its lines there.
+code="$(sed -n 's/^ *versionCode = \([0-9]*\).*/\1/p' android/app/build.gradle.kts)"
+tr '\n' ' ' < android/app/src/main/java/app/omnichat/ui/WhatsNew.kt | grep -Eq "Release\( *$code," || {
+  echo "refused: versionCode $code has no \"What's new\" in android/app/src/main/java/app/omnichat/ui/WhatsNew.kt" >&2; exit 1; }
 # Licences of every shipped crate (fails on one outside the allowed list).
 PATH="$HOME/.cargo/bin:$PATH" python3 tools/rust-notices.py android/app/src/rust/assets/THIRD_PARTY_NOTICES.txt
 PREMIUM=1 RELEASE=1 OMNICORE_ABIS="arm64-v8a" sh tools/build-omnicore.sh

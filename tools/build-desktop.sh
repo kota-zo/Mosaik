@@ -46,6 +46,12 @@ else
 	unset DEV_UNLOCK
 fi
 if [ "${RELEASE:-}" = 1 ]; then
+	# An update shows "What's new" (screens/Sheets.svelte): the version must have its lines there.
+	v="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$root/desktop/src-tauri/tauri.conf.json")"
+	grep -Fq "version: \"$v\"" "$root/desktop/src/lib/screens/Sheets.svelte" || {
+		echo "refused: version $v has no \"What's new\" in desktop/src/lib/screens/Sheets.svelte (RELEASES)" >&2
+		exit 1
+	}
 	[ -f "$secrets/release.env" ] || { echo "RELEASE=1 needs lab/secrets/release.env" >&2; exit 1; }
 	set -a; . "$secrets/release.env"; set +a
 fi
@@ -61,6 +67,8 @@ if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
 		echo "TAURI_SIGNING_PRIVATE_KEY is set but the public key is missing: desktop/src-tauri/updater.pub (tools/desktop-update-keys.md)" >&2
 		exit 1
 	}
+	# A path to the key file: its content, which every Tauri command reads.
+	if [ -f "$TAURI_SIGNING_PRIVATE_KEY" ]; then TAURI_SIGNING_PRIVATE_KEY="$(cat "$TAURI_SIGNING_PRIVATE_KEY")"; export TAURI_SIGNING_PRIVATE_KEY; fi
 	config="{\"bundle\":{\"createUpdaterArtifacts\":true},\"plugins\":{\"updater\":{\"pubkey\":\"$pubkey\"}}}"
 elif [ "${RELEASE:-}" = 1 ]; then
 	echo "RELEASE=1 needs TAURI_SIGNING_PRIVATE_KEY: a release is signed for the updater (tools/desktop-update-keys.md)" >&2

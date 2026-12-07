@@ -2195,6 +2195,8 @@ object I18nFr {
         "Free Premium: invite friends" to "Premium gratuit : invitez des amis",
         "You get %1\$s days of Premium for each friend who uses Mosaik. Your friend gets %2\$s days too." to "Vous recevez %1\$s jours de Premium pour chaque ami qui utilise Mosaik. Votre ami reçoit aussi %2\$s jours.",
         "Share my link" to "Partager mon lien",
+        "They install Mosaik from your link and connect a network." to "Il installe Mosaik depuis votre lien et connecte un réseau.",
+        "No friends invited yet." to "Aucun ami invité pour l’instant.",
         "Copy link" to "Copier le lien",
         "You have free Premium until %1\$s." to "Vous avez Premium gratuit jusqu’au %1\$s.",
         "How it works" to "Comment ça marche",

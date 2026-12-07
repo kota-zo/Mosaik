@@ -2153,6 +2153,8 @@ object I18nEs {
         "Free Premium: invite friends" to "Premium gratis: invita a tus amigos",
         "You get %1\$s days of Premium for each friend who uses Mosaik. Your friend gets %2\$s days too." to "Recibes %1\$s días de Premium por cada amigo que use Mosaik. Tu amigo también recibe %2\$s días.",
         "Share my link" to "Compartir mi enlace",
+        "They install Mosaik from your link and connect a network." to "Instala Mosaik desde tu enlace y conecta una red.",
+        "No friends invited yet." to "Aún no has invitado a ningún amigo.",
         "Copy link" to "Copiar enlace",
         "You have free Premium until %1\$s." to "Tienes Premium gratis hasta el %1\$s.",
         "How it works" to "Cómo funciona",
