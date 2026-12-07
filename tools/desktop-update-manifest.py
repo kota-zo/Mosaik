@@ -42,13 +42,13 @@ def main():
     ap.add_argument("dirs", nargs="+")
     a = ap.parse_args()
 
-    version = json.load(open(os.path.join(ROOT, "desktop/src-tauri/tauri.conf.json")))["version"]
+    version = json.load(open(os.path.join(ROOT, "desktop/src-tauri/tauri.conf.json"), encoding="utf-8"))["version"]
     if a.tag.lstrip("vV") != version:
         sys.exit(f"tag {a.tag} isn't the app's version {version} (desktop/src-tauri/tauri.conf.json)")
 
     manifest = {"version": version, "notes": a.notes, "pub_date": "", "platforms": {}}
     if os.path.exists(a.out):
-        old = json.load(open(a.out))
+        old = json.load(open(a.out, encoding="utf-8"))
         if old.get("version") == version:
             manifest["platforms"] = old.get("platforms", {})
             manifest["notes"] = a.notes or old.get("notes", "")
@@ -65,7 +65,7 @@ def main():
                     sys.exit(f"{path} has no signature: build with TAURI_SIGNING_PRIVATE_KEY set")
                 entry = {
                     "url": f"https://github.com/{REPO}/releases/download/{a.tag}/{name}",
-                    "signature": open(path + ".sig").read().strip(),
+                    "signature": open(path + ".sig", encoding="utf-8").read().strip(),
                 }
                 for k in keys:
                     manifest["platforms"][k.format(arch=arch_of(name))] = entry
@@ -73,7 +73,7 @@ def main():
     if not found:
         sys.exit("no signed installer found")
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    with open(a.out, "w") as w:
+    with open(a.out, "w", encoding="utf-8") as w:
         json.dump(manifest, w, indent=2)
         w.write("\n")
     print(f"{found} installers -> {a.out}: {', '.join(sorted(manifest['platforms']))}")

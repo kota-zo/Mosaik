@@ -82,7 +82,7 @@ def main(out):
         groups[key].append((p["name"], p["version"], lic, p.get("repository") or "", body))
     if bad:
         sys.exit("licences to check:\n" + "\n".join(sorted(bad)))
-    with open(out, "w") as w:
+    with open(out, "w", encoding="utf-8") as w:
         w.write("Mosaik includes the following third-party software. Each is used under the licence\n"
                 "given, and its source code is available from the address listed.\n\n")
         w.write("=" * 80 + "\nAndroid libraries\n" + "=" * 80 + "\n")

@@ -65,7 +65,7 @@ def npm_packages():
     nm = os.path.join(DESKTOP, "node_modules")
     if not os.path.isdir(nm):
         sys.exit("desktop/node_modules is missing: run `npm ci` in desktop/ first")
-    root = json.load(open(os.path.join(DESKTOP, "package.json")))
+    root = json.load(open(os.path.join(DESKTOP, "package.json"), encoding="utf-8"))
     seen, todo = set(), list(root.get("dependencies", {})) + BUNDLED_DEV
     while todo:
         name = todo.pop()
@@ -75,7 +75,7 @@ def npm_packages():
         if not os.path.isfile(os.path.join(d, "package.json")):
             continue  # an optional package for another system
         seen.add(name)
-        pj = json.load(open(os.path.join(d, "package.json")))
+        pj = json.load(open(os.path.join(d, "package.json"), encoding="utf-8"))
         todo += list(pj.get("dependencies", {})) + list(pj.get("peerDependencies", {}))
         lic = pj.get("license") or ""
         if isinstance(lic, dict):
@@ -98,7 +98,7 @@ def main(out):
             groups[hashlib.sha256(body.encode()).hexdigest()].append((name, version, lic, repo, body))
     if bad:
         sys.exit("licences to check:\n" + "\n".join(sorted(bad)))
-    with open(out, "w") as w:
+    with open(out, "w", encoding="utf-8") as w:
         w.write("Mosaik includes the following third-party software. Each is used under the licence\n"
                 "given, and its source code is available from the address listed.\n\n")
         w.write("=" * 80 + "\nSource code adapted in the Rust core\n" + "=" * 80 + "\n")
