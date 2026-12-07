@@ -160,6 +160,8 @@ object GitHubUpdater {
             val list = org.json.JSONArray(body)
             val obj = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
                 .filter { !it.optBoolean("draft") && (beta || !it.optBoolean("prerelease")) }
+                // Only the phone's releases: the desktop app's, on the same page, carry no APK.
+                .filter { r -> r.optJSONArray("assets")?.let { a -> (0 until a.length()).any { a.optJSONObject(it)?.optString("name")?.lowercase()?.endsWith(".apk") == true } } == true }
                 .map { it to it.optString("tag_name").removePrefix("v").removePrefix("V") }
                 .filter { (_, v) -> v.isNotBlank() }
                 .fold(null as Pair<JSONObject, String>?) { best, cur -> if (best == null || isNewer(cur.second, best.second)) cur else best }
