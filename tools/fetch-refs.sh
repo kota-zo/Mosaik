@@ -4,8 +4,10 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$root/ref"
-while read -r name url commit; do
+while read -r name url commit _; do
   [ -n "${name:-}" ] && [ "${name#\#}" = "$name" ] || continue
+  # Lines without an address only note a reference read as a spec (nothing builds against it).
+  case "$url" in https://*) ;; *) continue ;; esac
   dir="$root/ref/$name"
   if [ ! -d "$dir/.git" ]; then git clone --quiet --filter=blob:none "$url" "$dir"; fi
   git -C "$dir" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$dir" fetch --quiet origin "$commit"
