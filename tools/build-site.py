@@ -188,6 +188,62 @@ T = {
         "privacy_full": "The full privacy policy:",
         "privacy_link": "Privacy policy",
         "footer_terms": "Terms",
+        "nav_compare": "Compare",
+        "plans_compare": "Mosaik, Beeper and Chesly compared",
+        "compare_title": "Mosaik, Beeper and Chesly compared",
+        "compare_description": "Beeper and Chesly also put your chats in one inbox. Here is how they differ from Mosaik: where your messages go, calls, the free plan and the prices.",
+        "compare_cols": ["", "Mosaik", "Beeper", "Chesly"],
+        "compare_rows": [
+            ("Where your messages go",
+             "Straight from your device to each network, for every network. No server of ours relays them.",
+             "From your device for some networks, through Beeper's cloud for the others.",
+             "Through Chesly's servers: messages are decrypted there, and a copy is kept while the account is connected."),
+            ("Calls",
+             "Free: voice and video on WhatsApp, voice on Instagram, Messenger, Telegram and Discord.",
+             "Not supported: calls are made in each network's own app.",
+             "WhatsApp, Telegram and Signal, announced as part of Plus."),
+            ("Free plan",
+             "One account on each of the 8 networks. No ads.",
+             "5 accounts, one per network.",
+             "5 accounts, one per app."),
+            ("Several accounts per network",
+             "Plus: 3 per network, $5.99 a month or $49 a year.",
+             "Plus: 3 per network, 10 in all, $9.99 a month or $99.99 a year.",
+             "Plus: 3 of the same app, 10 in all, $9.99 a month or $99.99 a year."),
+            ("Unlimited accounts",
+             "Premium: $9.99 a month or $89 a year.",
+             "Plus Plus: $49.99 a month or $499.99 a year.",
+             "Plus stops at 10 accounts."),
+            ("Read without being seen",
+             "Plus. With Premium, stories and Snaps too.",
+             "Incognito mode, with Plus.",
+             "Ghost mode, with Plus."),
+            ("Voice messages to text",
+             "Premium, done on your phone.",
+             "With Plus.",
+             "With Plus."),
+            ("Devices",
+             "Android, Windows and Linux. iPhone and Mac to come.",
+             "iPhone, iPad, Android, Mac, Windows, Linux and ChromeOS.",
+             "iPhone, iPad, Android, Mac and the web."),
+        ],
+        "compare_table": "Side by side",
+        "compare_note": "As each app describes itself on 8 December 2026 (sources below). Prices in US dollars; they may have changed since.",
+        "compare_why": "Why Mosaik",
+        "compare_points": [
+            ("Nobody in between",
+             "Mosaik connects from your phone or computer to each network, as that network's own app does. No company server holds your messages, not even ours, and not even for a moment."),
+            ("Calls included, for free",
+             "Answer and make your WhatsApp, Instagram, Messenger, Telegram and Discord calls in Mosaik, with the free version."),
+            ("More for free, less when you pay",
+             "All 8 networks in the free version. Several accounts per network cost $5.99 a month instead of $9.99, and unlimited accounts $9.99 instead of $49.99."),
+            ("Your own connection",
+             "Each network sees your device and your internet connection, as with its own app, not a company's servers."),
+        ],
+        "compare_ahead": "Where they are ahead",
+        "compare_ahead_text": "Beeper and Chesly are on iPhone and Mac, and connect more networks: iMessage and Slack for both, e-mail for Chesly. Mosaik's iPhone and Mac versions are still to come.",
+        "compare_sources": "Sources",
+        "compare_trademarks": "Beeper and Chesly are trademarks of their owners. Mosaik is not affiliated with them.",
         "back": "Back to Mosaik",
         "not_found": "This page doesn't exist.",
     },
@@ -347,12 +403,78 @@ T = {
         "privacy_full": "La politique de confidentialité complète :",
         "privacy_link": "Politique de confidentialité",
         "footer_terms": "Conditions",
+        "nav_compare": "Comparer",
+        "plans_compare": "Mosaik, Beeper et Chesly comparés",
+        "compare_title": "Mosaik, Beeper et Chesly comparés",
+        "compare_description": "Beeper et Chesly réunissent aussi vos discussions dans une seule boîte. Voici ce qui les distingue de Mosaik : où passent vos messages, les appels, la version gratuite et les prix.",
+        "compare_cols": ["", "Mosaik", "Beeper", "Chesly"],
+        "compare_rows": [
+            ("Où passent vos messages",
+             "Directement de votre appareil à chaque réseau, pour tous les réseaux. Aucun serveur à nous ne les relaie.",
+             "Depuis votre appareil pour certains réseaux, par le cloud de Beeper pour les autres.",
+             "Par les serveurs de Chesly : les messages y sont déchiffrés, et une copie y est gardée tant que le compte est connecté."),
+            ("Appels",
+             "Gratuits : voix et vidéo sur WhatsApp, voix sur Instagram, Messenger, Telegram et Discord.",
+             "Non pris en charge : les appels se font dans l'app de chaque réseau.",
+             "WhatsApp, Telegram et Signal, annoncés avec Plus."),
+            ("Version gratuite",
+             "Un compte sur chacun des 8 réseaux. Sans publicité.",
+             "5 comptes, un par réseau.",
+             "5 comptes, un par app."),
+            ("Plusieurs comptes par réseau",
+             "Plus : 3 par réseau, 5,99 $ par mois ou 49 $ par an.",
+             "Plus : 3 par réseau, 10 en tout, 9,99 $ par mois ou 99,99 $ par an.",
+             "Plus : 3 de la même app, 10 en tout, 9,99 $ par mois ou 99,99 $ par an."),
+            ("Comptes illimités",
+             "Premium : 9,99 $ par mois ou 89 $ par an.",
+             "Plus Plus : 49,99 $ par mois ou 499,99 $ par an.",
+             "Plus s'arrête à 10 comptes."),
+            ("Lire sans être vu",
+             "Plus. Avec Premium, les stories et les Snaps aussi.",
+             "Mode incognito, avec Plus.",
+             "Mode fantôme, avec Plus."),
+            ("Messages vocaux en texte",
+             "Premium, fait sur votre téléphone.",
+             "Avec Plus.",
+             "Avec Plus."),
+            ("Appareils",
+             "Android, Windows et Linux. iPhone et Mac à venir.",
+             "iPhone, iPad, Android, Mac, Windows, Linux et ChromeOS.",
+             "iPhone, iPad, Android, Mac et le web."),
+        ],
+        "compare_table": "Côte à côte",
+        "compare_note": "Selon ce que chaque app dit d'elle-même le 8 décembre 2026 (sources plus bas). Prix en dollars américains ; ils ont pu changer depuis.",
+        "compare_why": "Pourquoi Mosaik",
+        "compare_points": [
+            ("Personne entre vous et vos réseaux",
+             "Mosaik se connecte depuis votre téléphone ou votre ordinateur à chaque réseau, comme l'app de ce réseau. Aucun serveur d'entreprise ne garde vos messages, pas même le nôtre, pas même un instant."),
+            ("Les appels inclus, gratuitement",
+             "Passez et recevez vos appels WhatsApp, Instagram, Messenger, Telegram et Discord dans Mosaik, avec la version gratuite."),
+            ("Plus de gratuit, moins cher quand on paie",
+             "Les 8 réseaux dans la version gratuite. Plusieurs comptes par réseau coûtent 5,99 $ par mois au lieu de 9,99 $, et les comptes illimités 9,99 $ au lieu de 49,99 $."),
+            ("Votre propre connexion",
+             "Chaque réseau voit votre appareil et votre connexion internet, comme avec sa propre app, pas les serveurs d'une entreprise."),
+        ],
+        "compare_ahead": "Là où ils sont devant",
+        "compare_ahead_text": "Beeper et Chesly sont sur iPhone et Mac, et connectent plus de réseaux : iMessage et Slack pour les deux, l'e-mail pour Chesly. Les versions iPhone et Mac de Mosaik sont encore à venir.",
+        "compare_sources": "Sources",
+        "compare_trademarks": "Beeper et Chesly sont des marques de leurs propriétaires. Mosaik n'est pas affilié à eux.",
         "back": "Retour à Mosaik",
         "not_found": "Cette page n'existe pas.",
     },
 }
 
-PAGES = {"home": "", "faq": "faq/", "privacy": "privacy/"}
+PAGES = {"home": "", "faq": "faq/", "privacy": "privacy/", "compare": "compare/"}
+
+# Where the comparison's facts come from (checked on 8 December 2026).
+COMPARE_SOURCES = [
+    ("Beeper: FAQ", "https://beeper.com/faq"),
+    ("Beeper: Plus and Plus Plus", "https://help.beeper.com/en_US/beeper-plus/beeper-plus-and-beeper-plus-plus-faqs"),
+    ("Beeper: calls", "https://help.beeper.com/how-to-manage-native-app-notification-for-chat-networks-that-supports-calls"),
+    ("Chesly vs Beeper (Chesly)", "https://chesly.app/beeper-alternative"),
+    ("Chesly Plus", "https://chesly.app/plus"),
+    ("Chesly on the App Store", "https://apps.apple.com/us/app/chesly-all-in-one-messenger/id6760231731"),
+]
 
 
 def url(lang: str, page: str) -> str:
@@ -468,7 +590,7 @@ def footer(t: dict, depth: int) -> str:
     r = rel(depth)
     return f"""<footer class="section">
 <p class="disclaimer">{e(t['disclaimer'])}</p>
-<p class="links site-links"><a href="{home_of(t, r)}faq/">{e(t['nav_faq'])}</a><a href="{home_of(t, r)}privacy/">{e(t['nav_privacy'])}</a><a href="{url('fr' if t['lang'] == 'en' else 'en', 'home')}" lang="{'fr' if t['lang'] == 'en' else 'en'}">{e(t['nav_lang'])}</a></p>
+<p class="links site-links"><a href="{home_of(t, r)}faq/">{e(t['nav_faq'])}</a><a href="{home_of(t, r)}privacy/">{e(t['nav_privacy'])}</a><a href="{home_of(t, r)}compare/">{e(t['nav_compare'])}</a><a href="{url('fr' if t['lang'] == 'en' else 'en', 'home')}" lang="{'fr' if t['lang'] == 'en' else 'en'}">{e(t['nav_lang'])}</a></p>
 <p class="links"><a href="{REPO}">GitHub</a><a href="{DISCORD}">Discord</a><a href="{SPONSORS}">GitHub Sponsors</a><a href="{REPO}/blob/main/LICENSE">{e(t['footer_licence'])}</a><a href="{TERMS}">{e(t['footer_terms'])}</a><a href="{PRIVACY}">{e(t['privacy_link'])}</a><a href="{LEGAL}" rel="nofollow">{e(t['footer_legal'])}</a></p>
 </footer>
 </div>
@@ -595,6 +717,7 @@ def home(t: dict) -> str:
 <h2 id="plans-title" class="title reveal">{e(t['plans_title'])}</h2>
 <ul class="cells four">{plans}</ul>
 <p class="note center reveal">{e(t['plans_note'])}</p>
+<p class="center reveal"><a class="more" href="{home_url}compare/">{e(t['plans_compare'])} →</a></p>
 </section>
 <section class="section faq" aria-labelledby="faq-title">
 <h2 id="faq-title" class="title reveal">{e(t['nav_faq'])}</h2>
@@ -648,6 +771,42 @@ def faq(t: dict) -> str:
 def privacy(t: dict) -> str:
     after = f'<p class="note reveal">{e(t["privacy_full"])} <a href="{PRIVACY}">{e(t["privacy_link"])}</a></p>'
     return docs(t, "privacy", t["privacy_title"], t["privacy_description"], t["privacy"], [], after)
+
+
+def compare(t: dict) -> str:
+    depth = 1 if t["lang"] == "en" else 2
+    sections = [t["compare_table"], t["compare_why"], t["compare_ahead"], t["compare_sources"]]
+    side = "".join(f'<li><a href="#{slug(a)}">{e(a)}</a></li>' for a in sections)
+    cols = "".join(f'<th scope="col"{" class=me" if c == "Mosaik" else ""}>{e(c)}</th>' for c in t["compare_cols"])
+    rows = "".join(
+        f'<tr><th scope="row">{e(label)}</th><td class="me" data-col="Mosaik">{e(m)}</td><td data-col="Beeper">{e(b)}</td><td data-col="Chesly">{e(c)}</td></tr>'
+        for label, m, b, c in t["compare_rows"]
+    )
+    points = "".join(f"<li><h3>{e(a)}</h3><p>{e(b)}</p></li>" for a, b in t["compare_points"])
+    sources = "".join(f'<li><a href="{s}" rel="nofollow noopener">{e(n)}</a></li>' for n, s in COMPARE_SOURCES)
+    a, b, c, d = (slug(x) for x in sections)
+    return (
+        head(t, "compare", t["compare_title"], t["compare_description"], depth, [])
+        + '<div class="page-frame">\n'
+        + nav(t, "compare", depth)
+        + f"""<div class="docs">
+<aside class="side"><p class="kicker">{e(t['on_page'])}</p><ul>{side}</ul></aside>
+<main class="doc compare">
+<p class="eyebrow reveal">Mosaik</p>
+<h1 class="doc-title reveal">{e(t['compare_title'])}</h1>
+<p class="lead reveal">{e(t['compare_description'])}</p>
+<article id="{a}" class="reveal"><h2>{e(t['compare_table'])}</h2>
+<div class="table-wrap"><table><thead><tr>{cols}</tr></thead><tbody>{rows}</tbody></table></div>
+<p class="note">{e(t['compare_note'])}</p></article>
+<article id="{b}" class="reveal"><h2>{e(t['compare_why'])}</h2><ul class="points">{points}</ul></article>
+<article id="{c}" class="reveal"><h2>{e(t['compare_ahead'])}</h2><p>{e(t['compare_ahead_text'])}</p></article>
+<article id="{d}" class="reveal"><h2>{e(t['compare_sources'])}</h2><ul class="sources">{sources}</ul><p class="note">{e(t['compare_trademarks'])}</p></article>
+<div class="reveal end">{download_button(t)}</div>
+</main>
+</div>
+"""
+        + footer(t, depth)
+    )
 
 
 def download_page() -> str:
@@ -725,6 +884,7 @@ def llms() -> str:
         f"- [Home]({url('en', 'home')}): what Mosaik does, networks, plans",
         f"- [FAQ]({url('en', 'faq')}): questions and answers",
         f"- [Privacy]({url('en', 'privacy')}): how data is handled",
+        f"- [Compare]({url('en', 'compare')}): Mosaik, Beeper and Chesly side by side",
         f"- [Accueil (français)]({url('fr', 'home')})",
         f"- [Questions (français)]({url('fr', 'faq')})",
         "",
@@ -845,6 +1005,7 @@ def main() -> None:
         write(f"{prefix}index.html", home(t))
         write(f"{prefix}faq/index.html", faq(t))
         write(f"{prefix}privacy/index.html", privacy(t))
+        write(f"{prefix}compare/index.html", compare(t))
     write("download/index.html", download_page())
     # Google Search Console's proof of ownership: to stay, or the site stops being verified.
     write("googlef7574187f9dfbb61.html", "google-site-verification: googlef7574187f9dfbb61.html")

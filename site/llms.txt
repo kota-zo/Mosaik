@@ -17,6 +17,7 @@ Mosaik is an independent app for Android, Windows and Linux (not affiliated with
 - [Home](https://kota-zo.github.io/Mosaik/): what Mosaik does, networks, plans
 - [FAQ](https://kota-zo.github.io/Mosaik/faq/): questions and answers
 - [Privacy](https://kota-zo.github.io/Mosaik/privacy/): how data is handled
+- [Compare](https://kota-zo.github.io/Mosaik/compare/): Mosaik, Beeper and Chesly side by side
 - [Accueil (français)](https://kota-zo.github.io/Mosaik/fr/)
 - [Questions (français)](https://kota-zo.github.io/Mosaik/fr/faq/)
 

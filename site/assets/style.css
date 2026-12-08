@@ -398,3 +398,31 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
   .cells.four { grid-template-columns: repeat(2, 1fr); }
 }
 .desktop .note.apple { margin-top: 22px; color: var(--dim); }
+
+/* Comparison page: a table that scrolls sideways on a phone, Mosaik's column lit. */
+.compare .table-wrap { overflow-x: auto; margin: 18px 0 0; border: 1px solid var(--line); border-radius: 16px; }
+.compare table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 14.5px; line-height: 1.45; }
+.compare th, .compare td { padding: 14px 16px; text-align: left; vertical-align: top; border-top: 1px solid var(--line); color: var(--dim); }
+.compare thead th { border-top: 0; color: var(--text); font-size: 15px; font-weight: 600; }
+.compare tbody th { color: var(--text); font-weight: 500; width: 20%; }
+.compare .me { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+.compare .points { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 18px; }
+.compare .points h3 { font-size: 16px; margin: 0; }
+.compare .points p { margin: 4px 0 0; }
+.compare .sources { margin: 12px 0 0; padding-left: 18px; color: var(--dim); }
+.compare .sources a { color: var(--dim); border-bottom: 1px solid var(--line-strong); }
+.compare .sources a:hover { color: var(--text); }
+/* On a phone, each row is a block: the question, then each app's answer under its name. */
+@media (max-width: 700px) {
+  .compare table { min-width: 0; }
+  .compare thead { display: none; }
+  .compare tr, .compare tbody th, .compare td { display: block; width: auto; }
+  .compare tbody th { padding: 16px 16px 6px; font-size: 15.5px; font-weight: 600; }
+  .compare tr { border-top: 1px solid var(--line); }
+  .compare tr:first-child { border-top: 0; }
+  .compare td { border-top: 0; padding: 6px 16px; }
+  .compare td:last-child { padding-bottom: 16px; }
+  .compare td::before { content: attr(data-col); display: block; color: var(--mute); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 2px; }
+  .compare .me { background: none; }
+  .compare .me::before { color: var(--text); }
+}

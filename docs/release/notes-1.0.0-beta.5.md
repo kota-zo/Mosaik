@@ -33,5 +33,5 @@ an account that uses one. Questions and ideas: Settings → Report a problem, or
 
 <details><summary>Checksum</summary>
 
-SHA-256 of `mosaik-1.0.0-beta.5.apk`: `<sha256>`
+SHA-256 of `mosaik-1.0.0-beta.5.apk`: `3a9d21960da888b137800da51e7648d982f325e06fad53849a2c256ac1522487`
 </details>
