@@ -190,8 +190,8 @@ T = {
         "footer_terms": "Terms",
         "nav_compare": "Compare",
         "plans_compare": "Mosaik, Beeper and Chesly compared",
-        "compare_title": "Mosaik, Beeper and Chesly compared",
-        "compare_description": "Beeper and Chesly also put your chats in one inbox. Here is how they differ from Mosaik: where your messages go, calls, the free plan and the prices.",
+        "compare_title": "A Beeper and Chesly alternative: Mosaik compared",
+        "compare_description": "Looking for an alternative to Beeper or Chesly? They also put your chats in one inbox. Here is how they differ from Mosaik: where your messages go, calls, the free plan and the prices.",
         "compare_cols": ["", "Mosaik", "Beeper", "Chesly"],
         "compare_rows": [
             ("Where your messages go",
@@ -405,8 +405,8 @@ T = {
         "footer_terms": "Conditions",
         "nav_compare": "Comparer",
         "plans_compare": "Mosaik, Beeper et Chesly comparés",
-        "compare_title": "Mosaik, Beeper et Chesly comparés",
-        "compare_description": "Beeper et Chesly réunissent aussi vos discussions dans une seule boîte. Voici ce qui les distingue de Mosaik : où passent vos messages, les appels, la version gratuite et les prix.",
+        "compare_title": "Une alternative à Beeper et Chesly : Mosaik comparé",
+        "compare_description": "Vous cherchez une alternative à Beeper ou à Chesly ? Eux aussi réunissent vos discussions dans une seule boîte. Voici ce qui les distingue de Mosaik : où passent vos messages, les appels, la version gratuite et les prix.",
         "compare_cols": ["", "Mosaik", "Beeper", "Chesly"],
         "compare_rows": [
             ("Où passent vos messages",
