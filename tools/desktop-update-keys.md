@@ -47,8 +47,8 @@ development) has no key built in and never updates itself.
 2. `RELEASE=1 tools/build-desktop.sh` (Linux: .deb, .rpm, AppImage), then
    `RELEASE=1 MOSAIK_TARGET=windows tools/build-desktop.sh` (Windows: NSIS). `RELEASE=1`
    refuses to build without the private key. Each run writes or completes `dist/latest.json`.
-3. Attach to the GitHub release, under their own names: the installers, their `.sig` files
-   (optional, for people who check by hand) and `dist/latest.json` (exactly that name: the app
+3. Attach to the GitHub release, under their own names: the installers, their `.sig` files in one
+   `Mosaik_<version>_signatures.zip` (optional, for people who check by hand) and `dist/latest.json` (exactly that name: the app
    looks for `latest.json` among the release's files).
 
 The app looks for updates at start and once a day (Settings › About, on by default),

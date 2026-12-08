@@ -156,7 +156,10 @@ jobs:
             cat "$notes"
             printf '\n\nSHA-256:\n\n'
             (cd out && sha256sum $(ls | grep -v '\.sig$' | grep -v '^latest\.json$')) | sed 's/^\([0-9a-f]*\)  \(.*\)$/- `\2`: `\1`/'
+            printf '\nThe installers'"'"' signatures (minisign, for checking by hand; the app checks its updates itself) are in `Mosaik_%s_signatures.zip`.\n' "$version"
           } > "$RUNNER_TEMP/notes.md"
+          # One zip for the signatures: beside the installers they looked like files to download.
+          (cd out && zip -q "Mosaik_${version}_signatures.zip" *.sig && rm -f *.sig)
           pre=""; case "$version" in *-*) pre="--prerelease" ;; esac
           if gh release view "$tag" > /dev/null 2>&1; then
             # Built again: the draft gets the new files (a published release is never touched).
