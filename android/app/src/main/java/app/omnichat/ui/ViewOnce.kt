@@ -173,6 +173,8 @@ fun ViewOnceMessage(repo: Repo, roomId: String, msg: Message) {
                             }
                         },
                     )
+                    // Opened without the sender knowing: Premium's ghost mode, offered here.
+                    if (!msg.mine && !loading) PremiumHint(Upsell.Perk.GHOST, tr("Open it without them knowing"))
                 }
             }
         }

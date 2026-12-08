@@ -114,14 +114,16 @@ internal object Preloader {
             coroutineContext.ensureActive()
             if (m.redacted) continue
             val light = thrifty(context)
+            // Photos and videos only as the user set them to download (their thumbnails still).
+            val auto = Prefs.photosAutoNow(context)
             val thumb = m.content.optJSONObject("info")?.optString("thumbnail_url").orEmpty()
             val size = m.content.optJSONObject("info")?.optLong("size") ?: 0L
             val uri = when {
                 // A Snap waiting is downloaded like Snapchat does (it stays unopened for its sender).
                 m.viewOnce() != null -> m.mediaUrl.takeIf { !light && unopenedSnaps(listOf(m)).isNotEmpty() && Prefs.readReceipts(context) }
-                m.msgType == "m.image" -> if (light) thumb else m.mediaUrl.takeIf { size <= PICTURE_MAX }
+                m.msgType == "m.image" -> if (!auto) null else if (light) thumb else m.mediaUrl.takeIf { size <= PICTURE_MAX }
                 m.msgType == "m.audio" -> m.mediaUrl.takeIf { !light }
-                m.msgType == "m.video" -> if (light || size == 0L || size > VIDEO_MAX || rank > 1) thumb else m.mediaUrl
+                m.msgType == "m.video" -> if (!auto || light || size == 0L || size > VIDEO_MAX || rank > 1) thumb else m.mediaUrl
                 else -> null
             }
             if (uri.isNullOrEmpty()) continue

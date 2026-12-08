@@ -76,7 +76,7 @@ fn reject_text(why: &str) -> String {
     }
     .to_string()
 }
-const DEFAULT_RELAY: &str = "wss://omnichat-license.mosaik-app.workers.dev";
+const DEFAULT_RELAY: &str = "wss://mosaik.mosaik-app.workers.dev";
 /// Networks the phone runs for the PC: they can't be shared, so the PC goes through it.
 /// Snapchat too, unless its login is copied ("link.snap_mode" = "clone").
 pub fn hosted_networks(inbox: &Inbox) -> Vec<&'static str> {

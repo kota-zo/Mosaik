@@ -70,6 +70,16 @@ object WhatsNew {
     /** Newest first. Texts are the English originals, translated when shown. */
     val releases: List<Release> = listOf(
         Release(
+            19, "1.0.0 beta 4.1",
+            listOf(
+                Item(Icons.AutoMirrored.Filled.Login, Color(0xFFE1306C), "Instagram stays connected after you close the app."),
+                Item(Icons.Default.Group, Color(0xFF0084FF), "Messenger: older messages and group history load as you scroll up."),
+                Item(Icons.Default.Tune, Color(0xFF5865F2), "Discord: your servers in your own order, as in Discord."),
+                Item(Icons.Default.Image, Color(0xFF34C759), "Choose when photos download: always, on Wi-Fi only, or never."),
+                Item(Icons.Default.Security, Color(0xFFFF8A00), "Problem reports are sent again, even long ones."),
+            ),
+        ),
+        Release(
             18, "1.0.0 beta 4",
             listOf(
                 Item(Icons.Default.Group, Color(0xFF3A7BFF), "Several accounts on every network: personal and work side by side."),

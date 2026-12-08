@@ -98,7 +98,19 @@ object Premium {
     }
 
     /** A plan as the licence server offers it to this phone. */
-    data class Plan(val id: String, val tier: String, val period: String, val amount: Long, val currency: String, val trialDays: Int)
+    data class Plan(
+        val id: String, val tier: String, val period: String, val amount: Long, val currency: String, val trialDays: Int,
+        /** An offer on the first paid month (the server's PROMO, e.g. Christmas): its name, its
+         *  reduction in percent (0: an amount), that month's price, until when (Unix seconds),
+         *  and the badge's title by language code (empty: the app's own text for the name). */
+        val promo: String = "", val promoPercent: Int = 0, val firstAmount: Long = 0, val promoUntil: Long = 0,
+        val promoTitles: Map<String, String> = emptyMap(),
+        /** Months at [firstAmount] (1: the first one only). */
+        val promoMonths: Int = 1,
+    ) {
+        /** Whether the offer runs now. */
+        val hasPromo: Boolean get() = promo.isNotEmpty() && firstAmount < amount && promoUntil * 1000 > System.currentTimeMillis()
+    }
 
     /** The plans with their prices (from Stripe, through the licence server); empty offline. */
     suspend fun plans(): List<Plan> = withContext(Dispatchers.IO) {
@@ -107,7 +119,13 @@ object Premium {
             val arr = server("/plans").optJSONArray("plans") ?: org.json.JSONArray()
             (0 until arr.length()).map { i ->
                 val p = arr.getJSONObject(i)
-                Plan(p.optString("id"), p.optString("tier"), p.optString("period"), p.optLong("amount"), p.optString("currency"), p.optInt("trialDays"))
+                val o = p.optJSONObject("promo")
+                Plan(
+                    p.optString("id"), p.optString("tier"), p.optString("period"), p.optLong("amount"), p.optString("currency"), p.optInt("trialDays"),
+                    o?.optString("name").orEmpty(), o?.optInt("percent") ?: 0, o?.optLong("firstAmount") ?: 0, o?.optLong("until") ?: 0,
+                    o?.optJSONObject("title")?.let { t -> t.keys().asSequence().associateWith { t.optString(it).trim().take(40) }.filterValues { it.isNotEmpty() } }.orEmpty(),
+                    (o?.optInt("months") ?: 1).coerceIn(1, 12),
+                )
             }
         }.getOrDefault(emptyList())
     }

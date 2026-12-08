@@ -508,11 +508,14 @@ fun SnapMessage(
                     }
                 }
                 when {
-                    msg.redacted -> Text(
-                        tr("This message was deleted"),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = skin.textDim,
-                    )
+                    msg.redacted -> Column {
+                        Text(
+                            tr("This message was deleted"),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = skin.textDim,
+                        )
+                        if (!msg.mine && System.currentTimeMillis() - msg.ts < 7 * 86_400_000L) PremiumHint(Upsell.Perk.KEEP_DELETED, tr("Premium keeps the messages others delete"))
+                    }
                     snapKind == "encrypted" -> Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Lock, contentDescription = null, tint = skin.textDim, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))

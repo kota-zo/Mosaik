@@ -114,6 +114,73 @@ pub(crate) struct Guilds {
     pub read: HashMap<String, u64>,
     /// Channel → unread mentions, as Discord counted them.
     pub mention_counts: HashMap<String, i64>,
+    /// Server → its place in the user's own server list (Discord's folders, top to bottom).
+    pub order: HashMap<String, i64>,
+}
+
+/// The servers in the order the user arranged them on Discord, from the user's settings
+/// (`user_settings_proto`, base64): field 14 holds the folders, each listing its servers;
+/// a server outside any folder is a folder of its own. None when the settings have no folders.
+pub(crate) fn guild_order(settings: &[u8]) -> Option<Vec<String>> {
+    let folders = proto_fields(settings).into_iter().filter(|(f, _)| *f == 14).filter_map(|(_, v)| v).last()?;
+    let mut ids = Vec::new();
+    for (field, folder) in proto_fields(folders) {
+        if field != 1 {
+            continue;
+        }
+        for (f, list) in proto_fields(folder.unwrap_or_default()) {
+            if f == 1 {
+                // Packed fixed64 server IDs.
+                ids.extend(list.unwrap_or_default().chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap()).to_string()));
+            }
+        }
+    }
+    Some(ids)
+}
+
+/// A protobuf message's fields: (number, bytes for a length-delimited one). Stops at the first
+/// malformed field (what came before is kept).
+fn proto_fields(mut b: &[u8]) -> Vec<(u64, Option<&[u8]>)> {
+    fn varint(b: &mut &[u8]) -> Option<u64> {
+        let mut v = 0u64;
+        for i in 0..10 {
+            let (&x, rest) = b.split_first()?;
+            *b = rest;
+            v |= ((x & 0x7f) as u64) << (7 * i);
+            if x & 0x80 == 0 {
+                return Some(v);
+            }
+        }
+        None
+    }
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let Some(key) = varint(&mut b) else { break };
+        let field = key >> 3;
+        match key & 7 {
+            0 => {
+                if varint(&mut b).is_none() {
+                    break;
+                }
+                out.push((field, None));
+            }
+            1 | 5 => {
+                let n = if key & 7 == 1 { 8 } else { 4 };
+                if b.len() < n {
+                    break;
+                }
+                b = &b[n..];
+                out.push((field, None));
+            }
+            2 => {
+                let Some(n) = varint(&mut b).map(|n| n as usize).filter(|n| *n <= b.len()) else { break };
+                out.push((field, Some(&b[..n])));
+                b = &b[n..];
+            }
+            _ => break,
+        }
+    }
+    out
 }
 
 pub(crate) fn snowflake(v: &Value) -> u64 {
@@ -557,6 +624,30 @@ mod tests {
 
     const ME: &str = "900";
     const DAY: i64 = 86_400_000;
+
+    #[test]
+    fn servers_in_the_users_order() {
+        fn field(n: u8, body: &[u8]) -> Vec<u8> {
+            let mut v = vec![(n << 3) | 2, body.len() as u8];
+            v.extend_from_slice(body);
+            v
+        }
+        let ids = |l: &[u64]| l.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>();
+        // A folder of two servers (with its own ID, varint field 2 inside), then one alone.
+        let mut f1 = field(1, &ids(&[30, 10]));
+        f1.extend([0x12, 0x02, 0x08, 0x05]);
+        let f2 = field(1, &ids(&[20]));
+        let mut folders = field(1, &f1);
+        folders.extend(field(1, &f2));
+        // Other settings around it (a varint field, another message) are skipped.
+        let mut settings = vec![0x08, 0x01];
+        settings.extend(field(13, &[0x08, 0x02]));
+        settings.extend(field(14, &folders));
+        assert_eq!(guild_order(&settings), Some(vec!["30".into(), "10".into(), "20".into()]));
+        assert_eq!(guild_order(&[0x08, 0x01]), None);
+        // Cut short: what was read stays, nothing panics.
+        assert_eq!(guild_order(&settings[..settings.len() - 3]), None);
+    }
 
     fn id_at(ms: i64) -> u64 {
         ((ms - EPOCH_MS) as u64) << 22

@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -504,14 +505,28 @@ private fun TierCard(
                 Text(tagline, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        // With an offer: its price in large, the usual one struck through beside it.
+        val promo = plan != null && plan.hasPromo && !current
         if (plan != null) Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 18.dp)) {
-            Text(money(plan.amount, plan.currency), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(
+                money(if (promo) plan.firstAmount else plan.amount, plan.currency),
+                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                color = if (promo) accent else Color.Unspecified,
+            )
+            if (promo) Text(
+                money(plan.amount, plan.currency),
+                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textDecoration = TextDecoration.LineThrough,
+                modifier = Modifier.padding(start = 8.dp, bottom = 4.dp),
+            )
             Text(
                 " " + (if (plan.period == "yearly") tr("per year") else tr("per month")),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 2.dp, bottom = 5.dp),
             )
         }
+        // The first month's offer (Christmas…): that month's price, until when it is offered.
+        if (promo) PromoBadge(plan!!, accent, Modifier.padding(top = 10.dp))
         Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)))
         val shown = if (all || highlight || lines.size <= short + 1) lines else lines.take(short)
         shown.forEach { line ->
@@ -551,9 +566,31 @@ private fun TierCard(
             }
         }
         if (trial > 0 && !current && action != null && actionLabel == null) Text(
-            tr("Then %1\$s. Cancel before the end and nothing is charged.", plan?.let { money(it.amount, it.currency) + " " + (if (it.period == "yearly") tr("per year") else tr("per month")) }.orEmpty()),
+            if (plan != null && plan.hasPromo && plan.promoMonths > 1) tr("Then %1\$s a month for %2\$s months and %3\$s a month after. Cancel before the end and nothing is charged.", money(plan.firstAmount, plan.currency), plan.promoMonths, money(plan.amount, plan.currency))
+            else if (plan != null && plan.hasPromo) tr("Then %1\$s the first month and %2\$s a month after. Cancel before the end and nothing is charged.", money(plan.firstAmount, plan.currency), money(plan.amount, plan.currency))
+            else tr("Then %1\$s. Cancel before the end and nothing is charged.", plan?.let { money(it.amount, it.currency) + " " + (if (it.period == "yearly") tr("per year") else tr("per month")) }.orEmpty()),
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+    }
+}
+
+/** The first month's offer of a plan: its name and reduction, then the price it gives (not its end). */
+@Composable
+fun PromoBadge(plan: Premium.Plan, accent: Color, modifier: Modifier = Modifier) {
+    // The server's title in the app's language, else in English, else the app's own text.
+    val name = plan.promoTitles[java.util.Locale.getDefault().language] ?: plan.promoTitles["en"]
+        ?: if (plan.promo == "christmas") tr("Christmas offer") else tr("Special offer")
+    val off = if (plan.promoPercent > 0) "-${plan.promoPercent} %" else "-" + money(plan.amount - plan.firstAmount, plan.currency)
+    Column(modifier.fillMaxWidth()) {
+        Text(
+            "$name · $off", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.clip(RoundedCornerShape(50)).background(accent).padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+        Text(
+            if (plan.promoMonths > 1) tr("%1\$s a month for the first %2\$s months, then %3\$s a month.", money(plan.firstAmount, plan.currency), plan.promoMonths, money(plan.amount, plan.currency))
+            else tr("%1\$s the first month, then %2\$s a month.", money(plan.firstAmount, plan.currency), money(plan.amount, plan.currency)),
+            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp),
         )
     }
 }

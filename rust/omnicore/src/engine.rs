@@ -420,7 +420,13 @@ impl Engine {
                 "snapchat" => {
                     for (snap, (id, state)) in self.snap.all().into_iter().filter_map(|a| a.account().map(|x| (a, x))) {
                         let name = snap.my_name(&id);
-                        logins.push(json!({ "id": id, "name": if name.is_empty() { "Snapchat".to_string() } else { name }, "state": state }));
+                        let mut l = json!({ "id": id, "name": if name.is_empty() { "Snapchat".to_string() } else { name }, "state": state });
+                        // Another session holds the key that reads the chats (Snapchat Web, or
+                        // Mosaik logged in on its own elsewhere): "Use Snapchat here" takes it.
+                        if snap.key_elsewhere() {
+                            l["warning"] = json!("open_elsewhere");
+                        }
+                        logins.push(l);
                     }
                     json!([
                         { "id": "web", "name": "Log in on snapchat.com", "kind": "same_device", "recommended": true,
@@ -1099,6 +1105,20 @@ impl Engine {
     /// chats, stories, notes, profiles…). "" when the network has no account logged in.
     pub fn default_account(&self, network: String) -> String {
         self.default_login_of(&network).unwrap_or_default()
+    }
+
+    /// Snapchat: this device reads the account's chats again when another session (Snapchat
+    /// Web, or Mosaik logged in on its own on another device) took the key that reads them.
+    /// That other session then can't read them any more.
+    pub fn snap_use_here(&self, login_id: String) -> R<()> {
+        let snap = self
+            .snap
+            .all()
+            .into_iter()
+            .find(|a| a.login_id().as_deref() == Some(login_id.as_str()))
+            .ok_or_else(|| EngineError::msg("this account isn't logged in"))?;
+        snap.use_here();
+        Ok(())
     }
 
     /// Makes one of a network's accounts the default one ("" goes back to the first logged in).

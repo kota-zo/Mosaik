@@ -28,7 +28,22 @@ export { Referrals } from "./referral.js"
 //                       privacy_yearly. Subscriptions only: a "…_lifetime" entry is ignored (no
 //                       lifetime plan is sold any more; those already sold stay valid, see PLAN_RE)
 //   ORIGIN              this Worker's public URL, e.g. https://license.example.org
+//   ORIGINS             (optional) its other public URLs, comma-separated: the Workers that pass
+//                       every request on to this one (proxy.js); reached through one of them,
+//                       its links (payment pages, invitations, terms) use that one
 //   TRIALS              JSON {plan: free trial days}, e.g. {"plus_monthly": 30}; one trial per phone
+//   PROMO               JSON (optional) an offer on the first month, e.g. Christmas:
+//                       {"coupon": "<Stripe coupon ID>", "plans": ["plus_monthly", "premium_monthly"],
+//                       "from": "2026-12-10", "until": "2026-12-31", "name": "christmas",
+//                       "title": {"en": "Christmas offer", "fr": "Offre de Noël"}}.
+//                       "title" (optional): the badge's title by language (or one text for all);
+//                       the apps take their language's, then "en", then their own text for
+//                       "name" ("christmas": "Christmas offer", anything else: "Special offer").
+//                       The coupon is made in Stripe with duration "once" (the first paid month
+//                       only, after a trial if there is one) or "repeating" for 2 to 12 months
+//                       (e.g. 3 months at -50 %); its reduction and months are read from Stripe.
+//                       Shown in /plans and applied at checkout from "from" to "until" (UTC days,
+//                       both included); monthly plans only. No coupon or another duration: no offer
 //   TRIAL_CODES         JSON {CODE: {days, tier, max, until}}: free trials WITHOUT a card (beta
 //                       testers), e.g. {"BETA1": {"days": 7, "tier": "premium", "max": 300,
 //                       "until": "2027-01-31"}}; one per phone (hashed Android ID) and per install
@@ -63,6 +78,8 @@ export default {
   },
   async fetch(req, env) {
     const url = new URL(req.url)
+    // Reached through another of its names (proxy.js): the links it makes keep that name.
+    if (url.origin !== env.ORIGIN && originsOf(env).includes(url.origin)) env = { ...env, ORIGIN: url.origin }
     // The paired devices' relay: a WebSocket, outside the JSON API (relay.js).
     if (url.pathname.startsWith("/link/")) return linkRoute(req, env, url)
     try {
@@ -97,12 +114,13 @@ export default {
       if (req.method === "POST" && url.pathname === "/legal") return await legalIdentity(req, env)
       // The plans offered to this phone: the install ID in a POST's body (current apps, kept
       // out of request logs), or in the address of a GET (older apps still in use).
-      if (req.method === "POST" && url.pathname === "/plans") return await listPlans(env, String((await body(req, 4096)).install || ""))
-      if (req.method === "GET" && url.pathname === "/plans") return await listPlans(env, url.searchParams.get("install") || "")
+      if (req.method === "POST" && url.pathname === "/plans") return await listPlans(env, String((await body(req, 4096)).install || ""), req)
+      if (req.method === "GET" && url.pathname === "/plans") return await listPlans(env, url.searchParams.get("install") || "", req)
       if (req.method === "POST" && url.pathname === "/report") return await report(req, env)
       if (req.method === "POST" && url.pathname === "/suggest") return await suggest(req, env)
       if (req.method === "POST" && url.pathname === "/forget") return await forget(req, env)
       if (req.method === "POST" && url.pathname === "/events") return await ingestEvents(req, env)
+      if (req.method === "POST" && url.pathname === "/site") return await siteEvent(req, env)
       if (req.method === "GET" && url.pathname === "/admin") return await admin(req, url, env)
       return json({ error: "not found" }, 404)
     } catch (e) {
@@ -182,12 +200,111 @@ function trialDays(env, plan) {
 
 // The plans with their prices as Stripe has them, for the app's premium screen.
 let plansCache = null
-async function listPlans(env, install) {
+/** Where the euro is the money (the euro area and the countries using it). */
+const EURO = new Set(["AT", "BE", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "HR", "IE", "IT", "LT", "LU", "LV", "MT", "NL", "PT", "SI", "SK",
+  "AD", "MC", "SM", "VA", "ME", "XK", "GP", "MQ", "GF", "RE", "YT", "PM", "BL", "MF", "AX"])
+
+/** The money a visitor pays in, from the country Cloudflare sees: francs in Switzerland and
+ *  Liechtenstein, euros in the euro area, dollars elsewhere. Only offered when the price has it
+ *  (its "currency options" in Stripe); else the price's own. */
+function currencyFor(env, req) {
+  let c = String(req?.cf?.country || "").toUpperCase()
+  if (testMode(env) && req?.headers.get("x-test-country")) c = req.headers.get("x-test-country").toUpperCase()
+  if (c === "CH" || c === "LI") return "chf"
+  if (EURO.has(c)) return "eur"
+  return "usd"
+}
+
+/** A plan in the visitor's money when its price has it. */
+function localPlan(p, cur) {
+  const { amounts, ...out } = p
+  const a = amounts?.[cur]
+  return a != null ? { ...out, amount: a, currency: cur } : out
+}
+
+async function listPlans(env, install, req) {
   const body = await stripePlans(env)
+  const cur = currencyFor(env, req)
   // The trial is per phone: offered only to the share drawn for it, and only once.
   let trialOk = false
   if (/^[0-9a-f]{32}$/.test(install)) trialOk = await trialOffered(env, await hash(install))
-  return json({ plans: body.plans.map(p => ({ ...p, trialDays: trialOk ? p.trialDays : 0 })) })
+  const promo = promoNow(env, body.promo, Date.now())
+  return json({ plans: body.plans.map(p => {
+    const out = { ...localPlan(p, cur), trialDays: trialOk ? p.trialDays : 0 }
+    if (promo && promoFor(promo, p.id) && promoFits(promo, out.currency)) out.promo = promoOut(promo, out)
+    return out
+  }) })
+}
+
+/** The PROMO setting, or null (unset, unreadable, without a coupon). */
+function promoSetting(env) {
+  let o
+  try { o = JSON.parse(env.PROMO || "null") } catch { return null }
+  if (!o || typeof o !== "object" || !/^[A-Za-z0-9_-]{1,64}$/.test(o.coupon || "")) return null
+  const day = (d, end) => /^\d{4}-\d{2}-\d{2}$/.test(d || "") ? Date.parse(d + "T00:00:00Z") + (end ? 86400_000 : 0) : NaN
+  const from = day(o.from, false), until = day(o.until, true)
+  if (!(until > 0)) return null
+  return {
+    coupon: o.coupon, name: /^[a-z0-9_-]{1,24}$/.test(o.name || "") ? o.name : "offer",
+    plans: Array.isArray(o.plans) ? o.plans.filter(x => /_monthly$/.test(x)) : [],
+    from: from > 0 ? from : 0, until, title: promoTitle(o.title),
+  }
+}
+
+/** The badge's title by language code, from a text (for "en") or {code: text}; texts trimmed,
+ *  without control characters, at most 40 characters. Empty: the apps' own text. */
+function promoTitle(t) {
+  const clean = v => typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 40) : ""
+  const out = {}
+  if (typeof t === "string") { if (clean(t)) out.en = clean(t) }
+  else if (t && typeof t === "object") for (const [k, v] of Object.entries(t)) if (/^[a-z]{2}$/.test(k) && clean(v)) out[k] = clean(v)
+  return out
+}
+
+/** The promo running at [at] (ms), with the coupon as Stripe has it, or null. */
+function promoNow(env, coupon, at) {
+  const s = promoSetting(env)
+  if (!s || !coupon || coupon.id !== s.coupon || at < s.from || at >= s.until) return null
+  if (coupon.redeemBy && at >= coupon.redeemBy) return null
+  return { ...s, percent: coupon.percent, amountsOff: coupon.amountsOff || {}, months: coupon.months || 1 }
+}
+
+function promoFor(promo, plan) { return promo.plans.includes(plan) }
+
+/** A coupon of an amount off works only in the money it has that amount in. */
+function promoFits(promo, currency) { return promo.percent > 0 || promo.amountsOff[currency] > 0 }
+
+/** What the app shows: the reduction, the first month's price, until when. */
+function promoOut(promo, p) {
+  let first = p.amount
+  if (promo.percent > 0) first = Math.round(p.amount * (100 - promo.percent) / 100)
+  else if (promo.amountsOff[p.currency] > 0) first = Math.max(0, p.amount - promo.amountsOff[p.currency])
+  const out = { name: promo.name, percent: promo.percent || 0, firstAmount: first, until: Math.floor(promo.until / 1000) }
+  // Months at that price (absent: the first one only, what older apps understand).
+  if (promo.months > 1) out.months = promo.months
+  if (Object.keys(promo.title).length) out.title = promo.title
+  return out
+}
+
+/** The promo's coupon from Stripe, still valid: for the first payment ("once") or for its first
+ *  2 to 12 months ("repeating"); "forever" is not an offer. */
+async function promoCoupon(env) {
+  const s = promoSetting(env)
+  if (!s) return null
+  try {
+    const c = await stripe(env, "GET", `/v1/coupons/${encodeURIComponent(s.coupon)}?expand[]=currency_options`)
+    if (!c || !c.valid) return null
+    const months = c.duration === "once" ? 1 : c.duration === "repeating" ? Number(c.duration_in_months) || 0 : 0
+    if (months < 1 || months > 12) return null
+    const amountsOff = c.amount_off ? { [c.currency]: c.amount_off } : {}
+    for (const [k, o] of Object.entries(c.currency_options || {})) if (o?.amount_off) amountsOff[k] = o.amount_off
+    return { id: c.id, percent: Number(c.percent_off) || 0, amountsOff, months, redeemBy: c.redeem_by ? c.redeem_by * 1000 : 0 }
+  } catch { return null }
+}
+
+/** The other public URLs of this server (ORIGINS), without a trailing slash. */
+function originsOf(env) {
+  return String(env.ORIGINS || "").split(",").map(o => o.trim().replace(/\/+$/, "")).filter(o => /^https?:\/\/[^/@\s]+$/.test(o))
 }
 
 async function trialOffered(env, device) {
@@ -202,14 +319,17 @@ async function stripePlans(env) {
   if (plansCache && Date.now() - plansCache.at < 3600_000) return plansCache.body
   const out = []
   for (const p of plans(env)) {
-    const pr = await stripe(env, "GET", `/v1/prices/${p.price}?expand[]=product`)
+    const pr = await stripe(env, "GET", `/v1/prices/${p.price}?expand[]=product&expand[]=currency_options`)
+    // The price in each money it has (Stripe's "currency options"), its own first.
+    const amounts = { [pr.currency]: pr.unit_amount }
+    for (const [c, o] of Object.entries(pr.currency_options || {})) if (Number.isInteger(o?.unit_amount)) amounts[c] = o.unit_amount
     out.push({
       id: p.id, tier: p.id.split("_")[0], period: p.id.split("_")[1],
       amount: pr.unit_amount, currency: pr.currency, interval: pr.recurring?.interval || "",
-      product: pr.product?.name || "", trialDays: p.trial,
+      product: pr.product?.name || "", trialDays: p.trial, amounts,
     })
   }
-  plansCache = { at: Date.now(), body: { plans: out } }
+  plansCache = { at: Date.now(), body: { plans: out, promo: await promoCoupon(env) } }
   return plansCache.body
 }
 
@@ -243,6 +363,18 @@ async function checkout(req, env) {
     form["subscription_data[trial_period_days]"] = String(p.trial)
     form["payment_method_collection"] = "always"
     form["metadata[trial_device]"] = device
+  }
+  // Paid in the visitor's money, as /plans showed it (when the price has it).
+  const known = await stripePlans(env).catch(() => null)
+  const cur = currencyFor(env, req)
+  const listed = known?.plans.find(x => x.id === p.id)
+  if (listed?.amounts?.[cur] != null && cur !== listed.currency) form.currency = cur
+  // The first month's offer (PROMO): Stripe takes either a coupon or promotion codes, not both.
+  const promo = promoNow(env, known?.promo, Date.now())
+  if (promo && promoFor(promo, p.id) && promoFits(promo, form.currency || listed?.currency || "")) {
+    delete form.allow_promotion_codes
+    form["discounts[0][coupon]"] = promo.coupon
+    form["metadata[promo]"] = promo.name
   }
   if (env.AUTOMATIC_TAX === "1") form["automatic_tax[enabled]"] = "true"
   const s = await stripe(env, "POST", "/v1/checkout/sessions", form)
@@ -350,6 +482,12 @@ async function licenceFor(env, session, req) {
   if (s.client_reference_id) await env.LICENSES.put(`session-install:${session}`, s.client_reference_id)
   if (s.metadata?.trial_device) await env.LICENSES.put(`trial:${s.metadata.trial_device}`, String(Date.now()), { expirationTtl: TRIAL_KEEP })
   if (lic.subscription) await env.LICENSES.put(`sub:${lic.subscription}`, key)
+  // Counted here, once per payment (the app never knew when a checkout ended): a purchase,
+  // or a trial when Stripe's trial runs first.
+  if (sub?.status === "trialing") serverPoint(env, "trial_started", "stripe", plan)
+  else serverPoint(env, "purchase_completed", plan, plan)
+  // Bought with the first month's offer (PROMO): counted apart, to see what it brings.
+  if (/^[a-z0-9_-]{1,24}$/.test(s.metadata?.promo || "")) serverPoint(env, "promo_used", s.metadata.promo, plan)
   return key
 }
 
@@ -504,6 +642,7 @@ async function trial(req, env) {
   await env.LICENSES.put(seenPhone, String(now), year)
   await env.LICENSES.put(seenInst, String(now), year)
   await env.LICENSES.put(`trialcount:${name}`, String(used + 1))
+  serverPoint(env, "trial_started", popup ? "popup" : "code", `${tier}_trial`)
   return await issue(env, key, install)
 }
 
@@ -732,6 +871,8 @@ async function webhook(req, env) {
       const sub = /^sub_[A-Za-z0-9]+$/.test(o.id || "") ? await stripe(env, "GET", `/v1/subscriptions/${o.id}`) : o
       const plan = planOfPrice(env, sub.items?.data?.[0]?.price?.id)
       await update(env, key, lic => { lic.status = sub.status; lic.periodEnd = periodEnd(sub); if (plan) lic.plan = plan })
+      if (ev.type === "customer.subscription.deleted") serverPoint(env, "subscription_ended", sub.status || "canceled", plan)
+      else if (ev.type === "customer.subscription.updated" && sub.cancel_at_period_end && ev.data?.previous_attributes?.cancel_at_period_end === false) serverPoint(env, "subscription_cancel_asked", "", plan)
     }
   } else if (ev.type === "invoice.paid" && invoiceSub(o)) {
     // Newer API versions name the subscription under parent.subscription_details.
@@ -740,6 +881,8 @@ async function webhook(req, env) {
     if (key) {
       const sub = await stripe(env, "GET", `/v1/subscriptions/${id}`)
       await update(env, key, lic => { lic.status = sub.status; lic.periodEnd = periodEnd(sub) })
+      // A renewal, or the first payment after a trial (the purchase itself counts at checkout).
+      if ((o.amount_paid || 0) > 0 && o.billing_reason === "subscription_cycle") serverPoint(env, "renewal_paid", planOfPrice(env, sub.items?.data?.[0]?.price?.id) || "")
     }
   } else if (ev.type === "charge.refunded" || ev.type === "charge.dispute.created") {
     // A full refund or a chargeback ends the licence it paid for, and its subscription with it
@@ -748,6 +891,7 @@ async function webhook(req, env) {
     const charge = dispute ? await stripe(env, "GET", `/v1/charges/${o.charge}`) : o
     const full = dispute || charge.refunded || (charge.amount_refunded || 0) >= (charge.amount || 1)
     if (!full) return json({ ok: true })
+    serverPoint(env, "refund", dispute ? "dispute" : "refund")
     const keys = new Set()
     // A subscription payment: charge → invoice → subscription.
     let invoice = typeof charge.invoice === "string" ? charge.invoice : charge.invoice?.id
@@ -903,6 +1047,17 @@ function shortId() {
   return Array.from(b, x => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[x % 32]).join("")
 }
 
+/** A count the Worker itself knows better than the phones (a payment, a trial, a report):
+ *  one Analytics Engine point, same columns as the app's (name, prop, version, locale, plan,
+ *  sdk), with no ID of anyone. The dashboard reads them with the rest. */
+function serverPoint(env, name, prop = "", plan = "", version = "server") {
+  if (!env.ANALYTICS) return
+  const clean = (v, max) => String(v || "").toLowerCase().replace(/[^a-z0-9_.:-]/g, "").slice(0, max)
+  try {
+    env.ANALYTICS.writeDataPoint({ indexes: [name], blobs: [name, clean(prop, 40), clean(version, 24) || "server", "unknown", clean(plan, 20), ""], doubles: [1] })
+  } catch {}
+}
+
 /** A problem report: what the person wrote, the app's recent logs (made anonymous on the phone). */
 async function report(req, env) {
   const b = await body(req, REPORT_BODY_MAX)
@@ -916,6 +1071,9 @@ async function report(req, env) {
   const at = new Date().toISOString()
   const meta = { at, version: String(b.version || "").slice(0, 40), device: String(b.device || "").slice(0, 120), networks: String(b.networks || "").slice(0, 200), plan: String(b.plan || "").slice(0, 20) }
   await env.LICENSES.put(`report:${at}:${id}`, JSON.stringify({ id, install, text, log, ...meta }), { expirationTtl: 90 * 86400, metadata: { id, install, ...meta, text: text.slice(0, 120) } })
+  // Reports by network and version, in the dashboard beside the rest.
+  const nets = meta.networks.split(",").map(n => n.trim().split(" ")[0]).filter(Boolean)
+  for (const n of nets.length ? nets.slice(0, 12) : ["none"]) serverPoint(env, "bug_report", n, meta.plan, meta.version.split(" ")[0])
   return json({ id })
 }
 
@@ -1094,6 +1252,32 @@ async function ingestEvents(req, env) {
   for (const c of counts) addCount(agg, c.name, c.prop, c.n)
   await env.LICENSES.put(dayKey, JSON.stringify(agg), { expirationTtl: 95 * 86400 })
   return json({ ok: true, accepted })
+}
+
+/** The web page's anonymous counts (POST /site, sent with sendBeacon): a visit or a download
+ *  button pressed, with where the visitor came from ("reddit", an ad's campaign tag), the page,
+ *  the system and the language. No cookie, no identifier, nothing about the visitor is kept
+ *  (EVENTS_LIMIT counts by address for a minute only, against floods). Analytics Engine only. */
+const SITE_EVENTS = new Set(["visit", "download"])
+async function siteEvent(req, env) {
+  const b = await body(req, 2048)
+  const kind = cleanKey(b.e, 12)
+  if (!SITE_EVENTS.has(kind)) throw new Problem("unknown event", 400)
+  if (env.EVENTS_LIMIT) {
+    const { success } = await env.EVENTS_LIMIT.limit({ key: req.headers.get("cf-connecting-ip") || "unknown" })
+    if (!success) throw new Problem("too many sends, try again later", 429)
+  }
+  const src = cleanKey(b.src, 24) || "direct"
+  const campaign = cleanKey(b.c, 15)
+  const page = cleanKey(b.p, 24) || "home"
+  const os = cleanKey(b.os, 10) || "unknown"
+  const lang = cleanKey(b.lang, 12) || "unknown"
+  if (env.ANALYTICS) {
+    try {
+      env.ANALYTICS.writeDataPoint({ indexes: [`site_${kind}`], blobs: [`site_${kind}`, campaign ? `${src}:${campaign}` : src, "site", lang, page, os], doubles: [1] })
+    } catch {}
+  }
+  return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*" } })
 }
 
 function emptyDay(day) {

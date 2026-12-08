@@ -7,7 +7,7 @@ use crate::Engine;
 use crate::dispatch_args::*;
 
 /// Every method the apps can call, by name.
-pub const METHODS: [&str; 287] = [
+pub const METHODS: [&str; 289] = [
     "accept_request",
     "activity_stats",
     "add_my_sticker",
@@ -127,6 +127,7 @@ pub const METHODS: [&str; 287] = [
     "link_set_relay",
     "link_set_vault_key",
     "link_settings",
+    "link_snap_here",
     "link_telegram_password",
     "link_transfer",
     "link_unpair",
@@ -257,6 +258,7 @@ pub const METHODS: [&str; 287] = [
     "sms_sent",
     "snap_auto_save",
     "snap_save_message",
+    "snap_use_here",
     "snap_view_all",
     "snapchat_stories",
     "snapchat_story_seen",
@@ -423,6 +425,7 @@ pub fn dispatch(engine: &Engine, method: &str, args: &Value) -> Result<Value, St
         "link_set_relay" => Ok(json!(engine.link_set_relay(str_arg(args, "url")?))),
         "link_set_vault_key" => Ok(json!(engine.link_set_vault_key(str_arg(args, "key_hex")?).map_err(|e| e.to_string())?)),
         "link_settings" => Ok(json!(engine.link_settings().map_err(|e| e.to_string())?)),
+        "link_snap_here" => Ok(json!(engine.link_snap_here(str_arg(args, "login_id")?).map_err(|e| e.to_string())?)),
         "link_telegram_password" => Ok(json!(engine.link_telegram_password(u32_arg(args, "slot")?, str_arg(args, "password")?).map_err(|e| e.to_string())?)),
         "link_transfer" => Ok(json!(engine.link_transfer().map_err(|e| e.to_string())?)),
         "link_unpair" => Ok(json!(engine.link_unpair(str_arg(args, "device_id")?).map_err(|e| e.to_string())?)),
@@ -553,6 +556,7 @@ pub fn dispatch(engine: &Engine, method: &str, args: &Value) -> Result<Value, St
         "sms_sent" => Ok(json!(engine.sms_sent(str_arg(args, "event_id")?, str_arg(args, "remote_id")?, str_arg(args, "error")?))),
         "snap_auto_save" => Ok(json!(engine.snap_auto_save())),
         "snap_save_message" => Ok(json!(engine.snap_save_message(str_arg(args, "room_id")?, str_arg(args, "event_id")?, bool_arg(args, "save")?).map_err(|e| e.to_string())?)),
+        "snap_use_here" => Ok(json!(engine.snap_use_here(str_arg(args, "login_id")?).map_err(|e| e.to_string())?)),
         "snap_view_all" => Ok(json!(engine.snap_view_all(str_arg(args, "room_id")?).map_err(|e| e.to_string())?)),
         "snapchat_stories" => Ok(json!(engine.snapchat_stories(str_arg(args, "login_id")?).map_err(|e| e.to_string())?)),
         "snapchat_story_seen" => Ok(json!(engine.snapchat_story_seen(str_arg(args, "login_id")?, str_arg(args, "snap_id")?, str_arg(args, "owner_id")?, i64_arg(args, "created_ms")?, i64_arg(args, "expires_ms")?, bool_arg(args, "tell")?).map_err(|e| e.to_string())?)),

@@ -78,9 +78,22 @@ object BugReport {
                 .redirectErrorStream(true).start()
             p.inputStream.bufferedReader().use { it.readText() }.also { p.waitFor() }
         }.getOrElse { "logcat: ${it.message}" }
-        out.appendLine("=== logcat").append(log.takeLast(300_000))
-        clean(out.toString())
+        // Android's own drawing lines (every frame, every keyboard move) said nothing about a
+        // problem and filled the report; the rest gets what room is left under the server's
+        // limit (400,000 characters with the text): past it the report was refused (413).
+        val useful = log.lineSequence().filterNot { line -> LOGCAT_NOISE.any { line.contains(it) } }.joinToString("\n")
+        val room = (MAX_LOGS - out.length).coerceIn(0, 120_000)
+        out.appendLine("=== logcat").append(useful.takeLast(room))
+        clean(out.toString()).take(MAX_LOGS)
     }
+
+    /** What the logs may weigh, under the server's 400,000 characters for text and logs. */
+    private const val MAX_LOGS = 380_000
+
+    private val LOGCAT_NOISE = listOf(
+        "VRI[", "BLASTBufferQueue", "InsetsController", "InsetsSourceConsumer", "ImeTracker", "setRequestedFrameRate",
+        "perf_hint", "ViewRootImpl", "HWUI", "Choreographer", "SurfaceView", "InputMethodManager", "ScrollIdentify",
+    )
 
     private val rules = listOf(
         // Links: the address only, never the path or query (they carry IDs and tokens).

@@ -1,6 +1,7 @@
 package app.omnichat.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,6 +104,31 @@ object Upsell {
     private var plansCache: List<Premium.Plan>? = null
     fun cachedPlans(): List<Premium.Plan> = plansCache.orEmpty()
     suspend fun plans(): List<Premium.Plan> = plansCache ?: Premium.plans().also { if (it.isNotEmpty()) plansCache = it }
+}
+
+/** Hints already counted in this run of the app (one count per feature, not per message). */
+private val hintsCounted = mutableSetOf<Upsell.Perk>()
+
+/**
+ * A paid feature offered where it is wanted, in the message itself: a deleted message ("Premium
+ * keeps them"), a view once photo ("open it without them knowing"). A tap opens its sheet.
+ * Nothing while the plan has it.
+ */
+@Composable
+fun PremiumHint(perk: Upsell.Perk, text: String, modifier: Modifier = Modifier) {
+    val tier = lockedTier(perk)
+    if (tier == 0 || Premium.state.collectAsState().value.dev) return
+    LaunchedEffect(perk) { if (hintsCounted.add(perk)) app.omnichat.Analytics.track("upsell_hint", perk.name.lowercase()) }
+    Row(
+        modifier.padding(top = 4.dp).clip(RoundedCornerShape(8.dp))
+            .clickable { app.omnichat.Analytics.track("upsell_hint_clicked", perk.name.lowercase()); Upsell.ask(perk) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, style = MaterialTheme.typography.labelMedium, color = planGradient(tier).last(), fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(6.dp))
+        PlanTag(tier)
+    }
 }
 
 /** The colours of Extra Privacy, Plus and Premium. */
@@ -229,10 +255,18 @@ fun UpsellHost(onInbox: Boolean, hasAccount: suspend () -> Boolean, openPlans: (
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(Brush.linearGradient(gradient)).padding(horizontal = 12.dp, vertical = 4.dp),
                 )
                 if (monthly != null) Text(
-                    tr("from %1\$s a month", money(monthly.amount, monthly.currency)),
+                    tr("from %1\$s a month", money(if (monthly.hasPromo) monthly.firstAmount else monthly.amount, monthly.currency)),
                     style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 10.dp),
                 )
+                // With an offer, the usual price struck through beside it.
+                if (monthly != null && monthly.hasPromo) Text(
+                    money(monthly.amount, monthly.currency),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
             }
+            if (monthly != null && monthly.hasPromo) PromoBadge(monthly, gradient.last(), Modifier.padding(top = 10.dp))
             if (trial > 0) Text(
                 tr("Free for %1\$s days, then cancel any time.", trial),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),

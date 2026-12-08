@@ -76,6 +76,8 @@ data class Room(
     /** The last line's text when the engine wrote it (a kind of message, a notice): its
      *  `{t, a?, r?}` as JSON text, written in the app's language by [shownPreview]. */
     val previewI18n: String = "",
+    /** The server's place in the user's own Discord list (their folders); -1 when unknown. */
+    val serverPos: Int = -1,
 ) {
     /** The list's line in the app's language: the engine's words translated, the person's own as they are. */
     val shownPreview: String get() =
@@ -324,6 +326,7 @@ class Repo private constructor(
                 ghost = it.optBoolean("ghost"),
                 historyStart = it.optBoolean("history_start"),
                 communityRole = it.optString("community_role"),
+                serverPos = it.optInt("server_pos", -1),
                 previewNotice = it.optJSONObject("preview_notice")?.toString().orEmpty(),
                 previewI18n = it.optJSONObject("preview_i18n")?.toString().orEmpty(),
             )
@@ -1383,6 +1386,13 @@ class Repo private constructor(
     suspend fun serverPopups(request: String): String = withContext(Dispatchers.IO) { core.serverPopups(request) }
     suspend fun premiumRefresh() = Premium.refresh(core)
 
+    /** Snapchat: reads this account's chats here again when another session (Snapchat Web, or
+     *  Mosaik logged in on its own elsewhere) took the key that reads them. */
+    suspend fun snapUseHere(loginId: String) {
+        withContext(Dispatchers.IO) { core.snapUseHere(loginId) }
+        OmniApp.instance.accountsChanged()
+    }
+
     /** Makes one of a network's accounts the default one (kept by the engine, so the computers
      *  linked to this phone agree); "" goes back to the first one. */
     suspend fun setDefaultAccount(network: String, loginId: String) {
@@ -1522,6 +1532,20 @@ object Prefs {
     fun setSnapChoicesAsked(context: Context) = prefs(context).edit().putBoolean("snap_choices_asked", true).apply()
 
     /** The Reels / For You button in the inbox header (off: the feed opens with a long press on the title). */
+    /** Photos in chats downloaded as they show: "always", "wifi" (on Wi-Fi only) or "never"
+     *  (a tap downloads each). Videos and files already wait for a tap. */
+    fun photoDownload(context: Context) = prefs(context).getString("photo_download", "always") ?: "always"
+    fun setPhotoDownload(context: Context, mode: String) {
+        prefs(context).edit().putString("photo_download", mode).apply()
+        bumpUi()
+    }
+    /** Whether photos download by themselves right now (for "wifi": on a network not counted). */
+    fun photosAutoNow(context: Context): Boolean = when (photoDownload(context)) {
+        "never" -> false
+        "wifi" -> context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == false
+        else -> true
+    }
+
     fun feedButton(context: Context) = prefs(context).getBoolean("feed_button", false)
     fun setFeedButton(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("feed_button", on).apply()

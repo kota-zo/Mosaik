@@ -70,8 +70,8 @@ android {
         targetSdk = 36
         // Each published APK: versionCode +1 and a new versionName; the GitHub release is tagged
         // v<versionName> (the in-app updater compares the tag, then the APK's versionCode).
-        versionCode = 18
-        versionName = if (publishBuild) "1.0.0-beta.4" else "1.0.0-test"
+        versionCode = 19
+        versionName = if (publishBuild) "1.0.0-beta.4.1" else "1.0.0-test"
         // -Pabis=arm64-v8a,x86_64 for emulator tests.
         // Where the source can be read, if it is published: -PsourceUrl=https://… or gradle.properties.
         buildConfigField("String", "ENGINE", "\"$engine\"")

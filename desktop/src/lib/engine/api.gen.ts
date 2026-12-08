@@ -217,6 +217,8 @@ export const linkSetRelay = (url: string): Promise<void> => call("link_set_relay
 export const linkSetVaultKey = (keyHex: string): Promise<void> => call("link_set_vault_key", { key_hex: keyHex });
 /** Phone: the settings the paired computer takes (`link_import_settings`): the app's (`set_shared_prefs`), ghost mode, Snapchat's automatic saving and Labs. (engine_link.rs) */
 export const linkSettings = (): Promise<string> => call("link_settings", {});
+/** Computer: Snapchat here without the phone, with the phone's own login and key (copied), never a login of its own: Snapchat keeps one key for reading the chats outside the phone app, and two would take it from each other. Returns the account's ID. (engine_link.rs) */
+export const linkSnapHere = (loginId: string): Promise<string> => call("link_snap_here", { login_id: loginId });
 /** Computer: the Telegram password the "telegram_password" change asked for (the account has two-step verification). Ends that Telegram login. (engine_link.rs) */
 export const linkTelegramPassword = (slot: number, password: string): Promise<void> => call("link_telegram_password", { slot, password });
 /** Computer: gets the phone's accounts again (those already here are kept). (engine_link.rs) */
@@ -425,6 +427,8 @@ export const smsSent = (eventId: string, remoteId: string, error: string): Promi
 export const snapAutoSave = (): Promise<string> => call("snap_auto_save", {});
 /** Snapchat: saves or unsaves a chat message or Snap in the conversation (`UpdateKind::Save` / `Unsave`). (engine_wa.rs) */
 export const snapSaveMessage = (roomId: string, eventId: string, save: boolean): Promise<void> => call("snap_save_message", { room_id: roomId, event_id: eventId, save });
+/** Snapchat: this device reads the account's chats again when another session (Snapchat Web, or Mosaik logged in on its own on another device) took the key that reads them. That other session then can't read them any more. (engine.rs) */
+export const snapUseHere = (loginId: string): Promise<void> => call("snap_use_here", { login_id: loginId });
 /** Snapchat: marks every Snap of a chat not opened yet as viewed, as if each was watched (the sender sees "Opened"). Returns how many Snapchat took. (engine_wa.rs) */
 export const snapViewAll = (roomId: string): Promise<number> => call("snap_view_all", { room_id: roomId });
 /** Snapchat friends' stories as story groups (the shape of `statuses`), unwatched first, as the account `login_id` sees them ("" or an account no longer here: the first one). "[]" while stories are off or Snapchat is not connected. (engine_snap_story.rs) */

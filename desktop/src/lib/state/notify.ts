@@ -69,3 +69,9 @@ export async function notifyReminder(r: { name?: string; text?: string }) {
   if (!(await permitted())) return;
   sendNotification({ title: "⏰ " + (r.name || t("Reminder")), body: r.text || t("Reminder") });
 }
+
+/** An incoming call: a notification as well as the ring, for a window hidden behind others. */
+export async function notifyCall(name: string, video: boolean, network: string) {
+  if (!(await permitted())) return;
+  sendNotification({ title: name, body: (video ? t("Incoming video call") : t("Incoming voice call")) + " · " + network });
+}

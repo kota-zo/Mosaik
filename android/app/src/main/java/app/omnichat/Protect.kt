@@ -156,6 +156,9 @@ object CrashReports {
                     appendLine(error.stackTraceToString())
                 }
                 File(dir(context), "crash-${System.currentTimeMillis()}.txt").writeText(text)
+                // Counted for the anonymous statistics on the next start: the kind of error
+                // only (its class name), never the report itself.
+                Analytics.crashed(context, error)
             }
             previous?.uncaughtException(thread, error)
         }

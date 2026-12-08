@@ -436,7 +436,7 @@ impl Engine {
                 let (room, _) = self.inbox.room_for("discord", "demo", &portal, false, &format!("#{name} · {server}"));
                 self.inbox.set_server(&room, server, &gid);
                 self.inbox.set_setting(&format!("demo.meta.{room}"), &json!({
-                    "channel": name, "channel_type": kind, "channel_pos": c, "category": cat, "category_pos": cat_pos, "has_new": c % 3 == 0,
+                    "channel": name, "channel_type": kind, "channel_pos": c, "category": cat, "category_pos": cat_pos, "server_pos": g, "has_new": c % 3 == 0,
                 }).to_string());
                 let ts = now - (g * 10 + c) as i64 * 600_000;
                 say("discord", &room, 0, "3000002", "Quelqu'un a testé la dernière version ?", ts);

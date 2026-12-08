@@ -14,6 +14,17 @@
   /** Newest first. Texts are the English originals, translated when shown. */
   export const RELEASES: { version: string; name: string; items: NewItem[] }[] = [
     {
+      version: "0.2.1",
+      name: "Mosaik 0.2.1",
+      items: [
+        { icon: "🔙", color: "#3A7BFF", text: tk("Go back with the mouse's back button, Alt+Left or Escape.") },
+        { icon: "📞", color: "#34C759", text: tk("Incoming calls ring, with a notification.") },
+        { icon: "📸", color: "#E1306C", text: tk("Instagram stays connected after you close the app.") },
+        { icon: "💬", color: "#0084FF", text: tk("Messenger: older messages and group history load as you scroll up.") },
+        { icon: "🎮", color: "#5865F2", text: tk("Discord: your servers in your own order, as in Discord.") },
+      ],
+    },
+    {
       version: "0.2.0",
       name: "Mosaik 0.2",
       items: [

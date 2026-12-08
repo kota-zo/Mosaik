@@ -2390,7 +2390,10 @@ private fun MessageBubble(
                     msg.msgType !in setOf("m.image", "m.location", "m.audio", "m.video", "m.file") && msg.content.optString("type") != "m.sticker"
                 val textWithMeta = plainText && showMeta
                 when {
-                    msg.redacted -> Text(tr("Message deleted"), fontStyle = FontStyle.Italic)
+                    msg.redacted -> Column {
+                        Text(tr("Message deleted"), fontStyle = FontStyle.Italic)
+                        if (!msg.mine && System.currentTimeMillis() - msg.ts < 7 * 86_400_000L) PremiumHint(Upsell.Perk.KEEP_DELETED, tr("Premium keeps the messages others delete"))
+                    }
                     msg.viewOnce() != null -> ViewOnceMessage(repo, roomId, msg)
                     msg.isPoll() -> PollMessage(repo, roomId, msg)
                     story != null -> {
@@ -2562,7 +2565,10 @@ private fun DiscordMessageRow(
                     }
                 }
                 when {
-                    msg.redacted -> Text(tr("Message deleted"), fontStyle = FontStyle.Italic, color = skin.textDim)
+                    msg.redacted -> Column {
+                        Text(tr("Message deleted"), fontStyle = FontStyle.Italic, color = skin.textDim)
+                        if (!msg.mine && System.currentTimeMillis() - msg.ts < 7 * 86_400_000L) PremiumHint(Upsell.Perk.KEEP_DELETED, tr("Premium keeps the messages others delete"))
+                    }
                     msg.viewOnce() != null -> ViewOnceMessage(repo, roomId, msg)
                     msg.isPoll() -> PollMessage(repo, roomId, msg)
                     msg.isSticker() -> StickerMessage(repo, msg)

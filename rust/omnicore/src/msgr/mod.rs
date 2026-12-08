@@ -804,6 +804,20 @@ impl Messenger {
         self.tasks(vec![("228", format!("mrq.{thread_key}"), p)]).await
     }
 
+    /// Older messages of a non-encrypted chat before a given one (its time and message ID, as
+    /// the app keeps them): the same task 228, anchored on the oldest message the app has
+    /// rather than on the few this connection holds (which start again after each restart).
+    pub async fn fetch_messages_before(&self, thread_key: i64, ts: i64, message_id: &str) -> R<()> {
+        let group = self.sync_group(thread_key);
+        let cursor = self.inner.state.lock().unwrap().cursors.get(&group).cloned();
+        let mid = if message_id.is_empty() { Json::Null } else { Json::from(message_id.to_string()) };
+        let p = json!({
+            "thread_key": thread_key, "direction": 0, "reference_timestamp_ms": ts,
+            "reference_message_id": mid, "sync_group": group, "cursor": cursor,
+        });
+        self.tasks(vec![("228", format!("mrq.{thread_key}"), p)]).await
+    }
+
     /// Sends a text in a non-encrypted chat (task 46); gives the offline threading ID, which the
     /// echoed `Event::Message` carries.
     pub async fn send_text(&self, thread_key: i64, text: &str) -> R<String> {

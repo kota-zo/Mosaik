@@ -1,12 +1,12 @@
 POLITIQUE DE CONFIDENTIALITÉ DE MOSAIK
-Version du 7 décembre 2026
+Version du 8 décembre 2026
 
 (English below.)
 
 1. Qui est responsable
 Le responsable est l'éditeur de Mosaik, une personne physique établie en Suisse (ci-après
 « nous »). Son nom, son adresse postale et son adresse e-mail sont dans les mentions légales :
-https://omnichat-license.mosaik-app.workers.dev/legal. Écrivez à cette adresse
+https://mosaik.mosaik-app.workers.dev/legal. Écrivez à cette adresse
 e-mail pour toute question sur vos données.
 Cette politique suit la loi fédérale suisse sur la protection des données (LPD) et, pour les
 personnes dans l'Union européenne, le règlement général sur la protection des données (RGPD).
@@ -121,7 +121,8 @@ l) Premium offert et parrainage. Pour donner le Premium d'accueil une seule fois
    faire fonctionner les invitations, l'application envoie au serveur, au plus une fois par
    jour : le numéro d'installation, un code calculé à partir de l'identifiant Android du
    téléphone pour cette application, le nombre de réseaux connectés, votre clé de licence si vous
-   en avez une, et le code d'invitation que vous avez reçu, le cas échéant. Le serveur conserve,
+   en avez une, le code d'invitation que vous avez reçu, le cas échéant, ainsi que la version et
+   la langue de l'application (comptées comme en h, sans lien avec le téléphone). Le serveur conserve,
    par téléphone : ce code calculé encore une fois, votre propre code d'invitation, la date de
    première ouverture et la fin du Premium offert, le nombre de jours différents d'utilisation
    (jusqu'à 3), le code de la personne qui vous a invité, si votre invitation est validée, le
@@ -149,6 +150,12 @@ n) Limites contre les abus. Pour limiter les envois automatiques (rapports, essa
    paiements ouverts), le serveur compte les demandes de chaque connexion pendant la journée,
    sous une empreinte de l'adresse IP mélangée à la date et à une clé secrète, qui ne permet pas
    de retrouver l'adresse. Ces compteurs sont effacés le lendemain.
+o) Notre page web. Quand la page de Mosaik est ouverte, et quand un bouton de téléchargement est
+   pressé, elle envoie à notre serveur un compteur anonyme : la page, le site ou la publicité qui
+   y a mené (par l'adresse du lien), le système (Android, Windows…) et la langue du navigateur.
+   Aucun cookie, aucun identifiant, et l'adresse IP n'est pas conservée. But : savoir d'où
+   viennent les visiteurs, par exemple ce qu'apporte une publicité. Base : notre intérêt
+   légitime (art. 6 al. 1 let. f RGPD). Conservation : environ 3 mois.
 Nous n'utilisons ni publicité ni traceur tiers, et nous ne vendons aucune donnée.
 
 5. Permissions du téléphone
@@ -195,12 +202,12 @@ Si cette politique change, la nouvelle version est publiée dans l'application a
 --------------------------------------------------------------------------------
 
 MOSAIK PRIVACY POLICY
-Version of 7 December 2026
+Version of 8 December 2026
 
 1. Who is responsible
 The controller is the publisher of Mosaik, an individual established in Switzerland ("we").
 Their name, postal address and e-mail address are in the legal notice:
-https://omnichat-license.mosaik-app.workers.dev/legal. Write to that e-mail address with any
+https://mosaik.mosaik-app.workers.dev/legal. Write to that e-mail address with any
 question about your data.
 This policy follows the Swiss Federal Act on Data Protection (FADP) and, for people in the
 European Union, the General Data Protection Regulation (GDPR).
@@ -304,7 +311,8 @@ k) Relay to the computer. If you link Mosaik on a computer to your phone and the
 l) Free Premium and referrals. To give the welcome Premium only once per phone and to run
    invitations, the app sends the server, at most once a day: the install number, a code
    computed from the phone's Android ID for this app, the number of connected networks, your
-   licence key if you have one, and the invitation code you received, if any. The server keeps,
+   licence key if you have one, the invitation code you received, if any, and the app's version
+   and language (counted as in h, not tied to the phone). The server keeps,
    per phone: that code computed once more, your own invitation code, the date of first opening
    and the end of the free Premium, the number of different days of use (up to 3), the code of
    the person who invited you, whether your invitation is validated, how many of your
@@ -330,6 +338,12 @@ n) Limits against abuse. To limit automated sends (reports, trials, invitations,
    opened), the server counts each connection's requests during the day, under a hash of the IP
    address mixed with the date and a secret key, from which the address cannot be found. These
    counters are deleted the next day.
+o) Our web page. When Mosaik's web page is opened, and when a download button is pressed, it
+   sends our server an anonymous counter: the page, the site or ad that led to it (from the
+   link's address), the system (Android, Windows…) and the browser's language. No cookie, no
+   identifier, and the IP address is not kept. Purpose: knowing where visitors come from, for
+   example what an ad brings. Basis: our legitimate interest (Art. 6(1)(f) GDPR). Kept for
+   about 3 months.
 We use no advertising and no third-party trackers, and we sell no data.
 
 5. Phone permissions

@@ -110,7 +110,9 @@
       g.push(r);
       groups.set(r.server, g);
     }
-    return [...groups.entries()].map(([name, rooms]) => ({
+    // As on Discord: the user's own order (their folders), servers not placed yet on top.
+    const pos = (rooms: Room[]) => Math.max(...rooms.map((r) => r.server_pos));
+    return [...groups.entries()].sort((a, b) => pos(a[1]) - pos(b[1])).map(([name, rooms]) => ({
       name,
       avatar: rooms[0]?.community_avatar ?? "",
       unread: rooms.some((r) => r.mention_unread > 0 || r.has_new),

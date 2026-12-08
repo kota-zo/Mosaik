@@ -38,6 +38,11 @@ object Analytics {
         enabledCached = isEnabled(app)
         restore(app)
         track("app_open")
+        // Crashes since the last start (their error's class name, counted by the handler).
+        prefs(app).getString("crashes", null)?.let { raw ->
+            runCatching { val o = JSONObject(raw); for (k in o.keys()) repeat(o.optInt(k).coerceIn(0, 20)) { track("app_crash", k) } }
+            prefs(app).edit().remove("crashes").apply()
+        }
         scope.launch {
             delay(20_000)
             flush()
@@ -85,6 +90,29 @@ object Analytics {
     }
 
     fun feature(name: String) = track("feature_used", name)
+
+    /** The app stopped on an error: its class name, kept for the next start (commit: the
+     *  process is about to end). Nothing when the statistics are off. */
+    fun crashed(context: Context, error: Throwable) {
+        if (!isEnabled(context) || Shield.unlocked) return
+        val kind = (error.javaClass.simpleName.ifEmpty { "error" }).lowercase(Locale.ROOT).take(40)
+        val p = prefs(context)
+        val o = runCatching { JSONObject(p.getString("crashes", "{}")!!) }.getOrDefault(JSONObject())
+        o.put(kind, o.optInt(kind) + 1)
+        p.edit().putString("crashes", o.toString()).commit()
+    }
+
+    /** An account the network signed out (or that can't connect), once per network and start:
+     *  how often each network drops its sessions, which reports alone didn't show. */
+    fun accountProblem(network: String, signedOut: Boolean) {
+        val k = "$network:$signedOut"
+        if (!reportedProblems.add(k)) return
+        track(if (signedOut) "network_lost" else "network_error", network)
+    }
+    private val reportedProblems = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** A login that failed, by network and where it stopped (no text of the error). */
+    fun loginFailed(network: String, step: String) = track("login_failed", "$network:${step.take(16)}")
     fun tabView(network: String) = track("tab_view", network.ifEmpty { "all" })
     fun upsellShown(perk: String) = track("upsell_shown", perk)
     fun upsellClicked(perk: String) = track("upsell_clicked", perk)

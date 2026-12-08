@@ -209,17 +209,71 @@ object Referral {
         prefs(context).edit().apply { if (code == null) { remove("code"); remove("ticket") } else { putString("code", code); putString("ticket", ticket.orEmpty()) } }.apply()
     }
 
-    // ---- Suggesting to share, once ----
+    // ---- Suggesting to share, at the moments that matter ----
 
-    /** Whether to suggest inviting friends now: once, after 3 networks or a week of use. */
-    fun shouldSuggest(context: Context, networks: Int): Boolean {
+    /**
+     * The moments the inbox's invitation tip comes at: right after something good, never at
+     * random, never while an account has a problem, never in the first minutes.
+     * [FRIEND]: a friend invited just counted (shown even after the tip was opened).
+     * [PREMIUM_ENDED]: the Premium given here just ended (the gift brings it back).
+     * [NETWORK]: one more network just connected, from the second one (all chats in one place).
+     * [HABIT]: the 7th day of use.
+     */
+    enum class Moment(val key: String) { FRIEND("friend"), PREMIUM_ENDED("premium_ended"), NETWORK("network"), HABIT("habit") }
+
+    private const val DAY = 86_400_000L
+
+    /**
+     * The moment to suggest inviting friends now, or null. [networks]: connected now;
+     * [problems]: an account shows a problem. At most 4 tips in all and one in 5 days, none once
+     * the tip was opened, except a friend counting (at most one a day).
+     */
+    fun suggestionMoment(context: Context, networks: Int, problems: Boolean): Moment? {
         val s = _state.value
-        if (!s.known || !s.programme || prefs(context).getBoolean("suggested", false)) return false
-        val week = System.currentTimeMillis() - Prefs.firstSeen(context) > 7 * 86_400_000L
-        return networks >= 3 || week
+        val p = prefs(context)
+        val now = System.currentTimeMillis()
+        val first = Prefs.firstSeen(context)
+        val e = p.edit()
+        // Friends counted so far: the first look sets where to count from.
+        if (!p.contains("tip_ok")) e.putInt("tip_ok", s.ok)
+        // Networks: a new install counts from one, a phone updating from what it has now.
+        if (!p.contains("tip_nets")) e.putInt("tip_nets", if (now - first < DAY) minOf(networks, 1) else networks)
+        e.apply()
+        // One more network: a moment for a day, then it counts as seen.
+        val marked = p.getInt("tip_nets", networks)
+        if (networks > marked) {
+            if (p.getLong("tip_nets_at", 0) == 0L) p.edit().putLong("tip_nets_at", now).apply()
+            else if (now - p.getLong("tip_nets_at", 0) > DAY) p.edit().putInt("tip_nets", networks).putLong("tip_nets_at", 0).apply()
+        }
+        if (!s.known || !s.programme || Premium.state.value.dev) return null
+        if (problems || now - first < 30 * 60_000L) return null
+        val last = p.getLong("suggested_at", 0)
+        if (s.ok > p.getInt("tip_ok", s.ok) && now - last > DAY) return Moment.FRIEND
+        val times = p.getInt("suggest_times", if (p.getBoolean("suggested", false)) 1 else 0)
+        if (p.getBoolean("suggest_opened", false) || times >= 4 || now - last < 5 * DAY) return null
+        val free = Premium.state.value.level == Premium.FREE
+        if (free && s.until in 1 until now && now - s.until < 3 * DAY && !p.getBoolean("tip_ended", false)) return Moment.PREMIUM_ENDED
+        if (networks >= 2 && networks > p.getInt("tip_nets", networks) && p.getLong("tip_nets_at", 0) > 0) return Moment.NETWORK
+        if (s.daysUsed >= 7 && !p.getBoolean("tip_habit", false)) return Moment.HABIT
+        return null
     }
 
-    fun suggested(context: Context) = prefs(context).edit().putBoolean("suggested", true).apply()
+    /** The tip was shown at [moment]. */
+    fun suggested(context: Context, moment: Moment, networks: Int) {
+        val p = prefs(context)
+        val e = p.edit().putLong("suggested_at", System.currentTimeMillis()).putBoolean("suggested", true)
+        when (moment) {
+            Moment.FRIEND -> e.putInt("tip_ok", _state.value.ok)
+            Moment.PREMIUM_ENDED -> e.putBoolean("tip_ended", true)
+            Moment.NETWORK -> e.putInt("tip_nets", networks).putLong("tip_nets_at", 0)
+            Moment.HABIT -> e.putBoolean("tip_habit", true)
+        }
+        if (moment != Moment.FRIEND) e.putInt("suggest_times", p.getInt("suggest_times", if (p.getBoolean("suggested", false)) 1 else 0) + 1)
+        e.apply()
+    }
+
+    /** The tip was opened: only a friend counting brings it back. */
+    fun suggestionOpened(context: Context) = prefs(context).edit().putBoolean("suggest_opened", true).apply()
 
     // ---- Offering it where a paid feature is touched ----
 

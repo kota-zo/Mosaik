@@ -228,6 +228,8 @@ struct Inner {
     /// The accounts whose stories this account opened last, and when (ms): a story watched
     /// in ghost mode is filed under the account that showed it.
     story_owners: std::collections::HashMap<String, i64>,
+    /// When the session's cookies were last written to the settings (ms).
+    cookies_saved: i64,
 }
 
 #[derive(Clone)]
@@ -583,9 +585,23 @@ impl Ig {
         self.lock().session.clone().ok_or_else(|| err("Instagram is not connected"))
     }
 
+    /// Keeps the cookies instagram.com sets on its answers, and writes them to the settings:
+    /// at once when the session's own ones change (sessionid, csrftoken, ds_user_id), else at
+    /// most every 10 minutes. They stayed in memory only: the app started again with the
+    /// cookies of the login, which Instagram no longer took once it had renewed them, and the
+    /// account showed as logged out after the app was closed.
     fn keep_cookies(&self, resp: &wreq::Response) {
-        if let Some(s) = self.lock().session.as_mut() {
+        let save = {
+            let mut i = self.lock();
+            let due = now_ms() - i.cookies_saved >= 600_000;
+            let Some(s) = i.session.as_mut() else { return };
+            let before = s.cookies.clone();
             update_cookies(&mut s.cookies, resp);
+            cookies_to_save(&before, &s.cookies, due)
+        };
+        if let Some(jar) = save {
+            self.lock().cookies_saved = now_ms();
+            self.inbox.set_setting(&self.skey("cookies"), &jar);
         }
     }
 
@@ -2832,9 +2848,34 @@ fn field_exception(answer: &R<(Value, String)>) -> bool {
     }
 }
 
+/// The cookies to write after an answer changed them (None: nothing to write yet). A session
+/// without its sessionid is never written: logging out is decided elsewhere.
+fn cookies_to_save(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>, due: bool) -> Option<String> {
+    if before == after || !after.contains_key("sessionid") {
+        return None;
+    }
+    let key_changed = ["sessionid", "csrftoken", "ds_user_id"].iter().any(|k| before.get(*k) != after.get(*k));
+    (key_changed || due).then(|| join_cookies(after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renewed_cookies_are_kept() {
+        let jar = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let a = jar(&[("sessionid", "1"), ("csrftoken", "c"), ("rur", "x")]);
+        // A renewed session is written at once.
+        assert!(cookies_to_save(&a, &jar(&[("sessionid", "2"), ("csrftoken", "c"), ("rur", "x")]), false).is_some());
+        // Only rur changed: written when due.
+        let rur = jar(&[("sessionid", "1"), ("csrftoken", "c"), ("rur", "y")]);
+        assert!(cookies_to_save(&a, &rur, false).is_none());
+        assert!(cookies_to_save(&a, &rur, true).is_some());
+        // Nothing changed, or the session taken back: nothing written.
+        assert!(cookies_to_save(&a, &a, true).is_none());
+        assert!(cookies_to_save(&a, &jar(&[("csrftoken", "c")]), true).is_none());
+    }
 
     #[test]
     fn field_exception_is_retried() {

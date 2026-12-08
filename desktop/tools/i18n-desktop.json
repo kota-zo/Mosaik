@@ -352,5 +352,7 @@
   "This file can't be read.": {"fr": "Ce fichier ne peut pas être lu.", "de": "Diese Datei kann nicht gelesen werden.", "es": "No se puede leer este archivo.", "it": "Questo file non può essere letto.", "pt": "Não é possível ler este arquivo."},
   "Download failed": {},
   "Could not check for updates": {},
-  "GitHub is busy, try again in a while.": {}
+  "GitHub is busy, try again in a while.": {},
+  "Snapchat now works on this computer without the phone.": {"fr": "Snapchat fonctionne maintenant sur cet ordinateur sans le téléphone.", "de": "Snapchat funktioniert jetzt auf diesem Computer ohne das Telefon.", "es": "Snapchat ya funciona en este ordenador sin el teléfono.", "it": "Snapchat ora funziona su questo computer senza il telefono.", "pt": "O Snapchat agora funciona neste computador sem o celular."},
+  "Works without the phone: this computer uses the phone's Snapchat login.": {"fr": "Fonctionne sans le téléphone : cet ordinateur utilise la connexion Snapchat du téléphone.", "de": "Funktioniert ohne das Telefon: Dieser Computer verwendet die Snapchat-Anmeldung des Telefons.", "es": "Funciona sin el teléfono: este ordenador usa la sesión de Snapchat del teléfono.", "it": "Funziona senza il telefono: questo computer usa l’accesso Snapchat del telefono.", "pt": "Funciona sem o celular: este computador usa o login do Snapchat do celular."}
 }

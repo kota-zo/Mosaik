@@ -237,18 +237,20 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
     var chip by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(Chip.ALL) }
     // The networks with an account that is turned on (null until read): only theirs are shown.
     var connected by InboxMemory.connected
-    // Inviting friends, suggested once (after 3 networks or a week of use), discreetly.
-    var inviteTip by remember { mutableStateOf(false) }
+    // Inviting friends, suggested at the moments that matter (see Referral.suggestionMoment).
+    var inviteTip by remember { mutableStateOf<Referral.Moment?>(null) }
     val referral by Referral.state.collectAsState()
     val refContext = LocalContext.current
-    LaunchedEffect(connected) {
+    LaunchedEffect(connected, referral.ok, referral.until) {
         val n = connected?.size ?: return@LaunchedEffect
+        if (inviteTip != null) return@LaunchedEffect
         Referral.load()
-        if (!inviteTip && Referral.shouldSuggest(refContext, n)) {
-            inviteTip = true
-            Referral.suggested(refContext)
-            Analytics.track("upsell_shown", "invite")
-        }
+        delay(5000) // not as the inbox opens, nor with the plans offer (shown at 4 s); problems known first
+        if (Upsell.asked.value != null) return@LaunchedEffect
+        val moment = Referral.suggestionMoment(refContext, n, InboxMemory.problems.value.isNotEmpty()) ?: return@LaunchedEffect
+        inviteTip = moment
+        Referral.suggested(refContext, moment, n)
+        Analytics.track("upsell_shown", "invite_" + moment.key)
     }
     // Accounts the network signed out, or that can't connect: shown above the chats.
     var problems by InboxMemory.problems
@@ -502,6 +504,14 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
             connected = now
             if (before == null) now.forEach { net -> Analytics.track("network_connected", net) }
             problems = accountProblems(nets.filter { !it.paused })
+            nets.filter { !it.paused }.forEach { n ->
+                n.logins.forEach { l ->
+                    when (l.state) {
+                        "BAD_CREDENTIALS", "LOGGED_OUT" -> Analytics.accountProblem(n.id, signedOut = true)
+                        "UNKNOWN_ERROR" -> Analytics.accountProblem(n.id, signedOut = false)
+                    }
+                }
+            }
             if (app != "" && app !in now) { app = ""; chip = Chip.ALL }
             if ("instagram" !in now) {
                 igStories = emptyList(); igNotes = emptyList(); igRequests = emptyList(); igFollowRequests = emptyList(); igUsername = ""; igMyPic = ""
@@ -898,22 +908,28 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
                         Text(tr("Fix"), color = skin.accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                if (!searching && inviteTip && referral.known) {
+                val tipMoment = inviteTip
+                if (!searching && tipMoment != null && referral.known && problems.isEmpty()) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp))
                             .background(skin.accent.copy(alpha = 0.12f))
-                            .clickable { inviteTip = false; Analytics.track("upsell_clicked", "invite"); openInvite() }
+                            .clickable { inviteTip = null; Analytics.track("upsell_clicked", "invite_" + tipMoment.key); Referral.suggestionOpened(refContext); openInvite() }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            tr("Enjoying Mosaik? Invite a friend: %1\$s days of Premium for you, %2\$s for them.", referral.referrerDays, referral.inviteeDays),
+                            when (tipMoment) {
+                                Referral.Moment.FRIEND -> tr("A friend you invited now counts: %1\$s days of Premium for you. Invite another?", referral.referrerDays)
+                                Referral.Moment.PREMIUM_ENDED -> tr("Your free Premium days are over. Get more for free: %1\$s days for each friend you invite.", referral.referrerDays)
+                                Referral.Moment.NETWORK -> tr("All your chats in one place. A friend juggling apps too? Invite them: %1\$s days of Premium for you, %2\$s for them.", referral.referrerDays, referral.inviteeDays)
+                                Referral.Moment.HABIT -> tr("A week with Mosaik! Invite a friend: %1\$s days of Premium for you, %2\$s for them.", referral.referrerDays, referral.inviteeDays)
+                            },
                             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(8.dp))
                         Icon(
                             Icons.Default.Close, contentDescription = tr("Dismiss"), tint = skin.textDim,
-                            modifier = Modifier.size(18.dp).clickable { inviteTip = false },
+                            modifier = Modifier.size(18.dp).clickable { inviteTip = null; Analytics.track("upsell_dismissed", "invite_" + tipMoment.key) },
                         )
                     }
                 }
@@ -2669,7 +2685,7 @@ private fun accountProblems(nets: List<app.omnichat.NetworkInfo>): List<Pair<Str
             when (l.state) {
                 "BAD_CREDENTIALS", "LOGGED_OUT" -> n.id to tr("signed out, log in again")
                 "UNKNOWN_ERROR" -> n.id to tr("can't connect")
-                else -> null
+                else -> if (l.warning == "open_elsewhere") n.id to tr("open elsewhere, new messages can't be read here") else null
             }
         }
     }.distinct()

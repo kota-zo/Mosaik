@@ -10,7 +10,8 @@ import { pro } from "./pro.svelte";
 import { networkName } from "../engine/networks";
 import { lang, t } from "../i18n";
 import { errText } from "../util/said";
-import { notifyMessage, notifyReminder } from "./notify";
+import { notifyCall, notifyMessage, notifyReminder } from "./notify";
+import { startRing, stopRing } from "./ringtone";
 import { toast } from "./toast.svelte";
 import { focus } from "./focus.svelte";
 import { referral } from "./referral.svelte";
@@ -347,11 +348,14 @@ class AppState {
     this.call = info;
     // A focus mode on: only calls it lets through bring the window up.
     if (info.state === "ringing" && !info.outgoing && focus.letsCall(info.network, info.name, this.rooms)) {
+      // It rings: the call used to show without a sound, easy to miss behind other windows.
+      startRing(info.id);
+      notifyCall(info.name || networkName(info.network), info.video, networkName(info.network));
       if (inTauri) {
         const w = getCurrentWindow();
         w.show().then(() => w.setFocus()).catch(() => {});
       }
-    }
+    } else if (info.state !== "ringing" || info.outgoing) stopRing();
     if (info.state === "ended") {
       setTimeout(() => {
         if (this.call?.id === info.id && this.call.state === "ended") this.call = null;
@@ -363,6 +367,21 @@ class AppState {
     this.view = "chats";
     this.selected = roomId;
     this.focusEvent = eventId;
+  }
+
+  /** One step back, as the phone's back button: the open player or dialog, the chat's info
+   *  panel, a screen other than the chats, the archived list, then the open chat (narrow
+   *  window: back to the list). Bound to the mouse's back button, Alt+← and Escape: the
+   *  webview's own history is empty, so those did nothing. False when nowhere to go back to. */
+  goBack(narrow: boolean): boolean {
+    if (this.snapPlayer) this.snapPlayer = null;
+    else if (this.modal) this.modal = null;
+    else if (this.infoOpen) this.infoOpen = false;
+    else if (this.view !== "chats") this.view = "chats";
+    else if (this.filter === "archived") this.filter = "all";
+    else if (this.selected && narrow) this.selected = null;
+    else return false;
+    return true;
   }
 
   /** An action on the engine that reports its failure to the user. */

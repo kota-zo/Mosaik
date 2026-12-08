@@ -255,7 +255,10 @@ impl Engine {
     pub fn link_export_session(&self, network: String, login_id: String) -> R<String> {
         self.link_phone_only()?;
         let snap_clone = crate::link::snap_clone(&self.inbox);
-        if mode_of(&network, snap_clone) != "clone" {
+        // Snapchat goes through the phone unless the computer asks for the phone's own login
+        // ("Log in here", `link_snap_here`): a login of the computer's own would hold another
+        // key, and the two would take the chats' key from each other.
+        if mode_of(&network, snap_clone) != "clone" && network != "snapchat" {
             return Err(err(format!("{network} is not copied to the computer")));
         }
         let mut settings = Map::new();
@@ -284,6 +287,20 @@ impl Engine {
             }
         }
         Ok(json!({ "network": network, "settings": settings, "files": files }).to_string())
+    }
+
+    /// Computer: Snapchat here without the phone, with the phone's own login and key (copied),
+    /// never a login of its own: Snapchat keeps one key for reading the chats outside the
+    /// phone app, and two would take it from each other. Returns the account's ID.
+    pub fn link_snap_here(&self, login_id: String) -> R<String> {
+        if self.link.role().as_deref() != Some("pc") {
+            return Err(err("this computer isn't paired with a phone"));
+        }
+        let id = self.link_clone("snapchat", &login_id)?;
+        self.link_remember("snapchat", &id, "clone");
+        self.link_unhost("snapchat");
+        self.inbox.emit("accounts", "", "", "snapchat", None);
+        Ok(id)
     }
 
     /// Phone: lets the paired computer into Telegram with its login token (base64). Returns

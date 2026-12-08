@@ -38,7 +38,8 @@ const sessions = {
 }
 // A lifetime price still in PRICES (as it was before): it must not be sold any more.
 const prices = {
-  price_m: { id: "price_m", unit_amount: 499, currency: "eur", recurring: { interval: "month" }, product: { name: "Premium" } },
+  price_m: { id: "price_m", unit_amount: 499, currency: "eur", recurring: { interval: "month" }, product: { name: "Premium" },
+    currency_options: { eur: { unit_amount: 499 }, usd: { unit_amount: 599 }, chf: { unit_amount: 590 } } },
   price_l: { id: "price_l", unit_amount: 9900, currency: "eur", recurring: null, product: { name: "Premium lifetime" } },
 }
 const stripeCalls = []
@@ -56,6 +57,7 @@ const stripeServer = createServer((req, res) => {
       if (typeof s.subscription === "string") s.subscription = subs[s.subscription]
       return send(200, s)
     }
+    if (path === "/v1/coupons/XMAS") return send(200, { id: "XMAS", valid: true, duration: "repeating", duration_in_months: 3, percent_off: 50 })
     m = path.match(/^\/v1\/prices\/(\w+)$/)
     if (m && prices[m[1]]) return send(200, prices[m[1]])
     if (req.method === "POST" && path === "/v1/checkout/sessions") return send(200, { id: "cs_test_new", url: "https://checkout.stripe.test/cs_test_new" })
@@ -115,6 +117,7 @@ ADMIN_KEY = "admin-test"
 PRICES = '{"premium_monthly": "price_m", "premium_lifetime": "price_l"}'
 TRIAL_CODES = '{"BETA": {"days": 7, "tier": "premium", "max": 100}}'
 TRIALS = '{"premium_monthly": 7}'
+PROMO = '{"coupon": "XMAS", "plans": ["premium_monthly", "premium_yearly"], "from": "2000-01-01", "until": "2099-12-31", "name": "christmas", "title": {"en": "Holiday deal", "fr": " Offre des fêtes ", "FR": "ignored", "de": ""}}'
 REPORTS_PER_IP = "3"
 TRIALS_PER_IP = "2"
 NEW_PHONES_PER_IP = "3"
@@ -230,6 +233,43 @@ await check("no lifetime plan is sold: subscriptions only in /plans and /checkou
   assert.equal(opened[0].body["line_items[0][price]"], "price_m")
 })
 
+await check("the first month's offer: shown in /plans, applied at checkout, monthly plans only", async () => {
+  const plans = await (await fetch(`${origin}/plans`, { headers: { "x-test-country": "FR" } })).json()
+  assert.deepEqual(plans.plans[0].promo, {
+    name: "christmas", percent: 50, firstAmount: 250, until: Date.parse("2100-01-01T00:00:00Z") / 1000, months: 3,
+    title: { en: "Holiday deal", fr: "Offre des fêtes" },
+  })
+  const before = stripeCalls.length
+  const r = await call("/checkout", { plan: "premium_monthly", install: hex(16) }, T0, { "x-test-country": "FR" })
+  assert.equal(r.status, 200, r.text)
+  const form = stripeCalls.slice(before).find(c => c.path === "/v1/checkout/sessions").body
+  assert.equal(form["discounts[0][coupon]"], "XMAS")
+  assert.equal(form["metadata[promo]"], "christmas")
+  // Stripe refuses a coupon with promotion codes allowed.
+  assert.equal(form.allow_promotion_codes, undefined)
+})
+
+await check("prices in the visitor's money: francs in Switzerland, euros in the euro area, dollars elsewhere", async () => {
+  const seen = {}
+  for (const country of ["CH", "FR", "DE", "US", "JP", "GB"]) {
+    const plans = await (await fetch(`${origin}/plans`, { headers: { "x-test-country": country } })).json()
+    const p = plans.plans[0]
+    seen[country] = [p.currency, p.amount, p.promo?.firstAmount]
+    assert.equal(p.amounts, undefined, "the other moneys stay on the server")
+  }
+  assert.deepEqual(seen, {
+    CH: ["chf", 590, 295], FR: ["eur", 499, 250], DE: ["eur", 499, 250],
+    US: ["usd", 599, 300], JP: ["usd", 599, 300], GB: ["usd", 599, 300],
+  })
+  // Stripe is told the money only when it isn't the price's own.
+  for (const [country, cur] of [["US", "usd"], ["CH", "chf"], ["FR", undefined]]) {
+    const before = stripeCalls.length
+    const r = await call("/checkout", { plan: "premium_monthly", install: hex(16) }, T0, { "x-test-country": country })
+    assert.equal(r.status, 200, r.text)
+    assert.equal(stripeCalls.slice(before).find(c => c.path === "/v1/checkout/sessions").body.currency, cur, country)
+  }
+})
+
 await check("a lifetime licence sold before keeps working: claimed again, renewed, on a new phone", async () => {
   const claim = await call("/claim", { session: "cs_test_life", install: INSTALL_LIFE })
   assert.equal(claim.status, 200, claim.text)
@@ -302,6 +342,16 @@ await check("an oversized or non-object body is refused before parsing", async (
   assert.equal((await call("/report", { text: "x".repeat(3 * 1024 * 1024), install: "a".repeat(22) })).status, 413)
   assert.equal((await call("/claim", "x".repeat(100 * 1024))).status, 413)
   assert.equal((await call("/claim", "null")).status, 400)
+})
+
+await check("the web page's counts: a visit or a download, as plain text, anything else refused", async () => {
+  const send = b => fetch(`${origin}/site`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify(b) })
+  const r = await send({ e: "visit", src: "reddit", c: "beta41", p: "fr", os: "android", lang: "fr-CH" })
+  assert.equal(r.status, 204)
+  assert.equal(r.headers.get("access-control-allow-origin"), "*")
+  assert.equal((await send({ e: "download" })).status, 204)
+  assert.equal((await send({ e: "purchase" })).status, 400)
+  assert.equal((await fetch(`${origin}/site`, { method: "POST", body: "x".repeat(4096) })).status, 413)
 })
 
 await check("/admin: the key in a header, and only reports can be read one by one", async () => {

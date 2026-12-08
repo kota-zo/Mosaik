@@ -1420,6 +1420,10 @@ internal open class UniffiVTableCallbackInterfaceSmsSender(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1719,6 +1723,8 @@ fun uniffi_omnicore_checksum_method_engine_link_set_vault_key(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_link_settings(
 ): Short
+fun uniffi_omnicore_checksum_method_engine_link_snap_here(
+): Short
 fun uniffi_omnicore_checksum_method_engine_link_telegram_password(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_link_transfer(
@@ -1982,6 +1988,8 @@ fun uniffi_omnicore_checksum_method_engine_sms_set_sender(
 fun uniffi_omnicore_checksum_method_engine_snap_auto_save(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_snap_save_message(
+): Short
+fun uniffi_omnicore_checksum_method_engine_snap_use_here(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_snap_view_all(
 ): Short
@@ -2415,6 +2423,8 @@ fun uniffi_omnicore_fn_method_engine_link_set_vault_key(`ptr`: Pointer,`keyHex`:
 ): Unit
 fun uniffi_omnicore_fn_method_engine_link_settings(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_omnicore_fn_method_engine_link_snap_here(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_link_telegram_password(`ptr`: Pointer,`slot`: Int,`password`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_omnicore_fn_method_engine_link_transfer(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -2678,6 +2688,8 @@ fun uniffi_omnicore_fn_method_engine_sms_set_sender(`ptr`: Pointer,`sender`: Poi
 fun uniffi_omnicore_fn_method_engine_snap_auto_save(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_snap_save_message(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`save`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_omnicore_fn_method_engine_snap_use_here(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_omnicore_fn_method_engine_snap_view_all(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
@@ -3329,6 +3341,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_link_settings() != 35225.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_omnicore_checksum_method_engine_link_snap_here() != 34674.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_omnicore_checksum_method_engine_link_telegram_password() != 31860.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3723,6 +3738,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_snap_save_message() != 40033.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_snap_use_here() != 15462.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_snap_view_all() != 25546.toShort()) {
@@ -5939,6 +5957,13 @@ public interface EngineInterface {
     fun `linkSettings`(): kotlin.String
     
     /**
+     * Computer: Snapchat here without the phone, with the phone's own login and key (copied),
+     * never a login of its own: Snapchat keeps one key for reading the chats outside the
+     * phone app, and two would take it from each other. Returns the account's ID.
+     */
+    fun `linkSnapHere`(`loginId`: kotlin.String): kotlin.String
+    
+    /**
      * Computer: the Telegram password the "telegram_password" change asked for (the account
      * has two-step verification). Ends that Telegram login.
      */
@@ -6505,6 +6530,13 @@ public interface EngineInterface {
      * Snapchat: saves or unsaves a chat message or Snap in the conversation (`UpdateKind::Save` / `Unsave`).
      */
     fun `snapSaveMessage`(`roomId`: kotlin.String, `eventId`: kotlin.String, `save`: kotlin.Boolean)
+    
+    /**
+     * Snapchat: this device reads the account's chats again when another session (Snapchat
+     * Web, or Mosaik logged in on its own on another device) took the key that reads them.
+     * That other session then can't read them any more.
+     */
+    fun `snapUseHere`(`loginId`: kotlin.String)
     
     /**
      * Snapchat: marks every Snap of a chat not opened yet as viewed, as if each was watched
@@ -8693,6 +8725,24 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Computer: Snapchat here without the phone, with the phone's own login and key (copied),
+     * never a login of its own: Snapchat keeps one key for reading the chats outside the
+     * phone app, and two would take it from each other. Returns the account's ID.
+     */
+    @Throws(EngineException::class)override fun `linkSnapHere`(`loginId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_link_snap_here(
+        it, FfiConverterString.lower(`loginId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Computer: the Telegram password the "telegram_password" change asked for (the account
      * has two-step verification). Ends that Telegram login.
      */
@@ -10614,6 +10664,23 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     uniffiRustCallWithError(EngineException) { _status ->
     UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_snap_save_message(
         it, FfiConverterString.lower(`roomId`),FfiConverterString.lower(`eventId`),FfiConverterBoolean.lower(`save`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Snapchat: this device reads the account's chats again when another session (Snapchat
+     * Web, or Mosaik logged in on its own on another device) took the key that reads them.
+     * That other session then can't read them any more.
+     */
+    @Throws(EngineException::class)override fun `snapUseHere`(`loginId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_snap_use_here(
+        it, FfiConverterString.lower(`loginId`),_status)
 }
     }
     

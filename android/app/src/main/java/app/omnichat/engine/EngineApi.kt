@@ -191,6 +191,8 @@ interface EngineApi {
     // The account a network uses when none is named (accounts.rs).
     fun defaultAccount(network: String): String = ""
     fun setDefaultAccount(network: String, loginID: String): Unit = throw UnsupportedOperationException("not in this engine")
+    /** Snapchat: reads the account's chats here again when another session took its key. */
+    fun snapUseHere(loginID: String): Unit = throw UnsupportedOperationException("not in this engine")
     fun setPinned(roomID: String, pinned: Boolean): Unit
     fun setRoomAvatar(roomID: String, path: String): Unit
     fun setRoomName(roomID: String, name: String): Unit

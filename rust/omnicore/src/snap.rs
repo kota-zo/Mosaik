@@ -141,6 +141,32 @@ fn after_failure(room: &PendingRoom) -> Option<PendingRoom> {
     (fails < ROOM_TRIES).then(|| PendingRoom { fails, ..room.clone() })
 }
 
+/// How many times one message is asked to be encrypted again for our key, and how long apart:
+/// a phone that can't (or a key taken over by another session) is not asked forever.
+const REENCRYPT_TRIES: u32 = 3;
+const REENCRYPT_AGAIN_MS: i64 = 10 * 60 * 1000;
+
+/// Whether a message may be asked for again, from when and how often it was asked before.
+pub(crate) fn reencrypt_due(asked: Option<(i64, u32)>, now_ms: i64) -> bool {
+    asked.is_none_or(|(at, tries)| tries < REENCRYPT_TRIES && now_ms - at >= REENCRYPT_AGAIN_MS)
+}
+
+/// A message sent well after our key was registered (half an hour, for the senders' devices to
+/// learn it) that still doesn't carry it: our key is likely no longer the account's web key.
+const KEY_LEARN_MS: i64 = 30 * 60 * 1000;
+
+pub(crate) fn sent_after_key(created_at_ms: i64, registered_at_ms: i64) -> bool {
+    registered_at_ms > 0 && created_at_ms > registered_at_ms + KEY_LEARN_MS
+}
+
+/// Another session holds the account's web key (Snapchat Web, or Mosaik logged in on its own
+/// elsewhere) when several such messages, in at least two chats, can't be read here: one chat
+/// alone may be a person whose Snapchat doesn't encrypt for web keys.
+pub(crate) fn key_taken_elsewhere(late: &std::collections::BTreeSet<(String, i64)>) -> bool {
+    let chats: std::collections::BTreeSet<&str> = late.iter().map(|(c, _)| c.as_str()).collect();
+    late.len() >= 3 && chats.len() >= 2
+}
+
 struct Run {
     account: Option<Account>,
     state: &'static str,
@@ -155,8 +181,10 @@ pub struct Snap {
     account_file: PathBuf,
     fidelius_file: PathBuf,
     fidelius: Mutex<Option<FideliusIdentity>>,
-    // When each re-encryption was last asked for, per (portal, message id).
-    reencrypt_requested: Mutex<HashMap<(String, i64), i64>>,
+    // When each re-encryption was last asked for and how many times, per (portal, message id).
+    reencrypt_requested: Mutex<HashMap<(String, i64), (i64, u32)>>,
+    // Messages sent after our key was registered that don't carry it (see `key_taken_elsewhere`).
+    late_unreadable: Mutex<std::collections::BTreeSet<(String, i64)>>,
     run: Mutex<Run>,
     // One send at a time: each uses the conversation version the previous one left.
     sending: tokio::sync::Mutex<()>,
@@ -227,6 +255,7 @@ impl Snap {
             fidelius_file,
             fidelius: Mutex::new(fidelius),
             reencrypt_requested: Mutex::new(HashMap::new()),
+            late_unreadable: Mutex::new(Default::default()),
             run: Mutex::new(Run {
                 account,
                 epoch: 0,
@@ -251,6 +280,12 @@ impl Snap {
     /// (`FideliusIdentityService/InitializeWebKey`), refreshing every 12 h so incoming unsaved
     /// chats from phones continue to be encrypted for Mosaik without any WebView.
     async fn ensure_fidelius(&self, http: &wreq::Client, access: &Access) {
+        // Another session holds the web key: taking it back every 12 h would only make the two
+        // fight (and the people writing to this account get "update Snapchat" messages). It
+        // waits for "Use Snapchat here" (`use_here`).
+        if self.key_elsewhere() {
+            return;
+        }
         let Some(mut id) = self.fidelius_snapshot() else { return };
         let now = crate::inbox::now_ms();
         if id.registered_at_ms > 0 && now - id.registered_at_ms < 12 * 3600 * 1000 {
@@ -278,9 +313,8 @@ impl Snap {
     /// so the user's phone or sender adds an `OverrideEncryptorInfo` entry for our 5-byte
     /// uncompressed key ID.
     async fn request_reencrypt(&self, http: &wreq::Client, access: &Access, pending: Vec<(String, i64)>) {
-        const AGAIN_MS: i64 = 10 * 60 * 1000;
         let Some(id) = self.fidelius_snapshot() else { return };
-        if id.registered_at_ms <= 0 || pending.is_empty() {
+        if id.registered_at_ms <= 0 || pending.is_empty() || self.key_elsewhere() {
             return;
         }
         let key_id = *id.primary_key_id();
@@ -290,8 +324,9 @@ impl Snap {
             let mut asked = self.reencrypt_requested.lock().unwrap();
             for (portal, msg_id) in pending {
                 let key = (portal.clone(), msg_id);
-                if asked.get(&key).is_none_or(|t| now - t >= AGAIN_MS) {
-                    asked.insert(key, now);
+                let before = asked.get(&key).copied();
+                if reencrypt_due(before, now) {
+                    asked.insert(key, (now, before.map_or(1, |(_, n)| n + 1)));
                     by_portal.entry(portal).or_default().push(msg_id);
                 }
             }
@@ -322,6 +357,54 @@ impl Snap {
                 }
             }
         }
+    }
+
+    fn elsewhere_setting(&self) -> String {
+        crate::accounts::slot_key("snap", self.slot, "key_elsewhere")
+    }
+
+    /// Whether another session holds the account's web key (see `key_taken_elsewhere`): this
+    /// one then stops taking it back and asking for re-encryption until "Use Snapchat here".
+    pub fn key_elsewhere(&self) -> bool {
+        self.inbox.setting(&self.elsewhere_setting()).is_some_and(|v| v == "1")
+    }
+
+    /// Notes the messages that can't be read here although sent well after our key was
+    /// registered; enough of them and the account says it is open elsewhere.
+    fn watch_key(&self, unreadable: &[(String, i64, i64)]) {
+        let Some(id) = self.fidelius_snapshot() else { return };
+        if unreadable.is_empty() || self.key_elsewhere() {
+            return;
+        }
+        let taken = {
+            let mut late = self.late_unreadable.lock().unwrap();
+            for (chat, msg, at) in unreadable {
+                if sent_after_key(*at, id.registered_at_ms) {
+                    late.insert((chat.clone(), *msg));
+                }
+            }
+            key_taken_elsewhere(&late)
+        };
+        if taken {
+            log::warn!("snapchat fidelius: new messages don't carry our key; another session holds it, not taken back");
+            self.inbox.set_setting(&self.elsewhere_setting(), "1");
+            self.inbox.emit("accounts", "", "", NET, None);
+        }
+    }
+
+    /// "Use Snapchat here": the key is registered again at the next sync (the other session
+    /// then loses it), and messages are asked for again from the start.
+    pub fn use_here(&self) {
+        self.inbox.set_setting(&self.elsewhere_setting(), "");
+        self.late_unreadable.lock().unwrap().clear();
+        self.reencrypt_requested.lock().unwrap().clear();
+        let mut guard = self.fidelius.lock().unwrap();
+        if let Some(id) = guard.as_mut() {
+            id.registered_at_ms = 0;
+            let _ = id.save(&self.fidelius_file);
+        }
+        drop(guard);
+        self.inbox.emit("accounts", "", "", NET, None);
     }
 
     /// Re-fetches message windows for any Snapchat rooms that still hold stored `"encrypted"`
@@ -371,6 +454,7 @@ impl Snap {
         let fid = self.fidelius_snapshot();
         let me_raw = wire::raw_id(&access.me).unwrap_or_default();
         let mut reencrypt_all = Vec::new();
+        let mut unreadable = Vec::new();
         for (portal, max_enc_id) in targets {
             let start_id = max_enc_id.saturating_add(10).max(60);
             let Ok(body) = wire::query_window_request(&portal, start_id, 60) else { continue };
@@ -383,6 +467,7 @@ impl Snap {
             for m in &page.messages {
                 if matches!(m.body, ChatBody::DeviceEncrypted) {
                     reencrypt_all.push((m.conversation_id.clone(), m.id));
+                    unreadable.push((m.conversation_id.clone(), m.id, m.created_at_ms));
                 }
             }
             let _ = self.apply(&access.me, page, false);
@@ -393,6 +478,7 @@ impl Snap {
             before.saturating_sub(after),
             after,
         );
+        self.watch_key(&unreadable);
         if !reencrypt_all.is_empty() {
             self.request_reencrypt(http, access, reencrypt_all).await;
         }
@@ -495,6 +581,9 @@ impl Snap {
             .ok_or("no Snapchat session")?;
         let fidelius = FideliusIdentity::load_or_create(&self.fidelius_file).map_err(|e| e.to_string())?;
         *self.fidelius.lock().unwrap() = Some(fidelius);
+        // The phone's key now: what was noted about the one before doesn't hold any more.
+        self.late_unreadable.lock().unwrap().clear();
+        self.reencrypt_requested.lock().unwrap().clear();
         let mut run = self.run.lock().unwrap();
         stop_worker(&mut run);
         let id = account.id.clone();
@@ -520,9 +609,10 @@ impl Snap {
                 let _ = self.inbox.db().execute("DELETE FROM setting WHERE key = ?1", [k]);
             }
         }
-        crate::accounts::forget_settings(&self.inbox, "snap", self.slot, &["browser"], &[]);
+        crate::accounts::forget_settings(&self.inbox, "snap", self.slot, &["browser", "key_elsewhere"], &[]);
         *self.fidelius.lock().unwrap() = None;
         self.reencrypt_requested.lock().unwrap().clear();
+        self.late_unreadable.lock().unwrap().clear();
         stop_worker(&mut run);
         run.account = None;
         Ok(())
@@ -858,12 +948,14 @@ impl Snap {
             chat_text::decode_envelope_with_fidelius(env, dest, sender_raw, &me_raw, fid.as_ref())
         })
         .map_err(str::to_string)?;
-        let reencrypt: Vec<(String, i64)> = page
+        let unreadable: Vec<(String, i64, i64)> = page
             .messages
             .iter()
             .filter(|m| matches!(m.body, ChatBody::DeviceEncrypted))
-            .map(|m| (m.conversation_id.clone(), m.id))
+            .map(|m| (m.conversation_id.clone(), m.id, m.created_at_ms))
             .collect();
+        self.watch_key(&unreadable);
+        let reencrypt: Vec<(String, i64)> = unreadable.iter().map(|(c, m, _)| (c.clone(), *m)).collect();
         let count = page.messages.len();
         self.apply(&access.me, page, false).map_err(|e| e.to_string())?;
         if !reencrypt.is_empty() {
@@ -1050,6 +1142,7 @@ impl Snap {
         let fid = self.fidelius_snapshot();
         let me_raw = wire::raw_id(me).unwrap_or_default();
         let mut reencrypt_needed: Vec<(String, i64)> = Vec::new();
+        let mut unreadable: Vec<(String, i64, i64)> = Vec::new();
         for batch in rooms.chunks(16) {
             let args: Vec<_> = batch
                 .iter()
@@ -1090,6 +1183,7 @@ impl Snap {
             for m in &delta.messages {
                 if matches!(m.body, ChatBody::DeviceEncrypted) {
                     reencrypt_needed.push((m.conversation_id.clone(), m.id));
+                    unreadable.push((m.conversation_id.clone(), m.id, m.created_at_ms));
                 }
             }
             for &(id, room) in batch {
@@ -1112,6 +1206,7 @@ impl Snap {
             }
             deltas.push(delta);
         }
+        self.watch_key(&unreadable);
         if !reencrypt_needed.is_empty() {
             self.request_reencrypt(http, access, reencrypt_needed).await;
         }
@@ -1857,6 +1952,34 @@ impl crate::accounts::Account for Arc<Snap> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_message_is_asked_for_again_three_times_at_most_ten_minutes_apart() {
+        use super::reencrypt_due;
+        let min = 60 * 1000;
+        assert!(reencrypt_due(None, 0));
+        assert!(!reencrypt_due(Some((0, 1)), 9 * min));
+        assert!(reencrypt_due(Some((0, 1)), 10 * min));
+        assert!(reencrypt_due(Some((0, 2)), 10 * min));
+        // The third ask was the last, however long ago.
+        assert!(!reencrypt_due(Some((0, 3)), 1000 * min));
+    }
+
+    #[test]
+    fn the_key_counts_as_taken_after_late_unreadable_messages_in_two_chats() {
+        use super::{key_taken_elsewhere, sent_after_key};
+        let min = 60 * 1000;
+        // Sent before the key, or while senders still learn it: not a sign.
+        assert!(!sent_after_key(10 * min, 0));
+        assert!(!sent_after_key(20 * min, 1));
+        assert!(!sent_after_key(30 * min, 1));
+        assert!(sent_after_key(31 * min + 2, 1));
+        let late = |v: &[(&str, i64)]| v.iter().map(|(c, m)| (c.to_string(), *m)).collect::<std::collections::BTreeSet<_>>();
+        // One chat alone (a person whose Snapchat doesn't encrypt for web keys): never.
+        assert!(!key_taken_elsewhere(&late(&[("a", 1), ("a", 2), ("a", 3), ("a", 4)])));
+        assert!(!key_taken_elsewhere(&late(&[("a", 1), ("b", 2)])));
+        assert!(key_taken_elsewhere(&late(&[("a", 1), ("a", 2), ("b", 3)])));
+    }
+
     #[test]
     fn a_failing_chat_is_tried_a_few_times_then_left() {
         let room = super::PendingRoom { peer: None, version: Some(3), fails: 0 };

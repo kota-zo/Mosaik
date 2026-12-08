@@ -112,6 +112,7 @@ const stop = () => {
 }
 process.on("exit", stop)
 await startWorker("main", PORT, `BOARD_PER_IP = "25"
+ORIGINS = "http://localhost:${PORT}"
 `)
 
 // ---- Helpers ----
@@ -177,6 +178,13 @@ await check("the welcome is once per install too: made-up Android IDs with a rea
 })
 
 const B = phone()
+await check("reached by its other name (ORIGINS), the server makes its links with that name", async () => {
+  const other = `http://localhost:${PORT}`
+  const r = await call("/welcome", phone(), T0, other)
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  assert.equal(r.body.link, `${other}/r/${r.body.code}`)
+})
+
 await check("a friend invited through the link counts as pending", async () => {
   const r = await welcome(B, T0, { ref: codeA.toLowerCase().replace(/(....)/, "$1-") })
   assert.equal(r.body.invited, true)

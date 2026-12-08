@@ -264,6 +264,25 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = AppleColors.iosOrange(skin.dark),
                                                 )
+                                                if (!n.paused && l.warning == "open_elsewhere") {
+                                                    Text(
+                                                        tr("Snapchat is open elsewhere (Snapchat Web or another device): new messages can't be read here."),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = AppleColors.iosOrange(skin.dark),
+                                                    )
+                                                    Text(
+                                                        tr("Use Snapchat here"),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = AppleColors.iosBlue(skin.dark),
+                                                        modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable {
+                                                            scope.launch {
+                                                                runCatching { repo.snapUseHere(l.id) }.onFailure { error = it.shown }
+                                                                runCatching { repo.networks() }.onSuccess { networks = it }
+                                                            }
+                                                        },
+                                                    )
+                                                }
                                             }
                                             // Several accounts: the star picks the one used when none is chosen.
                                             if (several) Icon(

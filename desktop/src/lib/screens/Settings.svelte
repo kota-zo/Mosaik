@@ -184,7 +184,11 @@
   let p = $derived(app.premium as any);
 
   // ---- Premium: plans, Stripe's page, the payment claimed back as this computer's licence ----
-  type Plan = { id: string; tier: string; period: string; amount: number; currency: string; trialDays: number };
+  type Plan = {
+    id: string; tier: string; period: string; amount: number; currency: string; trialDays: number;
+    /** An offer on the first paid month (the server's PROMO, e.g. Christmas). */
+    promo?: { name: string; percent: number; firstAmount: number; until: number; title?: Record<string, string>; months?: number };
+  };
   let plans = $state<Plan[]>([]);
   let period = $state("monthly");
   let busy = $state("");
@@ -220,6 +224,20 @@
     return () => window.removeEventListener("focus", f);
   });
   const tierName = (tier: string) => (tier === "plus" ? "Plus" : tier === "privacy" ? t("Extra Privacy") : "Premium");
+  const promoOn = (pl: Plan) => !!pl.promo && pl.promo.firstAmount < pl.amount && pl.promo.until * 1000 > Date.now();
+  /** The badge's title: the server's in the app's language, else in English, else our own text. */
+  const promoTitle = (pl: Plan) => {
+    const own = (v?: string) => (typeof v === "string" ? v.trim().slice(0, 40) : "");
+    return own(pl.promo!.title?.[lang]) || own(pl.promo!.title?.en) ||
+      (pl.promo!.name === "christmas" ? t("Christmas offer") : t("Special offer"));
+  };
+  const promoText = (pl: Plan) => {
+    const first = price({ ...pl, amount: pl.promo!.firstAmount });
+    const months = Math.min(12, Math.max(1, Math.floor(pl.promo!.months || 1)));
+    return months > 1
+      ? t("%1 a month for the first %2 months, then %3 a month.", first, months, price(pl))
+      : t("%1 the first month, then %2 a month.", first, price(pl));
+  };
   const price = (pl: Plan) => new Intl.NumberFormat(undefined, { style: "currency", currency: (pl.currency || "eur").toUpperCase() }).format((pl.amount || 0) / 100);
   async function buy(plan: string) {
     busy = t("Opening the payment page…");
@@ -418,7 +436,14 @@
           {#each plans.filter((x) => x.period === period || !x.period) as pl (pl.id)}
             <div class="plan">
               <div class="pname">{tierName(pl.tier)}</div>
-              <div class="price">{price(pl)}<span class="dim">{pl.period === "yearly" ? " / " + t("year") : pl.period === "monthly" ? " / " + t("month") : ""}</span></div>
+              <!-- With an offer: its price, the usual one struck through beside it. -->
+              <div class="price">
+                {#if promoOn(pl)}<span class="now">{price({ ...pl, amount: pl.promo!.firstAmount })}</span> <s class="was">{price(pl)}</s>{:else}{price(pl)}{/if}<span class="dim">{pl.period === "yearly" ? " / " + t("year") : pl.period === "monthly" ? " / " + t("month") : ""}</span>
+              </div>
+              {#if promoOn(pl)}
+                <div><span class="promo">{promoTitle(pl)}{pl.promo!.percent ? ` · -${pl.promo!.percent} %` : ""}</span></div>
+                <div class="small">{promoText(pl)}</div>
+              {/if}
               {#if pl.trialDays}<div class="dim small">{t("%1 days free", pl.trialDays)}</div>{/if}
               <button class="btn primary" disabled={!!busy} onclick={() => buy(pl.id)}>{t("Subscribe")}</button>
             </div>
@@ -691,6 +716,23 @@
   }
   .pname {
     font-weight: 700;
+  }
+  .promo {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 99px;
+    background: var(--blue);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .price .now {
+    color: var(--blue);
+  }
+  .price .was {
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--text-3);
   }
   .price {
     font-size: 20px;

@@ -168,6 +168,8 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
             inputError = null
         } catch (e: Exception) {
             val m = e.message ?: e.toString()
+            // Where logins stop, by network and step (the error's text stays here).
+            if (!m.contains("account limit")) app.omnichat.Analytics.loginFailed(network, step?.optString("step_id").orEmpty().ifEmpty { "start" })
             if (retryable && !m.contains("account limit")) {
                 inputError = app.omnichat.EngineTexts.error(m, false)
                 return

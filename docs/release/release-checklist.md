@@ -152,7 +152,7 @@ push only with the author's go-ahead.
 ## Licence server
 
 Deployed with `npx wrangler@4 deploy -c lab/secrets/license-wrangler.toml`;
-`/privacy` and `/terms` are online: https://omnichat-license.mosaik-app.workers.dev/privacy.
+`/privacy` and `/terms` are online: https://mosaik.mosaik-app.workers.dev/privacy.
 
 ## Test on the phone before release
 

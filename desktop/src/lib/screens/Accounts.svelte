@@ -47,6 +47,19 @@
     return { label: t("Disconnected"), color: "var(--text-3)" };
   }
 
+  // Snapchat on a paired computer: the phone's own login and key, never a second one.
+  async function snapHere(loginId: string) {
+    const ok = await app.run(() => api.linkSnapHere(loginId).then(() => true));
+    if (ok) toast(t("Snapchat now works on this computer without the phone."));
+    app.loadNetworks();
+    app.loadRooms();
+  }
+
+  async function useHere(loginId: string) {
+    await app.run(() => api.snapUseHere(loginId));
+    app.loadNetworks();
+  }
+
   async function logout(n: NetworkInfo, loginId: string) {
     if (!(await ask(`${t("Log out")} — ${networkName(n.id)} ?`, { kind: "warning" }))) return;
     await app.run(() => api.logout(n.id, loginId));
@@ -91,9 +104,14 @@
             <div class="login-row">
               <span class="dot" style="background:{n.paused ? 'var(--text-3)' : st.color}"></span>
               <button class="grow ellipsis who" title={t("Your profile")} onclick={() => (app.modal = { name: "profile", arg: { network: n.id, loginId: l.id } })}>{l.name || l.id}</button>
-              <span class="sub" title={l.via_phone ? t("The phone runs this account for the computer: it has to stay on and online.") : undefined}>{n.paused ? t("Paused") : l.via_phone ? `${st.label} · ${t("through the phone")}` : st.label}</span>
-              {#if l.via_phone && n.flows.length}
+              <span class="sub" class:warn={!n.paused && l.warning === "open_elsewhere"} title={l.via_phone ? t("The phone runs this account for the computer: it has to stay on and online.") : l.warning === "open_elsewhere" ? t("Snapchat is open elsewhere (Snapchat Web or another device): new messages can't be read here.") : undefined}>{n.paused ? t("Paused") : l.via_phone ? `${st.label} · ${t("through the phone")}` : l.warning === "open_elsewhere" ? `${st.label} · ${t("open elsewhere, new messages can't be read here")}` : st.label}</span>
+              {#if l.via_phone && n.id === "snapchat"}
+                <button class="btn small here" title={t("Works without the phone: this computer uses the phone's Snapchat login.")} onclick={() => snapHere(l.id)}>{t("Log in here")}</button>
+              {:else if l.via_phone && n.flows.length}
                 <button class="btn small here" title={t("Works without the phone: this computer gets a login of its own.")} onclick={() => (login = n)}>{t("Log in here")}</button>
+              {/if}
+              {#if !n.paused && l.warning === "open_elsewhere"}
+                <button class="btn small here" title={t("Snapchat is open elsewhere (Snapchat Web or another device): new messages can't be read here.")} onclick={() => useHere(l.id)}>{t("Use Snapchat here")}</button>
               {/if}
               {#if n.logins.length > 1}
                 {@const isDefault = app.defaultLogin(n.id) === l.id}
@@ -268,6 +286,9 @@
   .sub {
     font-size: 11.5px;
     color: var(--text-2);
+  }
+  .sub.warn {
+    color: var(--orange);
   }
   .login-row {
     display: flex;

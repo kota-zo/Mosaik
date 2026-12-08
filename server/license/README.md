@@ -98,6 +98,27 @@ with `wrangler deploy -c <that file>`. Add a webhook to
 `https://<worker>/webhook` with the events `customer.subscription.updated`,
 `customer.subscription.deleted`, `invoice.paid`, `charge.refunded`, `charge.dispute.created`.
 
+Prices in the visitor's money: on each price in Stripe, add amounts in other currencies
+("currency options": EUR and USD next to the CHF price). `/plans` then gives francs in
+Switzerland and Liechtenstein, euros in the euro area and dollars elsewhere (from the country
+Cloudflare sees), and `/checkout` charges in that money. A price without that currency keeps its
+own. A coupon of an amount off needs that amount in each currency; a percentage works in all.
+
+An offer on the first month (Christmas, for example): in Stripe, create a coupon with
+**Duration: Once** (a percentage or an amount off), then put in the private `wrangler.toml`
+`PROMO = '{"coupon": "<coupon ID>", "plans": ["plus_monthly", "premium_monthly", "privacy_monthly"],
+"from": "2026-12-10", "until": "2026-12-31", "name": "christmas"}'` and deploy. From `from` to
+`until` (UTC days, both included) `/plans` gives those monthly plans a `promo` (reduction, the
+first month's price, end) that the apps show, and `/checkout` applies the coupon (after the trial
+when there is one: it is the first paid month). Remove `PROMO` (or let `until` pass) to end it.
+An optional `"title"` names the offer on the badge, by language: `"title": {"en": "New Year
+offer", "fr": "Offre du Nouvel An"}` (or one text for all); the apps take their language's, then
+`en`, then their own text (`"christmas"`: "Christmas offer", any other name: "Special offer").
+So a new offer (its reduction, dates, plans and title) needs no app update, only a deploy.
+The coupon's duration is "once" (the first paid month) or "repeating" for 2 to 12 months: then
+`/plans` adds `"months"` and the apps say "… a month for the first 3 months" (older apps only
+show the first month's price, the checkout still applies all the months).
+
 The app build needs (in `lab/secrets/premium.env`, read by the build scripts):
 
 ```sh

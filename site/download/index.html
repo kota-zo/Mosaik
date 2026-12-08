@@ -16,7 +16,7 @@
 <p data-status>Starting the download…</p>
 <p><a href="https://github.com/kota-zo/Mosaik/releases">GitHub releases</a></p>
 </main>
-<script src="../assets/download.js?32817434"></script>
-<script>mosaikFor().then(f => { const s = document.querySelector("[data-status]"); if (f.soon) s.textContent = "Mosaik is coming soon to iPhone and Mac. Meanwhile, it is on Android, Windows and Linux."; else if (f.url) location.replace(f.url); else s.textContent = "Open the releases to download Mosaik."; });</script>
+<script src="../assets/download.js?83d80de4"></script>
+<script>mosaikFor().then(f => { const s = document.querySelector("[data-status]"); if (f.soon) s.textContent = "Mosaik is coming soon to iPhone and Mac. Meanwhile, it is on Android, Windows and Linux."; else if (f.url) { mosaikCount("download"); location.replace(f.url); } else s.textContent = "Open the releases to download Mosaik."; });</script>
 </body>
 </html>

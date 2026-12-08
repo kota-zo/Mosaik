@@ -41,6 +41,14 @@ fn parse_build_number(html: &str) -> Option<i64> {
     digits.parse().ok().filter(|&n| n > 0)
 }
 const CAPABILITIES: i64 = 1734653;
+
+/// The user's server order from their settings (base64 protobuf, as READY and
+/// USER_SETTINGS_PROTO_UPDATE carry them): server → place.
+fn settings_order(v: &Value) -> Option<std::collections::HashMap<String, i64>> {
+    let bytes = B64.decode(v.as_str()?).ok()?;
+    let ids = dc_guild::guild_order(&bytes)?;
+    Some(ids.into_iter().enumerate().map(|(i, id)| (id, i as i64)).collect())
+}
 /// Discord's epoch, for message nonces (snowflakes).
 const EPOCH_MS: i64 = 1_420_070_400_000;
 
@@ -932,6 +940,9 @@ impl Dc {
         let threads: Vec<(String, dc_guild::Chan)> =
             g.chans.iter().filter(|(_, c)| matches!(c.kind, 10..=12)).map(|(id, c)| (id.clone(), c.clone())).collect();
         *g = Guilds::default();
+        if let Some(order) = settings_order(&d["user_settings_proto"]) {
+            g.order = order;
+        }
         let mut with_roles = 0;
         for (i, guild) in guilds.iter().enumerate() {
             if guild["unavailable"].as_bool() == Some(true) {
@@ -1096,6 +1107,8 @@ impl Dc {
             "channel_pos": parent.map(|p| p.position).unwrap_or(c.position),
             "category": cat.map(|p| p.name.clone()).unwrap_or_default(),
             "category_pos": cat.map(|p| p.position).unwrap_or(-1),
+            // The server's place in the user's own list (Discord's folders); -1 when unknown.
+            "server_pos": g.order.get(&c.guild).copied().unwrap_or(-1),
             // Unread as Discord's list shows it: never opened counts from the join, muted
             // channels (or servers) don't show it.
             "has_new": g.has_new(channel, now_ms()),
@@ -1407,6 +1420,13 @@ impl Dc {
         let channel = d["channel_id"].as_str().unwrap_or_default();
         let guild = d["guild_id"].as_str().filter(|g| !g.is_empty());
         match t {
+            // The user rearranged their servers (on another device): the list follows.
+            "USER_SETTINGS_PROTO_UPDATE" if d["settings"]["type"].as_i64() == Some(1) => {
+                if let Some(order) = settings_order(&d["settings"]["proto"]) {
+                    self.guilds.lock().unwrap_or_else(|e| e.into_inner()).order = order;
+                    self.refresh_server_rooms(None);
+                }
+            }
             "GUILD_CREATE" | "GUILD_UPDATE" => {
                 let me = self.me().unwrap_or_default();
                 let mine = d["members"].as_array().and_then(|l| l.iter().find(|m| m["user"]["id"].as_str() == Some(&me) || m["user_id"].as_str() == Some(&me)));

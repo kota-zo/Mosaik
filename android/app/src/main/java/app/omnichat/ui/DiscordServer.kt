@@ -118,7 +118,9 @@ fun DiscordInboxPane(
                     hasUnread = list.any { channelUnread(it) },
                 )
             }
-            .sortedBy { it.name.lowercase() }
+            // As on Discord: the user's own order (their folders), servers not placed yet
+            // (just joined) on top, by name.
+            .sortedWith(compareBy({ it.channels.maxOf { c -> c.serverPos } }, { it.name.lowercase() }))
     }
     // A server left (or not loaded yet): back to the direct messages, once the servers are in
     // (an empty list while loading must not lose the server picked before opening a chat).

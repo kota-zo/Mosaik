@@ -67,6 +67,7 @@ internal fun settingsIndex(context: Context, connected: Set<String>, nav: Settin
     add(c, tr("Background of all chats"), tr("A photo, colours, or each chat's own theme"), "wallpaper")
     add(c, tr("Language"), app.omnichat.I18n.languageName(app.omnichat.I18n.chosen(context)))
     add(c, tr("Customise Spacebar"), tr("Reorder networks in the floating dock"), "order dock")
+    add(c, tr("Download photos automatically"), tr("On Wi-Fi only"), "media data mobile wifi images auto download")
     if ("instagram" in connected || "tiktok" in connected) add(c, tr("Reels and For You button"), tr("Off, the feed stays out of the way: a long press on the title opens it"), "feed")
 
     val m = SettingsPages.MESSAGES

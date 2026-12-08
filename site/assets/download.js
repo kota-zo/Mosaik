@@ -177,3 +177,44 @@ document.addEventListener("DOMContentLoaded", async () => {
   const more = box.querySelector(".more-formats");
   if (more && d.page) more.href = d.page;
 });
+
+// ---- Anonymous counts: visits and downloads, by where the visitor came from ----
+// One beacon to Mosaik's server for a visit, one for a download button: the source (the link's
+// ?src= or utm_source, an ad's campaign tag, else the site that led here), the page, the system
+// and the language. No cookie, no identifier; the source is kept for the visit (sessionStorage)
+// so a download on the next page still counts for the ad that brought the visitor.
+const MOSAIK_COUNTS = "https://mosaik.mosaik-app.workers.dev/site";
+function mosaikSource() {
+  try {
+    const kept = sessionStorage.getItem("mosaik-src");
+    if (kept) return JSON.parse(kept);
+  } catch (_) {}
+  const q = new URLSearchParams(location.search);
+  const clean = (v, n) => String(v || "").toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, n);
+  let src = clean(q.get("src") || q.get("utm_source") || q.get("ref"), 24);
+  const c = clean(q.get("utm_campaign") || q.get("c"), 15);
+  if (!src && document.referrer) {
+    try {
+      const host = new URL(document.referrer).hostname.replace(/^(www|old|new|m|l|lm)\./, "");
+      if (host !== location.hostname) src = clean(host.replace(/\.(com|org|net|io|gg|co|fr|de|ch)$/, "").split(".").pop(), 24);
+    } catch (_) {}
+  }
+  const s = { src: src || "direct", c };
+  try { sessionStorage.setItem("mosaik-src", JSON.stringify(s)); } catch (_) {}
+  return s;
+}
+function mosaikCount(e) {
+  try {
+    const s = mosaikSource();
+    const parts = location.pathname.split("/").filter(Boolean).filter(x => x !== "Mosaik" && x !== "index.html");
+    const body = JSON.stringify({ e, src: s.src, c: s.c, p: parts.join("-") || "home", os: mosaikPlatform(), lang: (navigator.language || "").slice(0, 12) });
+    if (navigator.sendBeacon) navigator.sendBeacon(MOSAIK_COUNTS, new Blob([body], { type: "text/plain" }));
+    else fetch(MOSAIK_COUNTS, { method: "POST", body, keepalive: true, mode: "no-cors" }).catch(() => {});
+  } catch (_) {}
+}
+mosaikCount("visit");
+// A download: a link to a release's file (or to the releases), however the page shows it.
+document.addEventListener("click", (ev) => {
+  const a = ev.target && ev.target.closest && ev.target.closest("a[href]");
+  if (a && /github\.com\/[^/]+\/[^/]+\/releases(\/download\/|\/?$|\/latest|\/tag\/)/.test(a.href)) mosaikCount("download");
+}, true);

@@ -1,5 +1,8 @@
 package app.omnichat.ui
 
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.filled.Person
 import app.omnichat.tr
 import android.graphics.Bitmap
@@ -180,6 +183,31 @@ fun MessagePicture(repo: Repo, msg: app.omnichat.Message, maxWidth: Dp, shape: a
     // A picture that couldn't be fetched (a WhatsApp photo gone from its servers is asked from
     // the phone meanwhile): a tap on its place tries again.
     var attempt by remember(msg.mediaUrl) { mutableStateOf(0) }
+    // Photos not downloaded by themselves (the setting, or off Wi-Fi): a tap on the place
+    // downloads one. One seen before (its size kept, or still in memory), or the user's own, shows.
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var allowed by remember(msg.mediaUrl) {
+        mutableStateOf(msg.mine || app.omnichat.Prefs.photosAutoNow(ctx) || PictureSizes.of(msg.mediaUrl) != null || shownCache.get(pictureKey(msg.mediaUrl, 1080)) != null)
+    }
+    if (!allowed) {
+        Box(
+            (if (size == null) Modifier.size(220.dp, 165.dp) else place).clip(shape).background(LocalSkin.current.surfaceHigh).clickable { allowed = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)).padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Download, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
+                val bytes = info?.optLong("size") ?: 0L
+                Text(
+                    if (bytes > 0) android.text.format.Formatter.formatShortFileSize(ctx, bytes) else app.omnichat.tr("Download"),
+                    color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+        }
+        return
+    }
     Box(if (size == null) Modifier else place) {
         androidx.compose.runtime.key(attempt) {
             val shown = MediaImage(repo, msg.mediaUrl, 1080, place.clip(shape), ContentScale.Fit)

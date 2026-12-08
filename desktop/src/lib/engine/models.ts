@@ -16,6 +16,9 @@ export interface Login {
   state: string;
   /** Runs on the paired phone (WhatsApp, Signal, SMS…): this computer reads and writes through it. */
   via_phone?: boolean;
+  /** "open_elsewhere" (Snapchat: another session holds the key that reads the chats),
+   *  "phone_inactive" (WhatsApp: the phone has been offline long). */
+  warning?: string;
 }
 export interface Flow {
   id: string;
@@ -156,6 +159,7 @@ export interface Room {
   channel_pos: number;
   category: string;
   category_pos: number;
+  server_pos: number;
   has_new: boolean;
   preview_status: string;
   first_unread: string;
@@ -204,6 +208,7 @@ export function roomOf(o: any): Room {
     channel_pos: o.channel_pos ?? 0,
     category: o.category ?? "",
     category_pos: o.category_pos ?? -1,
+    server_pos: o.server_pos ?? -1,
     has_new: !!o.has_new,
     preview_status: o.preview_status ?? "",
     first_unread: o.first_unread ?? "",

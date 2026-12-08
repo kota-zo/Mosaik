@@ -18,9 +18,9 @@ BASE = "https://kota-zo.github.io/Mosaik"
 REPO = "https://github.com/kota-zo/Mosaik"
 DISCORD = "https://discord.gg/Nzz67Vp6ZQ"
 SPONSORS = "https://github.com/sponsors/kota-zo"
-LEGAL = "https://omnichat-license.mosaik-app.workers.dev/legal"
-PRIVACY = "https://omnichat-license.mosaik-app.workers.dev/privacy"
-TERMS = "https://omnichat-license.mosaik-app.workers.dev/terms"
+LEGAL = "https://mosaik.mosaik-app.workers.dev/legal"
+PRIVACY = "https://mosaik.mosaik-app.workers.dev/privacy"
+TERMS = "https://mosaik.mosaik-app.workers.dev/terms"
 NETWORKS = ["WhatsApp", "Instagram", "Messenger", "Snapchat", "Telegram", "Discord", "Signal", "TikTok"]
 
 # Screenshots, in order: file name under site/assets/screens/, then its caption per language.
@@ -106,9 +106,9 @@ T = {
         "plans_title": "Free, with optional plans",
         "plans": [
             ("Free", "Every network, chats, calls and search, one account per network, no ads."),
-            ("Plus", "CHF 5.90 a month or CHF 49 a year: up to 3 accounts per network, scheduled messages, reminders, read without being seen."),
-            ("Premium", "CHF 9.90 a month or CHF 89 a year: unlimited accounts, full ghost mode, saving media, voice messages to text, statistics."),
-            ("Extra Privacy", "CHF 12.90 a month or CHF 119 a year: everything in Premium, hidden and locked chats, links and photos cleaned of trackers, no usage counts."),
+            ("Plus", "$5.99 a month or $49 a year (€5.99 / €49 in the euro area, CHF 5.90 / CHF 49 in Switzerland): up to 3 accounts per network, scheduled messages, reminders, read without being seen."),
+            ("Premium", "$9.99 a month or $89 a year (€9.99 / €89, CHF 9.90 / CHF 89): unlimited accounts, full ghost mode, saving media, voice messages to text, statistics."),
+            ("Extra Privacy", "$12.99 a month or $119 a year (€12.99 / €119, CHF 12.90 / CHF 119): everything in Premium, hidden and locked chats, links and photos cleaned of trackers, no usage counts."),
         ],
         "plans_note": "Plans are bought inside the app. Prices may change; the app shows the current ones.",
         "disclaimer": (
@@ -127,7 +127,7 @@ T = {
             ("Which messaging apps does Mosaik support?",
              "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok. You can connect one or all of them."),
             ("Is Mosaik free?",
-             "Yes. The free version has every network, one account per network and no ads. Optional plans add features: Plus (CHF 5.90 a month or CHF 49 a year), Premium (CHF 9.90 a month or CHF 89 a year) and Extra Privacy (CHF 12.90 a month or CHF 119 a year)."),
+             "Yes. The free version has every network, one account per network and no ads. Optional plans add features: Plus ($5.99 a month or $49 a year), Premium ($9.99 a month or $89 a year) and Extra Privacy ($12.99 a month or $119 a year). Prices are in euros in the euro area and in Swiss francs in Switzerland."),
             ("Can Mosaik read my messages?",
              "No. Mosaik connects to each network straight from your phone, like the network's own app. It has no messaging server: your messages never reach Mosaik, they are stored only on your phone."),
             ("Can I use several accounts of the same network?",
@@ -181,7 +181,7 @@ T = {
             ("What the networks receive",
              "When you connect an account, Mosaik sends that network what its own app would: your login, what you send, and read receipts and online status unless ghost mode hides them. Each network handles this under its own privacy policy."),
             ("What Mosaik receives",
-             "Only for paid plans: your licence key, the plan and its end date, the e-mail address Stripe gives for the payment, and a random install code. Payments are handled by Stripe; Mosaik never sees card numbers. If you choose to send a problem report or an idea, Mosaik receives what you wrote. Anonymous usage counts (how many people use which screen, never what they write) can be turned off in Settings."),
+             "Only for paid plans: your licence key, the plan and its end date, the e-mail address Stripe gives for the payment, and a random install code. Payments are handled by Stripe; Mosaik never sees card numbers. If you choose to send a problem report or an idea, Mosaik receives what you wrote. Anonymous usage counts (how many people use which screen, never what they write) can be turned off in Settings. This web page counts its visits and downloads anonymously, with the site or ad that led to it: no cookie, no identifier."),
             ("No ads, no third-party trackers",
              "Mosaik shows no ads and contains no advertising or tracking libraries. Its only usage counts are its own and anonymous; they can be turned off in Settings, and there are none with Extra Privacy. Messages, contacts and photos are never collected."),
         ],
@@ -265,9 +265,9 @@ T = {
         "plans_title": "Gratuit, avec des offres en option",
         "plans": [
             ("Gratuit", "Tous les réseaux, discussions, appels et recherche, un compte par réseau, sans publicité."),
-            ("Plus", "5,90 CHF par mois ou 49 CHF par an : jusqu'à 3 comptes par réseau, messages programmés, rappels, lire sans être vu."),
-            ("Premium", "9,90 CHF par mois ou 89 CHF par an : comptes illimités, mode fantôme complet, enregistrement des médias, messages vocaux en texte, statistiques."),
-            ("Extra Privacy", "12,90 CHF par mois ou 119 CHF par an : tout Premium, discussions cachées et verrouillées, liens et photos nettoyés des traceurs, aucune statistique d'usage."),
+            ("Plus", "5,99 € par mois ou 49 € par an (5,90 CHF ou 49 CHF en Suisse, 5,99 $ ou 49 $ ailleurs) : jusqu'à 3 comptes par réseau, messages programmés, rappels, lire sans être vu."),
+            ("Premium", "9,99 € par mois ou 89 € par an (9,90 CHF ou 89 CHF en Suisse) : comptes illimités, mode fantôme complet, enregistrement des médias, messages vocaux en texte, statistiques."),
+            ("Extra Privacy", "12,99 € par mois ou 119 € par an (12,90 CHF ou 119 CHF en Suisse) : tout Premium, discussions cachées et verrouillées, liens et photos nettoyés des traceurs, aucune statistique d'usage."),
         ],
         "plans_note": "Les offres s'achètent dans l'app. Les prix peuvent changer ; l'app affiche les prix actuels.",
         "disclaimer": (
@@ -286,7 +286,7 @@ T = {
             ("Quelles messageries Mosaik prend-il en charge ?",
              "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal et TikTok. Vous pouvez en connecter un seul ou tous."),
             ("Mosaik est-il gratuit ?",
-             "Oui. La version gratuite a tous les réseaux, un compte par réseau et aucune publicité. Des offres en option ajoutent des fonctions : Plus (5,90 CHF par mois ou 49 CHF par an), Premium (9,90 CHF par mois ou 89 CHF par an) et Extra Privacy (12,90 CHF par mois ou 119 CHF par an)."),
+             "Oui. La version gratuite a tous les réseaux, un compte par réseau et aucune publicité. Des offres en option ajoutent des fonctions : Plus (5,99 € par mois ou 49 € par an), Premium (9,99 € par mois ou 89 € par an) et Extra Privacy (12,99 € par mois ou 119 € par an). Les prix sont en francs suisses en Suisse et en dollars hors d’Europe."),
             ("Mosaik peut-il lire mes messages ?",
              "Non. Mosaik se connecte à chaque réseau directement depuis votre téléphone, comme l'app du réseau. Il n'a pas de serveur de messagerie : vos messages n'arrivent jamais chez Mosaik, ils ne sont enregistrés que sur votre téléphone."),
             ("Peut-on avoir plusieurs comptes du même réseau ?",
@@ -340,7 +340,7 @@ T = {
             ("Ce que reçoivent les réseaux",
              "Quand vous connectez un compte, Mosaik envoie à ce réseau ce que son app enverrait : vos identifiants, ce que vous envoyez, et les accusés de lecture et le statut en ligne sauf si le mode fantôme les masque. Chaque réseau les traite selon sa propre politique."),
             ("Ce que reçoit Mosaik",
-             "Seulement pour les offres payantes : votre clé de licence, l'offre et sa date de fin, l'adresse e-mail donnée par Stripe pour le paiement, et un code d'installation tiré au hasard. Les paiements passent par Stripe ; Mosaik ne voit jamais les numéros de carte. Si vous choisissez d'envoyer un signalement ou une idée, Mosaik reçoit ce que vous avez écrit. Les statistiques d'usage anonymes (combien de personnes utilisent quel écran, jamais ce qu'elles écrivent) se désactivent dans les réglages."),
+             "Seulement pour les offres payantes : votre clé de licence, l'offre et sa date de fin, l'adresse e-mail donnée par Stripe pour le paiement, et un code d'installation tiré au hasard. Les paiements passent par Stripe ; Mosaik ne voit jamais les numéros de carte. Si vous choisissez d'envoyer un signalement ou une idée, Mosaik reçoit ce que vous avez écrit. Les statistiques d'usage anonymes (combien de personnes utilisent quel écran, jamais ce qu'elles écrivent) se désactivent dans les réglages. Cette page web compte ses visites et téléchargements de façon anonyme, avec le site ou la publicité qui y a mené : aucun cookie, aucun identifiant."),
             ("Pas de publicité, pas de traceur tiers",
              "Mosaik n'affiche aucune publicité et ne contient aucune bibliothèque de publicité ou de suivi. Ses seules statistiques d'usage sont les siennes et anonymes ; elles se coupent dans les réglages, et il n'y en a aucune avec Extra Privacy. Les messages, contacts et photos ne sont jamais collectés."),
         ],
@@ -496,10 +496,10 @@ def app_ld(t: dict) -> dict:
         "license": f"{REPO}/blob/main/LICENSE",
         "privacyPolicy": PRIVACY,
         "offers": [
-            {"@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "CHF"},
-            {"@type": "Offer", "name": "Plus", "price": "5.90", "priceCurrency": "CHF"},
-            {"@type": "Offer", "name": "Premium", "price": "9.90", "priceCurrency": "CHF"},
-            {"@type": "Offer", "name": "Extra Privacy", "price": "12.90", "priceCurrency": "CHF"},
+            {"@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "USD"},
+            {"@type": "Offer", "name": "Plus", "price": "5.99", "priceCurrency": "USD"},
+            {"@type": "Offer", "name": "Premium", "price": "9.99", "priceCurrency": "USD"},
+            {"@type": "Offer", "name": "Extra Privacy", "price": "12.99", "priceCurrency": "USD"},
         ],
     }
 
@@ -673,7 +673,7 @@ def download_page() -> str:
 <p><a href="{REPO}/releases">GitHub releases</a></p>
 </main>
 <script src="../assets/download.js?{stamp('download.js')}"></script>
-<script>mosaikFor().then(f => {{ const s = document.querySelector("[data-status]"); if (f.soon) s.textContent = "Mosaik is coming soon to iPhone and Mac. Meanwhile, it is on Android, Windows and Linux."; else if (f.url) location.replace(f.url); else s.textContent = "Open the releases to download Mosaik."; }});</script>
+<script>mosaikFor().then(f => {{ const s = document.querySelector("[data-status]"); if (f.soon) s.textContent = "Mosaik is coming soon to iPhone and Mac. Meanwhile, it is on Android, Windows and Linux."; else if (f.url) {{ mosaikCount("download"); location.replace(f.url); }} else s.textContent = "Open the releases to download Mosaik."; }});</script>
 </body>
 </html>
 """

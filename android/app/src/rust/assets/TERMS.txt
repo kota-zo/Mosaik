@@ -6,7 +6,7 @@ Version du 7 décembre 2026
 1. Objet et éditeur (mentions légales)
 Ces conditions s'appliquent à l'application Mosaik et à ses abonnements Plus et Premium, édités
 par une personne physique établie en Suisse (ci-après « nous »). Son nom, son adresse postale et
-son adresse e-mail figurent dans les mentions légales : https://omnichat-license.mosaik-app.workers.dev/legal
+son adresse e-mail figurent dans les mentions légales : https://mosaik.mosaik-app.workers.dev/legal
 En installant ou en utilisant Mosaik, vous les acceptez.
 
 2. Ce que fait Mosaik
@@ -137,7 +137,7 @@ Version of 7 December 2026
 1. Scope and publisher (legal notice)
 These terms apply to the Mosaik app and its Plus and Premium subscriptions, published by an
 individual established in Switzerland ("we"). Their name, postal address and e-mail address are in
-the legal notice: https://omnichat-license.mosaik-app.workers.dev/legal
+the legal notice: https://mosaik.mosaik-app.workers.dev/legal
 By installing or using Mosaik you accept them.
 
 2. What Mosaik does

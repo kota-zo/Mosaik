@@ -97,15 +97,34 @@
     } else if (mod && e.key === ",") {
       e.preventDefault();
       app.view = "settings";
-    } else if (e.key === "Escape" && !app.modal && app.selected && narrow) {
-      app.selected = null;
+    } else if (e.key === "Escape" && !e.defaultPrevented && !typing(e.target)) {
+      // Dialogs and the photo viewer close themselves on Escape: the rest goes one step back.
+      const open = app.modal || document.querySelector('[aria-modal="true"], .lightbox');
+      if (!open && app.goBack(narrow)) e.preventDefault();
+    } else if ((e.altKey && e.key === "ArrowLeft" && !typing(e.target)) || e.key === "BrowserBack") {
+      e.preventDefault();
+      app.goBack(narrow);
     }
+  }
+
+  /** A field the user types in: Escape and Alt+← stay its own. */
+  function typing(t: EventTarget | null): boolean {
+    const el = t as HTMLElement | null;
+    return !!el?.closest?.("input, textarea, [contenteditable]");
   }
 </script>
 
 <svelte:window
   bind:innerWidth={width}
   onkeydown={keys}
+  onmouseup={(e) => {
+    // The mouse's back button: the webview went back in its own empty history, so the
+    // button seemed dead. Forward is ignored.
+    if (e.button === 3) {
+      e.preventDefault();
+      app.goBack(narrow);
+    } else if (e.button === 4) e.preventDefault();
+  }}
   oncontextmenu={(e) => {
     // The webview's own menu (Back, Reload…) only where text is typed or selected.
     const el = e.target as HTMLElement;

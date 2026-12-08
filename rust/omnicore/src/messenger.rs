@@ -83,6 +83,9 @@ struct Inner {
     sig: Option<msgr::rpsig::Signaling>,
     /// The calls the app knows, by call ID.
     calls: HashMap<String, call::Call>,
+    /// Non-encrypted chats whose older page was asked, with the time it goes back from:
+    /// messages before it are history (no notification), not new ones.
+    older_anchor: HashMap<i64, i64>,
 }
 
 #[derive(Clone)]
@@ -363,7 +366,10 @@ impl Msgr {
     /// Scrolled up past the oldest message of an encrypted chat: its next older page from the
     /// backup, once this phone is in it.
     pub fn want_older(&self, room: &str, portal: &str) {
-        let Some(chat) = self.history_chat(portal) else { return };
+        let Some(chat) = self.history_chat(portal) else {
+            self.want_older_plain(room, portal);
+            return;
+        };
         if self.history_device().is_none() {
             return;
         }
@@ -388,6 +394,41 @@ impl Msgr {
                 Err(e) => log::warn!("messenger backup: older messages not read: {e}"),
             }
             BUSY.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| *r != room);
+        });
+    }
+
+    /// A non-encrypted chat (most groups) scrolled up past its oldest message: Lightspeed's
+    /// page before it. Those chats used to get no history at all (the backup is only for the
+    /// encrypted ones): a group showed one message, or none, until new ones came.
+    fn want_older_plain(&self, room: &str, portal: &str) {
+        static GATE: std::sync::LazyLock<crate::older::Gate> = std::sync::LazyLock::new(|| crate::older::Gate::new(Duration::from_secs(4)));
+        let Ok(thread_key) = portal.parse::<i64>() else { return };
+        let Ok(ls) = self.ls() else { return };
+        if ls.thread(thread_key).is_some_and(|t| t.is_e2ee()) {
+            return;
+        }
+        let key = self.key(&format!("older.{room}"));
+        if self.inbox.setting(&key).as_deref() == Some("") {
+            return; // the start of the chat was reached
+        }
+        let (me, room) = (self.clone(), room.to_string());
+        GATE.run(&room.clone(), async move {
+            let oldest = crate::older::oldest_here(&me.inbox, &room);
+            let before = crate::older::count(&me.inbox, &room);
+            let (ts, mid) = oldest.map(|(id, _, ts)| (ts, id)).unwrap_or((crate::inbox::now_ms() + 60_000, String::new()));
+            me.lock().older_anchor.insert(thread_key, ts);
+            if let Err(e) = ls.fetch_messages_before(thread_key, ts, &mid).await {
+                me.lock().older_anchor.remove(&thread_key);
+                log::warn!("messenger: older messages not asked: {e}");
+                return;
+            }
+            // The page comes back as messages on the socket: nothing new after a while means
+            // the start of the chat.
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            me.lock().older_anchor.remove(&thread_key);
+            if crate::older::count(&me.inbox, &room) <= before {
+                me.inbox.set_setting(&key, "");
+            }
         });
     }
 
@@ -991,7 +1032,9 @@ impl Msgr {
             msgr::Event::Message(m) => {
                 let room = room_of(m.thread_key).or_else(|| ls.thread(m.thread_key).and_then(|t| self.apply_thread(ls, &t, true)));
                 if let Some(room) = room {
-                    self.apply_ls_message(&room, &m, true);
+                    // A page of history asked by want_older_plain: no notifications for it.
+                    let live = self.lock().older_anchor.get(&m.thread_key).is_none_or(|a| m.timestamp_ms >= *a);
+                    self.apply_ls_message(&room, &m, live);
                     // A poll whose message came after it.
                     for p in ls.polls_of_message(&m.message_id) {
                         self.apply_poll(&p);

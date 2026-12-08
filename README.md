@@ -88,7 +88,7 @@ power features; you can also earn Premium by inviting friends.
 **Where are my messages?**
 On your phone only. Mosaik talks directly to each network, like its official app or website
 would. Our only server handles licences, invitations, anonymous usage counts (which you can turn
-off) and the reports you choose to send. See the [privacy policy](https://omnichat-license.mosaik-app.workers.dev/privacy).
+off) and the reports you choose to send. See the [privacy policy](https://mosaik.mosaik-app.workers.dev/privacy).
 
 **Is it safe to use?**
 Mosaik signs in like a regular browser or app, and it is built to behave like one. Still, these
@@ -163,6 +163,6 @@ Third-party licenses.
 
 <sub>Mosaik is not affiliated with or endorsed by Meta, WhatsApp, Instagram, Telegram, Discord,
 Signal, TikTok, Snap or LinkedIn; their names only say which networks it connects to.
-[Legal notice](https://omnichat-license.mosaik-app.workers.dev/legal) ·
-[Terms](https://omnichat-license.mosaik-app.workers.dev/terms) ·
-[Privacy policy](https://omnichat-license.mosaik-app.workers.dev/privacy)</sub>
+[Legal notice](https://mosaik.mosaik-app.workers.dev/legal) ·
+[Terms](https://mosaik.mosaik-app.workers.dev/terms) ·
+[Privacy policy](https://mosaik.mosaik-app.workers.dev/privacy)</sub>

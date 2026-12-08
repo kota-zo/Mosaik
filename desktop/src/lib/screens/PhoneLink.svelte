@@ -47,6 +47,17 @@
   }
   const flowsOf = (network: string) => app.networks.find((n) => n.id === network)?.flows ?? [];
 
+  /** Snapchat without the phone: its own login and key copied, never a second login (two
+   *  would take the chats' key from each other). */
+  async function snapHere(loginId: string) {
+    const ok = await app.run(() => api.linkSnapHere(loginId).then(() => true));
+    if (ok) {
+      steps = steps.map((s) => (s.network === "snapchat" && s.detail === "hosted" ? { ...s, detail: "clone" } : s));
+      app.loadNetworks();
+      app.loadRooms();
+    }
+  }
+
   async function load() {
     devices = parse<Device[]>(await api.linkDevices(), []);
   }
@@ -246,7 +257,9 @@
             <span class="dot" style="background:{s.status === 'done' ? 'var(--green)' : s.status === 'error' ? 'var(--red)' : 'var(--orange)'}"></span>
             <b>{networkName(s.network)}</b>
             <span class="dim">{s.status === "error" ? s.detail : how(s.detail)}</span>
-            {#if s.detail === "hosted" && s.status === "done" && flowsOf(s.network).length}
+            {#if s.detail === "hosted" && s.status === "done" && s.network === "snapchat"}
+              <button class="btn small here" title={t("Works without the phone: this computer uses the phone's Snapchat login.")} onclick={() => snapHere(s.login_id)}>{t("Log in here")}</button>
+            {:else if s.detail === "hosted" && s.status === "done" && flowsOf(s.network).length}
               <button class="btn small here" title={t("Works without the phone: this computer gets a login of its own.")} onclick={() => (loginHere = s.network)}>{t("Log in here")}</button>
             {/if}
           </li>

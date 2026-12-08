@@ -469,7 +469,9 @@ fn keep_gift(dir: &Path, mut v: serde_json::Value) -> Result<String, String> {
 /// validation, and the gift token. `device` is the app's hash of the Android ID; `networks` the
 /// number of networks connected. Returns the figures.
 pub async fn welcome(dir: &Path, device: &str, networks: u32) -> Result<String, String> {
-    let mut body = json!({ "install": install_id(dir), "device": device, "networks": networks });
+    // The app's version and language: the referral figures by version (nothing else about the phone).
+    let mut body = json!({ "install": install_id(dir), "device": device, "networks": networks,
+        "version": crate::client_id::app_version(), "locale": crate::client_id::locale() });
     let paid = read_file(dir).key;
     if !paid.is_empty() {
         body["key"] = json!(paid);
@@ -481,7 +483,8 @@ pub async fn welcome(dir: &Path, device: &str, networks: u32) -> Result<String, 
 /// An invitation code (with the page's ticket when the server asks for one). Returns the figures,
 /// or `{"page": url}` when the server wants the invitation page opened first.
 pub async fn invite(dir: &Path, device: &str, code: &str, ticket: &str) -> Result<String, String> {
-    let body = json!({ "install": install_id(dir), "device": device, "code": code, "ticket": ticket });
+    let body = json!({ "install": install_id(dir), "device": device, "code": code, "ticket": ticket,
+        "version": crate::client_id::app_version(), "locale": crate::client_id::locale() });
     match post_status("/invite", body).await? {
         (428, v) => Ok(json!({ "page": v["page"] }).to_string()),
         (200, v) => keep_gift(dir, v),

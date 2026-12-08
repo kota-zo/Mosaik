@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
@@ -69,6 +70,9 @@ internal fun ChatsPage(repo: Repo, nav: SettingsNav) {
     if (showLanguage) LanguageDialog { showLanguage = false }
     var showOrder by remember { mutableStateOf(false) }
     if (showOrder) SpacebarOrderDialog(connected) { showOrder = false }
+    val photoMode = remember(uiVer) { Prefs.photoDownload(ctx) }
+    var showPhotos by remember { mutableStateOf(false) }
+    if (showPhotos) PhotoDownloadDialog { showPhotos = false }
 
     SettingsPageFrame(pageTitle(SettingsPages.CHATS), nav.back) {
         settingsGroup(header = tr("Appearance"), key = "look") {
@@ -124,6 +128,45 @@ internal fun ChatsPage(repo: Repo, nav: SettingsNav) {
                     iconColor = AppleColors.iosPink(skin.dark),
                     checked = feedButton,
                 ) { Prefs.setFeedButton(ctx, it) }
+            }
+        }
+        settingsGroup(header = tr("Media"), key = "media", footer = tr("A photo not downloaded shows its place: a tap downloads it. Videos and files download when opened.")) {
+            IosSettingsRow(
+                title = tr("Download photos automatically"),
+                valueText = photoModeName(photoMode),
+                icon = Icons.Default.Download,
+                iconColor = AppleColors.iosGreen(skin.dark),
+                onClick = { showPhotos = true },
+            )
+        }
+    }
+}
+
+@Composable
+private fun photoModeName(mode: String) = when (mode) {
+    "wifi" -> tr("On Wi-Fi only")
+    "never" -> tr("Never")
+    else -> tr("Always")
+}
+
+/** When photos in chats download by themselves: always, on Wi-Fi only, or never. */
+@Composable
+private fun PhotoDownloadDialog(close: () -> Unit) {
+    val ctx = LocalContext.current
+    val skin = LocalSkin.current
+    val now = remember { Prefs.photoDownload(ctx) }
+    MosaikSheet(title = tr("Download photos automatically"), onDismiss = close) { sheet ->
+        SheetCard {
+            Column {
+                listOf("always", "wifi", "never").forEachIndexed { i, mode ->
+                    if (i > 0) IosInsetDivider()
+                    IosSettingsRow(
+                        title = photoModeName(mode),
+                        showChevron = false,
+                        trailing = if (mode == now) { { Icon(Icons.Default.Check, contentDescription = null, tint = skin.accent, modifier = Modifier.size(20.dp)) } } else null,
+                        onClick = { sheet.close { Prefs.setPhotoDownload(ctx, mode) } },
+                    )
+                }
             }
         }
     }

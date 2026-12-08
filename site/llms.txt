@@ -10,7 +10,7 @@ Mosaik is an independent app for Android, Windows and Linux (not affiliated with
 - Languages: English, French, German, Spanish, Italian, Portuguese.
 - Download: https://kota-zo.github.io/Mosaik/download/
 - Source code: https://github.com/kota-zo/Mosaik (PolyForm Shield 1.0.0)
-- Privacy policy: https://omnichat-license.mosaik-app.workers.dev/privacy
+- Privacy policy: https://mosaik.mosaik-app.workers.dev/privacy
 
 ## Pages
 
@@ -32,7 +32,7 @@ WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok. 
 
 ### Is Mosaik free?
 
-Yes. The free version has every network, one account per network and no ads. Optional plans add features: Plus (CHF 5.90 a month or CHF 49 a year), Premium (CHF 9.90 a month or CHF 89 a year) and Extra Privacy (CHF 12.90 a month or CHF 119 a year).
+Yes. The free version has every network, one account per network and no ads. Optional plans add features: Plus ($5.99 a month or $49 a year), Premium ($9.99 a month or $89 a year) and Extra Privacy ($12.99 a month or $119 a year). Prices are in euros in the euro area and in Swiss francs in Switzerland.
 
 ### Can Mosaik read my messages?
 
