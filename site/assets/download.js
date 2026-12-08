@@ -25,11 +25,18 @@ function remembered(key, find) {
   })();
 }
 
+// A file's own version, from its name (mosaik-1.0.0-beta.4.apk, Mosaik_0.2.0_x64-setup.exe):
+// one release may carry both apps, each with its version. Else the release's tag.
+function fileVersion(name, rel) {
+  const m = /^mosaik[-_]v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+?)?)(?:[-_.](?:\d+\.)?(?:x86_64|amd64|x64|arm64|aarch64)|\.apk$|[-_](?:\d+\.)?x86_64)/i.exec(name);
+  return m ? m[1] : (rel.tag_name || "").replace(/^v/, "");
+}
+
 // The newest published APK.
 function mosaikLatest() {
   return remembered("mosaik-apk", rel => {
     const apk = (rel.assets || []).find(a => a.name.endsWith(".apk"));
-    return apk && { url: apk.browser_download_url, version: (rel.tag_name || "").replace(/^v/, ""), size: (apk.size / 1048576).toFixed(0) };
+    return apk && { url: apk.browser_download_url, version: fileVersion(apk.name, rel), size: (apk.size / 1048576).toFixed(0) };
   });
 }
 
@@ -43,7 +50,7 @@ function mosaikDesktop() {
     return (win || linux) && {
       win: win && win.browser_download_url, winSize: mb(win),
       linux: linux && linux.browser_download_url, linuxSize: mb(linux),
-      version: (rel.tag_name || "").replace(/^v/, ""), page: rel.html_url,
+      version: fileVersion((win || linux).name, rel), page: rel.html_url,
     };
   });
 }

@@ -119,6 +119,10 @@ fn verify_with(key: &str, doc: &str, now: i64) -> Result<Place, &'static str> {
 
 fn verify(doc: &str) -> Option<Place> {
     let key = PUBLIC_KEY.filter(|k| !k.is_empty())?;
+    // None held yet (the server never moved): nothing to check, nothing to say.
+    if doc.trim().is_empty() {
+        return None;
+    }
     verify_with(key, doc, now()).map_err(|e| log::warn!("server: document refused: {e}")).ok()
 }
 

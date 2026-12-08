@@ -117,7 +117,7 @@ jobs:
           # Only the installers and their signatures go on: the release job writes the manifest.
           mkdir -p out
           bundle=desktop/src-tauri/target/release/bundle
-          find "$bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.sig' \) -exec cp {} out/ \;
+          find "$bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.sig' \) ! -name 'linuxdeploy*' -exec cp {} out/ \;
           ls -l out
 
       - uses: actions/upload-artifact@v4
