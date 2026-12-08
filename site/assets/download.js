@@ -40,19 +40,22 @@ function mosaikLatest() {
   });
 }
 
-// The newest published desktop app: Windows installer, Linux AppImage.
+// The newest published desktop app: Windows installer, Linux AppImage. Taken from a release that
+// has both: an APK's release may carry some of the desktop files only (beta 4 had Linux's but
+// not Windows'), which made Windows look "coming soon". Else one that has either.
 function mosaikDesktop() {
-  return remembered("mosaik-desktop-2", rel => {
+  const pick = (both) => (rel) => {
     const assets = rel.assets || [];
     const win = assets.find(a => a.name.endsWith("-setup.exe"));
     const linux = assets.find(a => a.name.endsWith(".AppImage"));
     const mb = a => a && (a.size / 1048576).toFixed(0);
-    return (win || linux) && {
+    return (both ? win && linux : win || linux) && {
       win: win && win.browser_download_url, winSize: mb(win),
       linux: linux && linux.browser_download_url, linuxSize: mb(linux),
       version: fileVersion((win || linux).name, rel), page: rel.html_url,
     };
-  });
+  };
+  return remembered("mosaik-desktop-3", pick(true)).then(d => d || remembered("mosaik-desktop-3b", pick(false)));
 }
 
 // The visitor's system: android, ios, mac, windows or linux (Android when unsure: a Chromebook
