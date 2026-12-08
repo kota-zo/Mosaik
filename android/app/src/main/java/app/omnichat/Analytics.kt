@@ -112,7 +112,8 @@ object Analytics {
     private val reportedProblems = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     /** A login that failed, by network and where it stopped (no text of the error). */
-    fun loginFailed(network: String, step: String) = track("login_failed", "$network:${step.take(16)}")
+    fun loginFailed(network: String, step: String, kind: String = "") =
+        track("login_failed", listOf(network, step.take(16), kind.take(10)).filter { it.isNotEmpty() }.joinToString(":"))
     fun tabView(network: String) = track("tab_view", network.ifEmpty { "all" })
     fun upsellShown(perk: String) = track("upsell_shown", perk)
     fun upsellClicked(perk: String) = track("upsell_clicked", perk)

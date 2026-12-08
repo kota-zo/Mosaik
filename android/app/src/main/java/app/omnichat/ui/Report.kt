@@ -125,10 +125,10 @@ object BugReport {
 }
 
 @Composable
-fun ReportDialog(repo: Repo, dismiss: () -> Unit) {
+fun ReportDialog(repo: Repo, initial: String = "", dismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var what by remember { mutableStateOf("") }
+    var what by remember { mutableStateOf(initial) }
     var withLogs by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<String?>(null) }

@@ -126,6 +126,10 @@ push only with the author's go-ahead.
 
 - The repository is `kota-zo/Mosaik` (public; it holds the README, the licence and the releases,
   not the source). Another one: `-PsourceUrl=https://github.com/<owner>/<repo>`.
+- One app per release until 1.0.0: the phone's betas (`v1.0.0-beta.N`, pre-release, the APK
+  only) and the computer app (`v0.2.x`, the installers and `latest.json` only). Never copy one
+  app's files into the other's release. From 1.0.0 on, one release for both, with the same
+  version (see [stable-1.0.md](stable-1.0.md), Publishing).
 - Betas: `versionName` `1.0.0-beta.N`, published as a GitHub **pre-release**. A beta build is
   offered the next betas and the releases; a release build only releases.
 - Each release: `versionCode` +1 and a new `versionName` in `android/app/build.gradle.kts`, then
@@ -151,8 +155,10 @@ push only with the author's go-ahead.
 
 ## Licence server
 
-Deployed with `npx wrangler@4 deploy -c lab/secrets/license-wrangler.toml`;
-`/privacy` and `/terms` are online: https://mosaik.mosaik-app.workers.dev/privacy.
+Deployed with `tools/deploy-server.sh lab/secrets/license-wrangler.deploy-beta41.toml` (never
+`wrangler deploy` alone): the server is the Worker `omnichat-license`, reached at
+https://mosaik.mosaik-app.workers.dev through the relay `mosaik` (server/license/proxy.js). The
+old address stays up for good, older apps use it ([../server-rename.md](../server-rename.md)).
 
 ## Test on the phone before release
 

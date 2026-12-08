@@ -721,7 +721,7 @@ impl Engine {
         match network.as_str() {
             "whatsapp" => {
                 let phone = input.get("phone_number").cloned().unwrap_or_default();
-                let digits: String = phone.chars().filter(|c| c.is_ascii_digit()).collect();
+                let digits: String = international_phone(&phone).chars().filter(|c| c.is_ascii_digit()).collect();
                 if digits.len() < 7 {
                     return Err(EngineError::msg("Enter the full number, with its country code."));
                 }
@@ -920,7 +920,7 @@ impl Engine {
                 let tg = self.tg.slot(slot).ok_or_else(login_gone)?;
                 let step = match flow.as_str() {
                     "phone" => {
-                        let phone = input.get("phone_number").cloned().unwrap_or_default();
+                        let phone = international_phone(&input.get("phone_number").cloned().unwrap_or_default());
                         self.rt.block_on(async move { tg.login_phone(&phone).await })?
                     }
                     "code" => {
@@ -3084,10 +3084,14 @@ impl Engine {
                 self.ig_logins.lock().unwrap().remove(session_id);
                 let field = |name: &str, required: bool| json!({ "id": name, "required": required, "sources": [{ "type": "cookie", "name": name, "cookie_domain": "instagram.com" }] });
                 let initial: Vec<Value> = cookies.iter().map(|(k, v)| json!({ "domain": ".instagram.com", "name": k, "value": v })).collect();
+                // The page opens as the browser that started the login: the cookies were made for
+                // it, and the phone's own WebView, another browser to Instagram, failed its captcha.
+                let user_agent = self.ig.slot(slot).map(|a| a.browser().user_agent()).unwrap_or_else(|| crate::client_id::web_user_agent("instagram"));
                 ("cookies", json!({ "type": "cookies", "step_id": "cookies",
                     "instructions": "Instagram wants to check this login on its own page.",
                     "cookies": {
                         "url": url,
+                        "user_agent": user_agent,
                         "initial_cookies": initial,
                         "fields": [field("sessionid", true), field("csrftoken", true), field("ds_user_id", true),
                                    field("mid", false), field("ig_did", false), field("datr", false), field("rur", false)],
@@ -3531,8 +3535,56 @@ fn preview_of(content: &str, redacted: bool) -> (String, Option<Value>) {
     }
 }
 
+/// A phone number typed in international form (+ or 00) as "+digits", without the trunk 0
+/// often typed after the country code ("+41 078…", "0033 06…"): with it WhatsApp gives no
+/// code and Telegram calls the number invalid. Italy and the few countries whose numbers keep
+/// their 0 keep it. Any other input is returned as typed.
+fn international_phone(raw: &str) -> String {
+    let t = raw.trim();
+    let digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+    let digits = match (t.starts_with('+'), digits.strip_prefix("00")) {
+        (true, _) => digits.as_str(),
+        (false, Some(rest)) => rest,
+        _ => return t.to_string(),
+    };
+    // Country codes are prefix-free: the first one that matches is the number's.
+    const CODES: &[&str] = &[
+        "1", "7", "20", "27", "30", "31", "32", "33", "34", "36", "39", "40", "41", "43", "44", "45", "46", "47", "48", "49", "51", "52", "53",
+        "54", "55", "56", "57", "58", "60", "61", "62", "63", "64", "65", "66", "81", "82", "84", "86", "90", "91", "92", "93", "94", "95",
+        "98", "211", "212", "213", "216", "218", "220", "221", "222", "223", "224", "225", "226", "227", "228", "229", "230", "231", "232",
+        "233", "234", "235", "236", "237", "238", "239", "240", "241", "242", "243", "244", "245", "248", "249", "250", "251", "252", "253",
+        "254", "255", "256", "257", "258", "260", "261", "262", "263", "264", "265", "266", "267", "268", "269", "291", "297", "298", "299",
+        "350", "351", "352", "353", "354", "355", "356", "357", "358", "359", "370", "371", "372", "373", "374", "375", "376", "377", "378",
+        "379", "380", "381", "382", "383", "385", "386", "387", "389", "420", "421", "423", "501", "502", "503", "504", "505", "506", "507",
+        "508", "509", "590", "591", "592", "593", "594", "595", "596", "597", "598", "599", "670", "673", "674", "675", "676", "677", "678",
+        "679", "680", "685", "686", "687", "688", "689", "691", "692", "850", "852", "853", "855", "856", "880", "886", "960", "961", "962",
+        "963", "964", "965", "966", "967", "968", "970", "971", "972", "973", "974", "975", "976", "977", "992", "993", "994", "995", "996",
+        "998",
+    ];
+    const KEEPS_ZERO: &[&str] = &["39", "378", "379", "225", "242"];
+    match CODES.iter().find(|c| digits.starts_with(**c)) {
+        Some(code) if !KEEPS_ZERO.contains(code) && digits[code.len()..].starts_with('0') => {
+            format!("+{code}{}", digits[code.len()..].trim_start_matches('0'))
+        }
+        _ => format!("+{digits}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phone_numbers_lose_the_trunk_zero_after_their_country_code() {
+        use super::international_phone as p;
+        assert_eq!(p("+41 078 421 45 67"), "+41784214567");
+        assert_eq!(p("0033 06 12 34 56 78"), "+33612345678");
+        assert_eq!(p("+33 6 12 34 56 78"), "+33612345678");
+        assert_eq!(p("+39 06 1234 5678"), "+390612345678");
+        assert_eq!(p("+1 (212) 555-1234"), "+12125551234");
+        assert_eq!(p("+225 07 12 34 56 78"), "+2250712345678");
+        // Not international: left as typed (WhatsApp then asks for the country code).
+        assert_eq!(p(" 0784214567 "), "0784214567");
+    }
+
     use super::*;
     use crate::inbox::NewMessage;
 
@@ -3903,6 +3955,8 @@ mod tests {
         assert_eq!(step["type"], "cookies");
         assert_eq!(step["cookies"]["url"], "https://www.instagram.com/challenge/action/AX1/");
         assert_eq!(step["cookies"]["initial_cookies"][0]["name"], "csrftoken");
+        // As the browser that started the login, not the phone's WebView.
+        assert!(step["cookies"]["user_agent"].as_str().is_some_and(|ua| ua.starts_with("Mozilla/5.0")));
         assert_eq!(e.session_flow(&sid), "cookies");
         let v: Value = serde_json::from_str(&e.start_login("instagram".into(), "cookies".into()).unwrap()).unwrap();
         assert_eq!(v["step"]["type"], "cookies");

@@ -100,6 +100,8 @@ object EngineTexts {
 
     /** Fixed error texts of the engine and of Mosaik's server that reach the user. */
     val errors = listOf(
+        "Mosaik couldn't reach WhatsApp to ask for a code. Check the internet connection, then try again, or link with the QR code.",
+        "WhatsApp had a problem on its side: try again in a few minutes, or link with the QR code.",
         "not available",
         "not found",
         "server error",

@@ -364,8 +364,14 @@ internal suspend fun driveAssisted(
                 sentAt = System.currentTimeMillis()
             }
             "code" -> { onState("code", ""); return }
-            "captcha" -> { onState("page", tr("The page wants to check that you're a person: finish on it.")); return }
-            "error" -> { onState("error", st.optString("text")); return }
+            "captcha" -> {
+                android.util.Log.w("Mosaik", "assisted login: the page asks for a captcha")
+                onState("page", tr("The page wants to check that you're a person: finish on it.")); return
+            }
+            "error" -> {
+                android.util.Log.w("Mosaik", "assisted login: the page shows an error")
+                onState("error", st.optString("text")); return
+            }
         }
         // The same screen for long after the password, or no answer at all: the page is shown.
         val now = System.currentTimeMillis()

@@ -80,6 +80,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -157,7 +158,14 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
     var attempt by remember { mutableIntStateOf(0) }
     var inputError by remember { mutableStateOf<String?>(null) }
     var snapChoices by remember { mutableStateOf(false) }
+    // A report of the failed login, its text filled in (where and what the error said).
+    var report by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    report?.let { ReportDialog(repo, initial = it) { report = null } }
+    fun reportFailure(shown: String) {
+        val where = step?.optString("step_id").orEmpty().ifEmpty { "start" }
+        report = tr("Connecting %1\$s didn't work (step: %2\$s): %3\$s", Networks.name(network), where, shown) + "\n\n"
+    }
 
     suspend fun run(retryable: Boolean = false, block: suspend () -> JSONObject) {
         busy = true
@@ -168,8 +176,11 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
             inputError = null
         } catch (e: Exception) {
             val m = e.message ?: e.toString()
-            // Where logins stop, by network and step (the error's text stays here).
-            if (!m.contains("account limit")) app.omnichat.Analytics.loginFailed(network, step?.optString("step_id").orEmpty().ifEmpty { "start" })
+            // Where logins stop, by network, step and kind of error (the error's text stays
+            // here, in the log a report can carry).
+            val where = step?.optString("step_id").orEmpty().ifEmpty { "start" }
+            android.util.Log.w("Mosaik", "login failed: $network at $where: $m")
+            if (!m.contains("account limit")) app.omnichat.Analytics.loginFailed(network, where, loginFailureKind(m))
             if (retryable && !m.contains("account limit")) {
                 inputError = app.omnichat.EngineTexts.error(m, false)
                 return
@@ -268,6 +279,9 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
                     text = tr("Try again"),
                     onClick = { if (session.isNotEmpty()) repo.cancelLogin(session); session = ""; attempt++ },
                 )
+                TextButton(onClick = { reportFailure(err) }, modifier = Modifier.padding(top = 6.dp)) {
+                    Text(tr("Report this problem"), color = skin.accent)
+                }
             }
             return@Column
         }
@@ -307,6 +321,7 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
                     busy = busy,
                     inputError = inputError,
                     onStartOver = { if (session.isNotEmpty()) repo.cancelLogin(session); session = ""; attempt++ },
+                    onReport = { reportFailure(tr(it)) },
                 ) { input ->
                     hideKeyboard()
                     scope.launch { run(retryable) { repo.submitLogin(session, input) } }
@@ -389,7 +404,9 @@ private fun DisplayStep(network: String, instructions: String, d: JSONObject, on
             color = skin.text,
             textAlign = TextAlign.Center,
         )
-        if (instructions.isNotEmpty()) {
+        // WhatsApp's code has its steps under it (WhatsAppCodeSteps), not a line of arrows here.
+        val whatsappCode = network == "whatsapp" && type == "code"
+        if (instructions.isNotEmpty() && !whatsappCode) {
             Text(instructions, style = MaterialTheme.typography.bodyMedium, color = skin.textDim, textAlign = TextAlign.Center)
         }
 
@@ -510,16 +527,7 @@ private fun DisplayStep(network: String, instructions: String, d: JSONObject, on
                         }
                     }
                 }
-                if (network == "whatsapp") {
-                    IosGroupedCard {
-                        Text(
-                            tr("In WhatsApp: ⋮ → Linked devices → Link a device → Link with phone number instead, then type this code."),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = skin.textDim,
-                            modifier = Modifier.padding(14.dp),
-                        )
-                    }
-                }
+                if (whatsappCode) WhatsAppCodeSteps()
             }
             "progress" -> TransferProgress(d, onSkip)
             else -> CircularProgressIndicator(color = skin.accent)
@@ -563,43 +571,6 @@ private fun openApp(context: Context, packages: List<String>) {
     }
 }
 
-/** International format: keep digits, one leading +. A number typed the local way (079…, a
- *  single leading 0) gets the country code of the phone's SIM or region, as the networks want
- *  it; one already with + or 00 stays as it is. */
-internal fun normalizePhone(raw: String, country: String = ""): String {
-    val digits = raw.filter { it.isDigit() }
-    if (digits.isEmpty()) return raw.trim()
-    val t = raw.trim()
-    if (t.startsWith("+") || digits.startsWith("00")) return "+" + digits.removePrefix("00")
-    val code = DIAL_CODES[country.uppercase()]
-    return when {
-        code != null && digits.startsWith("0") -> "+" + code + digits.drop(1)
-        // North America: 10 digits without the 1.
-        code == "1" && digits.length == 10 -> "+1$digits"
-        else -> "+$digits"
-    }
-}
-
-/** The phone's country (SIM, then network, then region settings), as an ISO code. */
-internal fun phoneCountry(context: android.content.Context): String {
-    val tm = context.getSystemService(android.telephony.TelephonyManager::class.java)
-    return listOf(tm?.simCountryIso, tm?.networkCountryIso, java.util.Locale.getDefault().country)
-        .firstOrNull { !it.isNullOrBlank() }.orEmpty().uppercase()
-}
-
-internal val DIAL_CODES = mapOf(
-    "CH" to "41", "FR" to "33", "BE" to "32", "LU" to "352", "DE" to "49", "AT" to "43", "IT" to "39",
-    "ES" to "34", "PT" to "351", "NL" to "31", "GB" to "44", "IE" to "353", "DK" to "45", "SE" to "46",
-    "NO" to "47", "FI" to "358", "PL" to "48", "CZ" to "420", "SK" to "421", "HU" to "36", "RO" to "40",
-    "BG" to "359", "GR" to "30", "HR" to "385", "SI" to "386", "RS" to "381", "TR" to "90", "RU" to "7",
-    "UA" to "380", "US" to "1", "CA" to "1", "MX" to "52", "BR" to "55", "AR" to "54", "CO" to "57",
-    "CL" to "56", "PE" to "51", "MA" to "212", "DZ" to "213", "TN" to "216", "EG" to "20", "SN" to "221",
-    "CI" to "225", "CM" to "237", "NG" to "234", "ZA" to "27", "KE" to "254", "IN" to "91", "PK" to "92",
-    "BD" to "880", "CN" to "86", "JP" to "81", "KR" to "82", "VN" to "84", "TH" to "66", "ID" to "62",
-    "PH" to "63", "MY" to "60", "SG" to "65", "AU" to "61", "NZ" to "64", "SA" to "966", "AE" to "971",
-    "IL" to "972", "IR" to "98", "IQ" to "964",
-)
-
 @Composable
 private fun UserInputStep(
     network: String,
@@ -608,12 +579,15 @@ private fun UserInputStep(
     busy: Boolean,
     inputError: String?,
     onStartOver: () -> Unit,
+    onReport: (String) -> Unit,
     submit: (JSONObject) -> Unit,
 ) {
     val skin = LocalSkin.current
     val fields = params.optJSONArray("fields") ?: JSONArray()
     val context = LocalContext.current
     val values = remember(params) { mutableStateMapOf<String, String>() }
+    // The country of the phone fields: the phone's own until another is picked.
+    var country by remember { mutableStateOf(phoneCountry(context).takeIf { it in DIAL_CODES }.orEmpty()) }
     val showPassword = remember(params) { mutableStateMapOf<String, Boolean>() }
 
     // Separate captchas from normal grouped Apple input fields
@@ -675,11 +649,15 @@ private fun UserInputStep(
                         )
                         Spacer(Modifier.height(4.dp))
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            // Hidden once the number is typed with its own + or 00.
+                            if (type == "phone_number" && !currentVal.trim().let { it.startsWith("+") || it.startsWith("00") }) {
+                                PhoneCountryButton(country) { country = it }
+                            }
                             Box(Modifier.weight(1f)) {
                                 if (currentVal.isEmpty()) {
                                     Text(
                                         when (type) {
-                                            "phone_number" -> DIAL_CODES[phoneCountry(context)]?.let { "+$it …" } ?: "+33 6 12 34 56 78"
+                                            "phone_number" -> if (country.isNotEmpty()) tr("Phone number") else "+33 6 12 34 56 78"
                                             "password" -> "••••••••••••"
                                             "2fa_code" -> "123 456"
                                             else -> tr(f.optString("name", id))
@@ -760,7 +738,10 @@ private fun UserInputStep(
             if (inputError != null) {
                 Spacer(Modifier.height(10.dp))
                 Text(tr(inputError), color = AppleColors.iosRed(skin.dark), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-                TextButton(onClick = onStartOver) { Text(tr("Start over"), color = skin.accent) }
+                Row(horizontalArrangement = Arrangement.Center) {
+                    TextButton(onClick = onStartOver) { Text(tr("Start over"), color = skin.accent) }
+                    TextButton(onClick = { onReport(inputError) }) { Text(tr("Report this problem"), color = skin.textDim) }
+                }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -774,12 +755,31 @@ private fun UserInputStep(
                         val f = fields.getJSONObject(idx)
                         val id = f.getString("id")
                         var v = (values[id] ?: f.optString("default_value")).trim()
-                        if (f.optString("type") == "phone_number") v = normalizePhone(v, phoneCountry(context))
+                        if (f.optString("type") == "phone_number") v = normalizePhone(v, country)
                         out.put(id, v)
                     }
                     submit(out)
                 },
             )
+            // A slow answer (WhatsApp's code on a weak connection can take a minute): say it
+            // is still on its way rather than leave the spinner alone.
+            var slow by remember { mutableStateOf(false) }
+            LaunchedEffect(busy) {
+                slow = false
+                if (busy) {
+                    delay(15_000)
+                    slow = true
+                }
+            }
+            if (busy && slow) {
+                Text(
+                    tr("Still waiting for %1\$s… This can take a minute on a slow connection.", Networks.name(network)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = skin.textDim,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
         }
 
         // Apple privacy glyph reassurance footer
@@ -1060,6 +1060,16 @@ private fun CookieStep(
 
                         override fun doUpdateVisitedHistory(view: WebView, pageUrl: String, isReload: Boolean) {
                             currentUrl = pageUrl
+                            // Where the login went, for a report (pageTrace keeps no id or token).
+                            android.util.Log.i("Mosaik", "login page ($network): ${pageTrace(pageUrl)}")
+                        }
+
+                        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                            if (request.isForMainFrame) android.util.Log.w("Mosaik", "login page ($network): HTTP ${response.statusCode} on ${pageTrace(request.url.toString())}")
+                        }
+
+                        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                            if (request.isForMainFrame) android.util.Log.w("Mosaik", "login page ($network): ${error.description} on ${pageTrace(request.url.toString())}")
                         }
 
                         override fun onPageFinished(view: WebView, pageUrl: String) {
@@ -1349,5 +1359,78 @@ private fun TransferProgress(d: JSONObject, onSkip: (String) -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** The kind of a login error, for the count of where logins stop (never the error's text,
+ *  which can hold a number or a name). */
+internal fun loginFailureKind(message: String): String {
+    val m = message.lowercase()
+    return when {
+        listOf("timed out", "timeout", "expired").any { it in m } -> "timeout"
+        listOf("reach", "connection", "network", "internet", "unreachable", "dns").any { it in m } -> "network"
+        listOf("wait", "rate", "too many", "later").any { it in m } -> "rate"
+        listOf("number", "country code").any { it in m } -> "number"
+        listOf("captcha", "a person", "robot").any { it in m } -> "captcha"
+        listOf("password", "credentials").any { it in m } -> "password"
+        listOf("refused", "isn't available", "not available", "blocked", "banned").any { it in m } -> "refused"
+        else -> "other"
+    }
+}
+
+/** A login page's address for the log: its host and the path's plain words only
+ *  (instagram.com/challenge/action), never ids, codes or the query. */
+internal fun pageTrace(url: String): String {
+    val u = runCatching { Uri.parse(url) }.getOrNull() ?: return "?"
+    val words = u.pathSegments.orEmpty().filter { Regex("[a-z_-]{1,24}").matches(it) }
+    return (listOf(u.host.orEmpty()) + words).joinToString("/")
+}
+
+/**
+ * Where to type WhatsApp's code, step by step as on an iPhone's setup screens: many didn't find
+ * "Linked devices" from one line of arrows. The menus' names are in bold (**…** in the texts).
+ */
+@Composable
+private fun WhatsAppCodeSteps() {
+    val skin = LocalSkin.current
+    val steps = listOf(
+        tr("Open **WhatsApp** (the button above copies the code too)."),
+        tr("Tap **⋮** at the top right (on iPhone: **Settings**), then **Linked devices**."),
+        tr("Tap **Link a device**, then **Link with phone number instead**, at the bottom."),
+        tr("Type the code above, or paste it."),
+    )
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            tr("On the phone with this WhatsApp account").uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.4.sp,
+            color = skin.textDim,
+            modifier = Modifier.padding(start = 16.dp, bottom = 6.dp),
+        )
+        IosGroupedCard {
+            steps.forEachIndexed { i, step ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(26.dp).clip(CircleShape).background(skin.accent), contentAlignment = Alignment.Center) {
+                        Text("${i + 1}", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    }
+                    Text(boldMarked(step), style = MaterialTheme.typography.bodyMedium, color = skin.text, modifier = Modifier.padding(start = 14.dp))
+                }
+                if (i < steps.lastIndex) IosInsetDivider(startIndent = 54.dp)
+            }
+        }
+        Text(
+            tr("WhatsApp may also show a notification to link a device: tap it to type the code straight away."),
+            style = MaterialTheme.typography.bodySmall,
+            color = skin.textDim,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp),
+        )
+    }
+}
+
+/** A text whose **parts** are in bold. */
+private fun boldMarked(text: String) = androidx.compose.ui.text.buildAnnotatedString {
+    text.split("**").forEachIndexed { i, part ->
+        if (i % 2 == 1) withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold)) { append(part) } else append(part)
     }
 }

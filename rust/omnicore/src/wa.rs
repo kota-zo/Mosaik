@@ -81,6 +81,10 @@ struct Inner {
     /// presence was last asked for.
     available_at: i64,
     subscribed: std::collections::HashMap<String, i64>,
+    /// The number a login by pairing code is for, and how many times its code was asked
+    /// for again after the connection was too slow (see `PairingCodeError`).
+    pair_phone: Option<String>,
+    pair_retries: u8,
 }
 
 #[derive(Clone)]
@@ -106,7 +110,7 @@ fn err(e: impl std::fmt::Display) -> EngineError {
 impl Wa {
     pub fn new(inbox: Arc<Inbox>, dir: PathBuf, slot: u32) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let wa = Self { inbox, dir, slot, inner: Arc::new(Mutex::new(Inner { client: None, handle: None, connected: false, available_at: 0, subscribed: Default::default() })), login_tx: tx, login_rx: Arc::new(tokio::sync::Mutex::new(rx)) };
+        let wa = Self { inbox, dir, slot, inner: Arc::new(Mutex::new(Inner { client: None, handle: None, connected: false, available_at: 0, subscribed: Default::default(), pair_phone: None, pair_retries: 0 })), login_tx: tx, login_rx: Arc::new(tokio::sync::Mutex::new(rx)) };
         wa.init_polls();
         wa.init_identity();
         wa
@@ -219,6 +223,11 @@ impl Wa {
                 let w = events.clone();
                 async move { w.on_event(&e, &client).await }
             });
+        {
+            let mut i = self.lock();
+            i.pair_phone = pair.clone().filter(|p| !p.is_empty());
+            i.pair_retries = 0;
+        }
         if let Some(phone) = pair.filter(|p| !p.is_empty()) {
             builder = builder.with_pair_code(PairCodeOptions { phone_number: phone, ..Default::default() });
         }
@@ -236,6 +245,25 @@ impl Wa {
         let mut i = self.lock();
         i.client = Some(client);
         i.handle = Some(handle);
+    }
+
+    /// Asks for the pairing code again on the same connection, once it is up. A failure
+    /// comes back as another `PairingCodeError`.
+    async fn ask_pair_code_again(&self, client: Arc<Client>, phone: String) {
+        let current = || self.lock().client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &client));
+        if client.wait_for_socket_ready(Duration::from_secs(60)).await.is_err() {
+            if current() {
+                log::warn!("whatsapp: still no connection to ask for a pairing code");
+                let _ = self.login_tx.send(LoginEvent::Failed(pair_code_failure("socket wait timed out", None).into()));
+            }
+            return;
+        }
+        if !current() || client.is_logged_in() {
+            return;
+        }
+        if let Err(e) = client.pair_with_code(PairCodeOptions { phone_number: phone, ..Default::default() }).await {
+            log::warn!("whatsapp: pairing code asked again: {e}");
+        }
     }
 
     pub fn disconnect(&self) {
@@ -309,6 +337,27 @@ impl Wa {
             // No code is coming for this number: without this the login screen waited forever.
             WaEvent::PairingCodeError(p) => {
                 log::warn!("whatsapp: no pairing code: {} (refusal {:?})", p.error, p.rejection);
+                // The connection was too slow to ask (the library gives up after 30 s on a
+                // slow network): ask again, twice at most, instead of blaming the number.
+                if p.rejection.is_none() && pair_code_unreachable(&p.error) {
+                    let phone = {
+                        let mut i = self.lock();
+                        let same = i.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, client));
+                        match i.pair_phone.clone() {
+                            Some(phone) if same && i.pair_retries < 2 => {
+                                i.pair_retries += 1;
+                                Some(phone)
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(phone) = phone {
+                        log::info!("whatsapp: asking for the pairing code again");
+                        let (w, c) = (self.clone(), client.clone());
+                        tokio::spawn(async move { w.ask_pair_code_again(c, phone).await });
+                        return;
+                    }
+                }
                 let _ = self.login_tx.send(LoginEvent::Failed(pair_code_failure(&p.error, p.rejection).into()));
             }
             WaEvent::LoggedOut(_) => {
@@ -1225,9 +1274,12 @@ fn pair_code_failure(error: &str, refusal: Option<whatsapp_rust::pair_code::Pair
     match refusal {
         Some(R::FeatureNotAvailable) => return "Linking with a phone number isn't available for this account: link with the QR code instead.",
         Some(R::RateOverlimit) | Some(R::BadRequest) => return "WhatsApp asks to wait before a new code: try again in a few minutes, or link with the QR code.",
+        Some(R::InternalServerError) => return "WhatsApp had a problem on its side: try again in a few minutes, or link with the QR code.",
         _ => {}
     }
-    if error.contains("international") {
+    if refusal.is_none() && pair_code_unreachable(error) {
+        "Mosaik couldn't reach WhatsApp to ask for a code. Check the internet connection, then try again, or link with the QR code."
+    } else if error.contains("international") {
         "Type the number with its country code (for example +33 6 12 34 56 78)."
     } else if error.contains("too short") || error.contains("required") {
         "This phone number is too short: type it in full, with its country code."
@@ -1236,6 +1288,12 @@ fn pair_code_failure(error: &str, refusal: Option<whatsapp_rust::pair_code::Pair
     } else {
         "WhatsApp didn't give a code for this number. Check that it is the number of your WhatsApp account, with its country code, or link with the QR code instead."
     }
+}
+
+/// Whether no code came because WhatsApp couldn't be reached in time (a slow or lost
+/// connection), not because it refused: asking again may work.
+fn pair_code_unreachable(error: &str) -> bool {
+    ["socket wait", "timed out", "not connected", "socket error", "disconnect node", "channel closed"].iter().any(|k| error.contains(k))
 }
 
 /// Whether a message is a poll (any of its versions).

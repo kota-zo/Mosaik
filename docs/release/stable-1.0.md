@@ -57,6 +57,19 @@ screen with a short description, deleted as soon as the test is over.
 
 ## Publishing
 
+**From 1.0.0 on, one release for both apps** (decided 8 Dec 2026). Until then the phone app
+(`1.0.0-beta.N`, a pre-release) and the computer app (`0.2.x`, not a pre-release) have their own
+release each: both apps read their version from the release's tag, and the desktop app (not a
+beta) skips pre-releases. From 1.0.0 both apps carry the same version: the desktop app goes from
+0.2.x to 1.0.0 (`desktop/package.json`, `desktop/src-tauri/tauri.conf.json` and `Cargo.toml`),
+and each later version ships for both at once (1.0.1, 1.1.0…). There is a single release
+`v<version>`: the APK, the Windows and Linux installers, `latest.json` and the signatures
+zip. The two workflows (`release.yml`, `desktop.yml`) already add their files to an existing
+draft of the same tag. The notes come from one file covering both apps: `desktop.yml` reads
+`notes-desktop-<version>.md`, so it has to read the same notes as the APK. No more copies of one
+app's files in the other's release (beta 4's Linux files made the web page think Windows wasn't
+out).
+
 1. `versionCode` 17 and `versionName` "1.0.0" in `android/app/build.gradle.kts`.
 2. `tools/build-release.sh`, then `sha256sum dist/mosaik-1.0.0.apk`.
 3. A GitHub release (not a pre-release) tagged `v1.0.0` on `kota-zo/Mosaik`, with the APK and

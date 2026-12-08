@@ -70,6 +70,16 @@ object WhatsNew {
     /** Newest first. Texts are the English originals, translated when shown. */
     val releases: List<Release> = listOf(
         Release(
+            20, "1.0.0 beta 5",
+            listOf(
+                Item(Icons.AutoMirrored.Filled.Login, Color(0xFF25D366), "WhatsApp: pick your country next to the number, as in WhatsApp."),
+                Item(Icons.Default.Tune, Color(0xFF25D366), "WhatsApp: clear steps show where to type the code on your phone."),
+                Item(Icons.Default.Wifi, Color(0xFF34C759), "WhatsApp: on a slow connection the code is asked for again instead of failing."),
+                Item(Icons.Default.Security, Color(0xFFE1306C), "Instagram: fewer problems with its security check (captcha)."),
+                Item(Icons.Default.AutoAwesome, Color(0xFFFF8A00), "A login that fails can be reported in one tap."),
+            ),
+        ),
+        Release(
             19, "1.0.0 beta 4.1",
             listOf(
                 Item(Icons.AutoMirrored.Filled.Login, Color(0xFFE1306C), "Instagram stays connected after you close the app."),
