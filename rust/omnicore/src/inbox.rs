@@ -303,8 +303,10 @@ impl Inbox {
         }
         if kind == "event" {
             EVENTS_SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::engine_chat::nudge();
         } else if kind == "event_update" && !event.is_empty() {
             note_changed(event);
+            crate::engine_chat::nudge();
         }
         let mut o = json!({ "kind": kind });
         if !room.is_empty() {

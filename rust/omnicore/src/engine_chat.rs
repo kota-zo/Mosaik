@@ -206,6 +206,16 @@ fn wake() {
     WAKE.1.notify_all();
 }
 
+/// A message came or changed (inbox.rs): the keeper looks now, not at its next two-second look,
+/// so a message is saved within a second of arriving.
+pub(crate) fn nudge() {
+    wake();
+}
+
+/// Pause after being woken before looking: a burst of messages (a chat's sync) is looked at in
+/// one go rather than one look per message.
+const SETTLE: Duration = Duration::from_millis(300);
+
 /// Waits until woken or `timeout`; true when woken.
 fn wait(timeout: Duration) -> bool {
     let guard = WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -226,8 +236,8 @@ static WAITING_FOR_SNAPCHAT: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// history gone over in one chat no longer holds back the new messages of the others.
 static NEXT_ROOM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Starts the chat keeper. It looks at its chats when woken (a setting turned on), within
-/// seconds of new messages or of a change to one it waits for (a Snap opened, a message now
+/// Starts the chat keeper. It looks at its chats when woken (a setting turned on, a message
+/// come or changed), within seconds of new messages or of a change to one it waits for (a Snap opened, a message now
 /// readable), when a Snapchat account it waits for connects, and once a minute otherwise; it
 /// holds the engine only while it works.
 pub(crate) fn spawn_keeper(engine: &Arc<Engine>) {
@@ -241,6 +251,11 @@ pub(crate) fn spawn_keeper(engine: &Arc<Engine>) {
         let mut connected = usize::MAX;
         loop {
             let woken = wait(LOOK_EVERY);
+            if woken {
+                std::thread::sleep(SETTLE);
+                // The burst's own nudges are covered by this look.
+                *WAKE.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            }
             let now_seen = EVENTS_SEEN.load(Ordering::Relaxed);
             let mut changed = crate::inbox::take_changed();
             let now_connected = if WAITING_FOR_SNAPCHAT.load(Ordering::Relaxed) {
