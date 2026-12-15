@@ -118,6 +118,8 @@ interface EngineApi {
     fun snapchatStorySeen(loginID: String, snapID: String, ownerID: String, createdMs: Long, expiresMs: Long, tell: Boolean): Unit = throw UnsupportedOperationException("not in this engine")
     fun markStatusSeen(roomID: String, eventID: String, tellSender: Boolean): Unit
     fun mediaPath(uri: String): String
+    /** The media's file when already on the phone, "" when not (never downloads). */
+    fun mediaCached(uri: String): String = ""
     fun tiktokVideo(itemID: String): String = throw UnsupportedOperationException("not in this engine")
     fun messageInfo(roomID: String, eventID: String): String = throw UnsupportedOperationException("not in this engine")
     fun myProfile(network: String, loginID: String): String

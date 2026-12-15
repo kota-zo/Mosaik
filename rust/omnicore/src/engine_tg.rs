@@ -34,12 +34,13 @@ impl Engine {
 
     /// "Mark as unread" (or read) here goes to Telegram too, so its apps show the same.
     /// A chat's state set here, sent to the networks whose own module takes it (Telegram,
-    /// Instagram, Messenger…; WhatsApp, Signal and LinkedIn above have their own way).
+    /// Instagram, Messenger, Google Messages…; WhatsApp, Signal and LinkedIn above have their own way).
     pub(crate) fn push_chat_state(&self, room: &str, s: crate::inbox::NetChatState) {
         let Some((network, ..)) = self.inbox.portal(room) else { return };
         match network.as_str() {
             crate::tg::NET => self.tg_push_state(room, s),
             crate::ig::NET => self.ig_push_state(room, s),
+            crate::gm::NET => self.gm_push_state(room, s),
             crate::linkedin::NET => {
                 let Some((_, _, portal)) = self.inbox.portal(room) else { return };
                 let li = self.li_of(room);

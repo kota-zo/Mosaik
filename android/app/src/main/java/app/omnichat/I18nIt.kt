@@ -2693,5 +2693,28 @@ object I18nIt {
         "This sticker's format can't be sent on Telegram." to "Il formato di questo sticker non può essere inviato su Telegram.",
         "No Telegram account has this number." to "Nessun account Telegram ha questo numero.",
         "Too many number lookups. Wait a moment, then try again." to "Troppe ricerche di numeri. Attendi un momento, poi riprova.",
+        // Media auto-download (AutoDownload.kt, Storage & data).
+        "Couldn't download" to "Download non riuscito",
+        "When connected on Wi-Fi" to "Con Wi-Fi",
+        "When roaming" to "In roaming",
+        "When using mobile data" to "Con dati mobili",
+        "Photos" to "Foto",
+        "Documents" to "Documenti",
+        "No media" to "Nessun media",
+        "All media" to "Tutti i media",
+        "Media auto-download" to "Download automatico media",
+        "Voice messages always download. Other media shows its size: a tap downloads it. With Android's Data Saver on, only voice messages download on mobile data." to "I messaggi vocali si scaricano sempre. Gli altri media mostrano le dimensioni: un tocco li scarica. Con il Risparmio dati di Android attivo, con i dati mobili si scaricano solo i messaggi vocali.",
+        "Media that downloads by itself on this connection." to "Media che si scaricano da soli con questa connessione.",
+        "In Storage & data" to "In Spazio e dati",
+        "The login page stopped. Try again." to "La pagina di accesso si è interrotta. Riprova.",
+        "Missed calls" to "Chiamate perse",
+        "Call ringtone" to "Suoneria delle chiamate",
+        "so calls ring out loud" to "perché le chiamate squillino davvero",
+        // A chat's mute and archive, synced with the networks (ui/ChatInfoScreen.kt).
+        "Archive chat" to "Archivia chat",
+        "Unarchive chat" to "Rimuovi chat dall’archivio",
+        "Until %1\$s" to "Fino a %1\$s",
+        "Also on %1\$s" to "Anche su %1\$s",
+        "In Mosaik only" to "Solo in Mosaik",
     )
 }

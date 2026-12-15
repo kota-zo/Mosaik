@@ -95,3 +95,6 @@ jobs:
           name: mosaik-apk
           path: dist/*.apk
           retention-days: 3
+      - name: Android unit tests
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest

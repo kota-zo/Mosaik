@@ -83,6 +83,8 @@ object Calls {
     private const val NOTIFICATION_ID = 7001
     private const val CHANNEL_ONGOING = "calls_active"
     private const val CHANNEL_QUIET = "calls_quiet"
+    private const val CHANNEL_MISSED = "calls_missed"
+    private const val MISSED_BASE = 7100
     val current = MutableStateFlow<CallInfo?>(null)
     /** When [current] was last told about (time since boot). */
     @Volatile private var currentAt = 0L
@@ -99,6 +101,13 @@ object Calls {
         )
         // Calls of a network turned off in Settings: Mosaik stays out of them (no ring, no screen).
         if (info.id in ignored) return
+        // A call whose offer came too late to ring (it waited for the phone, asleep or offline,
+        // until the caller gave up): said as a missed call, never rung nor taken as the current call.
+        if (info.state == "missed") {
+            Log.i("Omnichat", "Call from ${info.network} came too late to ring (${info.reason}): shown as missed")
+            if (!info.outgoing && Prefs.callsOn(context, info.network)) missed(context, info)
+            return
+        }
         if (info.state == "ringing" && !info.outgoing && !Prefs.callsOn(context, info.network)) {
             ignored += info.id
             android.util.Log.i("Omnichat", "Call from ${info.network} not rung: its calls are off in Settings")
@@ -109,7 +118,10 @@ object Calls {
         // end never came: the engine restarted, the network went) doesn't hold back the next.
         val stale = shown != null && shown.state in setOf("ringing", "connecting") &&
             android.os.SystemClock.elapsedRealtime() - currentAt > 90_000L
-        if (shown != null && shown.id != info.id && shown.state != "ended" && !stale) return
+        if (shown != null && shown.id != info.id && shown.state != "ended" && !stale) {
+            if (info.state == "ringing" && !info.outgoing) Log.w("Omnichat", "Call from ${info.network} not rung: another call is ${shown.state}")
+            return
+        }
         if (stale && shown != null && shown.id != info.id) cancel(context)
         current.value = info
         currentAt = android.os.SystemClock.elapsedRealtime()
@@ -140,6 +152,8 @@ object Calls {
             }
             "ended" -> {
                 cancel(context)
+                // Rang here and nobody answered: a missed call stays in the notifications.
+                if (missedHere(shown, info)) missed(context, info)
                 AudioLink.stop()
                 stopRecording(context)
             }
@@ -174,12 +188,15 @@ object Calls {
         }
     }
 
-    private fun ring(context: Context, info: CallInfo, quiet: Boolean = false) {
-        val nm = context.getSystemService(NotificationManager::class.java)
-        if (quiet && nm.getNotificationChannel(CHANNEL_QUIET) == null) {
-            nm.createNotificationChannel(NotificationChannel(CHANNEL_QUIET, tr("Calls during a focus mode"), NotificationManager.IMPORTANCE_LOW))
-        }
-        if (nm.getNotificationChannel(CHANNEL) == null) {
+    /**
+     * The channel incoming calls ring on, made if it isn't there yet. Made before the first call
+     * too (CallReadiness), so a ringtone turned down or a channel turned off can be seen and
+     * fixed before a call goes unheard.
+     */
+    fun ensureRingChannel(context: Context): NotificationChannel? {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return null
+        nm.getNotificationChannel(CHANNEL)?.let { return it }
+        return runCatching {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, tr("Calls"), NotificationManager.IMPORTANCE_HIGH).apply {
                     setSound(
@@ -189,7 +206,27 @@ object Calls {
                     enableVibration(true)
                 },
             )
+            nm.getNotificationChannel(CHANNEL)
+        }.getOrNull()
+    }
+
+    /** The channel's ID, for its settings page. */
+    const val RING_CHANNEL = CHANNEL
+
+    private fun ring(context: Context, info: CallInfo, quiet: Boolean = false) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (quiet && nm.getNotificationChannel(CHANNEL_QUIET) == null) {
+            nm.createNotificationChannel(NotificationChannel(CHANNEL_QUIET, tr("Calls during a focus mode"), NotificationManager.IMPORTANCE_LOW))
         }
+        val channel = ensureRingChannel(context)
+        // Why a call can come and not be heard, in the log a problem report carries.
+        val audible = ringAudible(nm.areNotificationsEnabled(), channel?.importance)
+        Log.i(
+            "Omnichat",
+            "Call from ${info.network} ringing" + (if (quiet) " quietly (focus mode)" else "") +
+                (if (audible) "" else ": notifications are off or the Calls channel is turned down, it rings silently or not at all") +
+                (if (Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) " (no full-screen call screen allowed)" else ""),
+        )
         fun screen(action: String, code: Int) = PendingIntent.getActivity(
             context, code,
             Intent(context, CallActivity::class.java).setAction(action).putExtra("id", info.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -209,7 +246,7 @@ object Calls {
                 .addAction(0, tr("Decline"), screen("decline", 2))
                 .addAction(0, tr("Answer"), screen("answer", 3))
                 .build()
-            runCatching { nm.notify(NOTIFICATION_ID, q) }
+            runCatching { nm.notify(NOTIFICATION_ID, q) }.onFailure { Log.w("Omnichat", "Call notification refused: ${it.javaClass.simpleName}") }
             return
         }
         val n = NotificationCompat.Builder(context, CHANNEL)
@@ -230,8 +267,54 @@ object Calls {
             )).build()
         }.getOrNull() ?: n.setStyle(null).addAction(0, tr("Decline"), screen("decline", 2)).addAction(0, tr("Answer"), screen("answer", 3)).build()
         styled.flags = styled.flags or Notification.FLAG_INSISTENT
-        runCatching { nm.notify(NOTIFICATION_ID, styled) }
+        runCatching { nm.notify(NOTIFICATION_ID, styled) }.onFailure { e ->
+            // Refused as a call (CallStyle): rung as a plain notification rather than not at all.
+            Log.w("Omnichat", "Call notification refused: ${e.javaClass.simpleName}; ringing without the call layout")
+            val plain = n.setStyle(null).addAction(0, tr("Decline"), screen("decline", 2)).addAction(0, tr("Answer"), screen("answer", 3)).build()
+            plain.flags = plain.flags or Notification.FLAG_INSISTENT
+            runCatching { nm.notify(NOTIFICATION_ID, plain) }.onFailure { Log.w("Omnichat", "Call notification refused again: ${it.javaClass.simpleName}") }
+        }
     }
+
+    /** A call that wasn't answered here: its notice, one per call, until it is tapped or swiped away. */
+    private fun missed(context: Context, info: CallInfo) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_MISSED) == null) {
+            runCatching { nm.createNotificationChannel(NotificationChannel(CHANNEL_MISSED, tr("Missed calls"), NotificationManager.IMPORTANCE_DEFAULT)) }
+        }
+        val open = PendingIntent.getActivity(
+            context, 6, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_MISSED)
+            .setSmallIcon(android.R.drawable.sym_call_missed)
+            .setContentTitle(info.name.ifEmpty { Networks.name(info.network) })
+            .setContentText(tr("%1\$s · %2\$s", tr("Missed call"), Networks.name(info.network)))
+            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        runCatching { nm.notify(missedId(info.id), n) }.onFailure { Log.w("Omnichat", "Missed call notification refused: ${it.javaClass.simpleName}") }
+    }
+
+    /** One missed-call notice per call, apart from the ringing one. */
+    internal fun missedId(callId: String): Int = MISSED_BASE + (callId.hashCode() and 0x3FF)
+
+    /**
+     * A call that rang here (incoming, shown as ringing) and ended unanswered: [previous] is the
+     * call shown before [change] came.
+     */
+    internal fun missedHere(previous: CallInfo?, change: CallInfo): Boolean =
+        change.state == "ended" && change.reason == "missed" && !change.outgoing &&
+            previous != null && previous.id == change.id && previous.state == "ringing" && !previous.outgoing
+
+    /**
+     * Whether a call rings out loud: the app's notifications on, and its Calls channel not
+     * turned below high importance (made at the first call when it isn't there: null).
+     */
+    internal fun ringAudible(notificationsOn: Boolean, channelImportance: Int?): Boolean =
+        notificationsOn && (channelImportance == null || channelImportance >= NotificationManager.IMPORTANCE_HIGH)
 
     /**
      * The "call in progress" notification, as the official apps show: it brings the call

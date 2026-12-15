@@ -1394,7 +1394,7 @@ impl Snap {
 
     /// A message that arrived encrypted is notified once it is readable (the app does not
     /// notify the placeholder: it may be a Snap, which the user may not want notified). Only a
-    /// fresh one, from someone else, in a chat that is not muted.
+    /// fresh one, from someone else, in a chat that is not muted (or that the user wants notified).
     fn notify_decrypted(&self, room: &str, remote_id: &str, mine: bool, live: bool, ts: i64) {
         if mine || !live || crate::inbox::now_ms() - ts > 15 * 60_000 {
             return;
@@ -1405,12 +1405,7 @@ impl Snap {
         if hidden {
             return;
         }
-        let muted: i64 = self
-            .inbox
-            .db()
-            .query_row("SELECT muted_until FROM room WHERE room_id=?", [room], |r| r.get(0))
-            .unwrap_or(0);
-        if muted >= 0 && muted < crate::inbox::now_ms() {
+        if self.inbox.notifies(room) {
             self.inbox.emit("notify", room, &event, NET, None);
         }
     }

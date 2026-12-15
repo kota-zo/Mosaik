@@ -2,6 +2,7 @@ package app.omnichat.ui
 
 import android.content.Context
 import android.net.ConnectivityManager
+import app.omnichat.AutoDownload
 import app.omnichat.Message
 import app.omnichat.OmniApp
 import app.omnichat.Prefs
@@ -25,8 +26,9 @@ import kotlin.coroutines.coroutineContext
  *
  * - Likely chats: unread, pinned, opened often or lately (a score that fades with time).
  * - Their last messages come from the phone's database into memory ([ChatMemory]); their media
- *   are downloaded: on Wi-Fi pictures, voice notes and short videos, on mobile data thumbnails
- *   only.
+ *   are downloaded as the media auto-download settings let them on the connection of the moment
+ *   ([AutoDownload]): voice notes always, the rest by kind; thumbnails always. Videos and files
+ *   only when small, and only for the first chats.
  * - At most [BUDGET] bytes of media nobody looked at yet. What is displayed leaves the list (it is
  *   then kept like any other media); what is still unseen after [KEEP_MS], or over the budget, is
  *   deleted. It can be downloaded again, as if it had never been read ahead.
@@ -36,6 +38,7 @@ internal object Preloader {
     private const val KEEP_MS = 36 * 3600_000L
     private const val PICTURE_MAX = 6L * 1024 * 1024
     private const val VIDEO_MAX = 8L * 1024 * 1024
+    private const val FILE_MAX = 8L * 1024 * 1024
     private const val HALF_LIFE_MS = 3 * 24 * 3600_000.0
 
     private class Ahead(val path: String, val size: Long, val at: Long)
@@ -114,16 +117,19 @@ internal object Preloader {
             coroutineContext.ensureActive()
             if (m.redacted) continue
             val light = thrifty(context)
-            // Photos and videos only as the user set them to download (their thumbnails still).
-            val auto = Prefs.photosAutoNow(context)
+            // Media only as the user set them to download on this connection (Settings, Storage &
+            // data, Media auto-download); thumbnails still, voice messages always.
             val thumb = m.content.optJSONObject("info")?.optString("thumbnail_url").orEmpty()
             val size = m.content.optJSONObject("info")?.optLong("size") ?: 0L
+            val kind = AutoDownload.kindOf(m.msgType, m.content)
+            val auto = kind != null && AutoDownload.now(context, kind, size)
             val uri = when {
                 // A Snap waiting is downloaded like Snapchat does (it stays unopened for its sender).
                 m.viewOnce() != null -> m.mediaUrl.takeIf { !light && unopenedSnaps(listOf(m)).isNotEmpty() && Prefs.readReceipts(context) }
-                m.msgType == "m.image" -> if (!auto) null else if (light) thumb else m.mediaUrl.takeIf { size <= PICTURE_MAX }
-                m.msgType == "m.audio" -> m.mediaUrl.takeIf { !light }
-                m.msgType == "m.video" -> if (!auto || light || size == 0L || size > VIDEO_MAX || rank > 1) thumb else m.mediaUrl
+                m.msgType == "m.image" -> if (auto && size <= PICTURE_MAX) m.mediaUrl else thumb
+                m.msgType == "m.audio" -> m.mediaUrl.takeIf { auto }
+                m.msgType == "m.video" -> if (!auto || size == 0L || size > VIDEO_MAX || rank > 1) thumb else m.mediaUrl
+                m.msgType == "m.file" -> m.mediaUrl.takeIf { auto && size in 1..FILE_MAX && rank <= 1 }
                 else -> null
             }
             if (uri.isNullOrEmpty()) continue

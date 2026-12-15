@@ -361,6 +361,8 @@ class AppState {
       videoRequest: !!d.video_request,
       muted: this.call?.id === d.id ? (this.call?.muted ?? false) : false,
     };
+    // A call that came too late to ring (the engine's "missed"): never the current call.
+    if (info.state === "missed") return;
     if (this.call && this.call.id !== info.id && this.call.state !== "ended") return; // one call at a time
     this.call = info;
     // A focus mode on: only calls it lets through bring the window up.

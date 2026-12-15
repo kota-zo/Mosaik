@@ -145,6 +145,13 @@ pub struct NetChatState {
     pub unread_mark: Option<bool>,
 }
 
+/// Whether a chat's mute (`muted_until`: 0 not muted, -1 for good, else its end in ms) lets a
+/// notification through at `now`. The chat's own choice wins over it: off never notifies, on
+/// notifies even while muted.
+pub fn notify_allowed(muted_until: i64, choice: Option<bool>, now: i64) -> bool {
+    choice.unwrap_or(muted_until >= 0 && muted_until <= now)
+}
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
@@ -993,15 +1000,9 @@ impl Inbox {
         }
         self.emit("event", m.room, &event, network, None);
         if m.live && !m.mine && !quiet {
-            let (muted, read_upto): (i64, i64) =
-                self.db().query_row("SELECT muted_until, read_upto_ts FROM room WHERE room_id=?", [m.room], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((0, 0));
+            let read_upto: i64 = self.db().query_row("SELECT read_upto_ts FROM room WHERE room_id=?", [m.room], |r| r.get(0)).unwrap_or(0);
             // Already read on another device (a catch-up after it was read there): no notification.
-            // A chat's own choice wins over the app's: off never notifies, on notifies even muted.
-            let unmuted = match self.chat_choice(m.room, "notify") {
-                Some(on) => on,
-                None => muted >= 0 && muted < now_ms(),
-            };
-            if unmuted && m.ts > read_upto {
+            if self.notifies(m.room) && m.ts > read_upto {
                 self.emit("notify", m.room, &event, network, None);
             }
         }
@@ -1237,6 +1238,13 @@ impl Inbox {
     }
 
     /// A chat's own choice for one of the app's settings (`None`: it follows the app's).
+    /// Whether a new message of this chat may be notified now: not while it is muted (here, or
+    /// in the network's own app, synced), unless the chat's own choice says otherwise.
+    pub fn notifies(&self, room: &str) -> bool {
+        let muted: i64 = self.db().query_row("SELECT muted_until FROM room WHERE room_id=?", [room], |r| r.get(0)).unwrap_or(0);
+        notify_allowed(muted, self.chat_choice(room, "notify"), now_ms())
+    }
+
     pub fn chat_choice(&self, room: &str, key: &str) -> Option<bool> {
         self.db().query_row("SELECT value FROM chat_setting WHERE room_id=? AND key=?", params![room, key], |r| r.get::<_, i64>(0)).optional().ok().flatten().map(|v| v != 0)
     }
@@ -1305,15 +1313,10 @@ impl Inbox {
         if (now_ms() - ts).abs() > 180_000 {
             return;
         }
-        let (author, muted): (String, i64) = {
-            let db = self.db();
-            let author = db.query_row("SELECT sender FROM event WHERE event_id=? AND redacted=0", [target], |r| r.get(0)).unwrap_or_default();
-            let muted = db.query_row("SELECT muted_until FROM room WHERE room_id=?", [room], |r| r.get(0)).unwrap_or(0);
-            (author, muted)
-        };
+        let author: String = self.db().query_row("SELECT sender FROM event WHERE event_id=? AND redacted=0", [target], |r| r.get(0)).unwrap_or_default();
         // Its name as everywhere (names.rs): "" when unknown, the app then names the chat.
         let name = self.known_name(room, sender).unwrap_or_default();
-        if author != ME || muted < 0 || muted > now_ms() {
+        if author != ME || !self.notifies(room) {
             return;
         }
         let id = format!("{target}|{sender}|{key}");
@@ -1557,7 +1560,7 @@ impl Inbox {
 
     /// A chat tag (pinned: `m.favourite`, archived: `fi.omnichat.archived`) set or taken off
     /// by the network; whether it changed here.
-    fn tag_from_network(&self, room: &str, tag: &str, on: bool) -> bool {
+    pub(crate) fn tag_from_network(&self, room: &str, tag: &str, on: bool) -> bool {
         let db = self.db();
         let n = if on {
             db.execute(
@@ -2090,6 +2093,47 @@ mod tests {
         fn on_change(&self, c: String) {
             self.0.lock().unwrap().push(c);
         }
+    }
+
+    #[test]
+    fn a_mute_and_its_end_decide_notifications() {
+        let now = 1_000_000;
+        assert!(notify_allowed(0, None, now), "not muted");
+        assert!(!notify_allowed(-1, None, now), "muted for good");
+        assert!(!notify_allowed(now + 60_000, None, now), "muted for a while yet");
+        assert!(notify_allowed(now - 1, None, now), "the mute has ended");
+        assert!(notify_allowed(-1, Some(true), now), "the chat asks to be notified even muted");
+        assert!(!notify_allowed(0, Some(false), now), "the chat asks never to be notified");
+    }
+
+    /// Messages of a chat muted (here or in the network's app) bring no notification while
+    /// the mute lasts, and do again once it ended.
+    #[test]
+    fn a_muted_chat_sends_no_notification() {
+        let c = Arc::new(Collect(Mutex::new(vec![])));
+        let i = Inbox::in_memory(c.clone()).unwrap();
+        let (room, _) = i.room_for("whatsapp", "me", "33600000001@s.whatsapp.net", true, "Anna");
+        let notified = |c: &Collect| c.0.lock().unwrap().iter().filter(|t| t.contains("\"kind\":\"notify\"")).count();
+        let mut n = 0;
+        let mut say = |i: &Inbox, id: &str| {
+            n += 1;
+            i.add_message("whatsapp", NewMessage { ts: now_ms() + n, ..msg(&room, id, false) });
+        };
+        say(&i, "a");
+        assert_eq!(notified(&c), 1, "not muted: notified");
+        // Muted in WhatsApp's app for 8 hours (synced).
+        i.chat_state_from_network(&room, &NetChatState { muted_until: Some(now_ms() + 8 * 3_600_000), ..Default::default() }, true);
+        say(&i, "b");
+        assert_eq!(notified(&c), 1, "muted until later: no notification");
+        // Muted for good.
+        i.db().execute("UPDATE room SET muted_until=-1 WHERE room_id=?", [&room]).unwrap();
+        say(&i, "c");
+        assert_eq!(notified(&c), 1);
+        // A mute whose end has passed lets them through again.
+        i.db().execute("UPDATE room SET muted_until=? WHERE room_id=?", params![now_ms() - 1, room]).unwrap();
+        say(&i, "d");
+        assert_eq!(notified(&c), 2, "the mute ended: notified again");
+        assert!(i.notifies(&room));
     }
 
     fn merges_told(c: &Collect) -> Vec<(String, String)> {

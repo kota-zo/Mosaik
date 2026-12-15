@@ -28,7 +28,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -124,6 +126,23 @@ fun AudioMessage(repo: Repo, msg: Message) {
     DisposableEffect(msg.id) {
         onDispose { player?.release() }
     }
+    // Media auto-download: voice messages always come by themselves, other audio as set for the
+    // connection of the moment; one waiting shows a download button and its size.
+    val bytes = msg.content.optJSONObject("info")?.optLong("size") ?: 0L
+    val ver = app.omnichat.AutoDownload.version.intValue
+    val auto = remember(ver, msg.mediaUrl) {
+        msg.mine || app.omnichat.AutoDownload.now(context, if (voice) app.omnichat.AutoDownload.Kind.VOICE else app.omnichat.AutoDownload.Kind.AUDIO, bytes)
+    }
+    var onPhone by remember(msg.mediaUrl) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(msg.mediaUrl, auto) {
+        if (msg.mediaUrl.isEmpty()) return@LaunchedEffect
+        if (onPhone != true) onPhone = repo.mediaCached(msg.mediaUrl) != null
+        if (onPhone == false && auto) {
+            delay(300) // not for every note scrolled past
+            if (repo.mediaPath(msg.mediaUrl) != null) onPhone = true
+        }
+    }
+    val waiting = onPhone == false && !auto && player == null
     LaunchedEffect(playing) {
         while (playing) {
             player?.let { p ->
@@ -139,6 +158,7 @@ fun AudioMessage(repo: Repo, msg: Message) {
         // The first play downloads the file: the button shows it is coming.
         val path = repo.mediaPath(msg.mediaUrl)
         if (path == null) { failed = true; loading = false; return@launch }
+        onPhone = true
         runCatching {
             MediaPlayer().apply {
                 setDataSource(path)
@@ -167,6 +187,7 @@ fun AudioMessage(repo: Repo, msg: Message) {
     val started = playing || positionMs > 0
     val time = when {
         started -> formatDuration(positionMs)
+        waiting && bytes > 0 -> android.text.format.Formatter.formatShortFileSize(context, bytes) + (if (totalMs > 0) " · " + formatDuration(totalMs) else "")
         totalMs > 0 -> formatDuration(totalMs)
         else -> ""
     }
@@ -183,7 +204,7 @@ fun AudioMessage(repo: Repo, msg: Message) {
     val buttonFg = if (mine) skin.mineSolid else Color.White
     Column(card) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.width(width)) {
-            VoiceButton(playing, loading, buttonBg, buttonFg, ::toggle)
+            VoiceButton(playing, loading, buttonBg, buttonFg, ::toggle, download = waiting)
             if (failed) {
                 Text(tr("Can't play this audio"), style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = 0.8f), modifier = Modifier.weight(1f).padding(start = 10.dp))
                 return@Row
@@ -278,7 +299,7 @@ fun VoicePreviewBar(file: File, durationMs: Int, wave: List<Int>, discard: () ->
 
 /** Mosaik's play button: a full disc; play and pause cross-fade, and loading rings around it. */
 @Composable
-private fun VoiceButton(playing: Boolean, loading: Boolean, bg: Color, fg: Color, toggle: () -> Unit) {
+private fun VoiceButton(playing: Boolean, loading: Boolean, bg: Color, fg: Color, toggle: () -> Unit, download: Boolean = false) {
     Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
         Box(
             Modifier.size(40.dp).clip(CircleShape).background(bg).clickable(onClick = toggle),
@@ -286,8 +307,8 @@ private fun VoiceButton(playing: Boolean, loading: Boolean, bg: Color, fg: Color
         ) {
             androidx.compose.animation.Crossfade(playing, animationSpec = androidx.compose.animation.core.tween(140), label = "voiceButton") { p ->
                 Icon(
-                    if (p) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (p) tr("Pause") else tr("Play"), tint = fg,
+                    if (p) Icons.Default.Pause else if (download) Icons.Default.Download else Icons.Default.PlayArrow,
+                    contentDescription = if (p) tr("Pause") else if (download) tr("Download") else tr("Play"), tint = fg,
                     modifier = Modifier.size(24.dp),
                 )
             }
@@ -366,19 +387,51 @@ internal fun Waveform(bars: List<Float>, fraction: Float, color: Color, modifier
     }
 }
 
-/** Video: thumbnail (when the network sent one) with a play button; tap to play full screen. */
+/**
+ * Video: thumbnail (when the network sent one) with a play button; tap to play full screen.
+ * Media auto-download: a video that may come by itself downloads as it shows; one that may not
+ * shows a download pill with its size, and a tap downloads it (a second tap plays it).
+ */
 @Composable
 fun VideoMessage(repo: Repo, msg: Message) {
     var open by remember(msg.id) { mutableStateOf(false) }
-    val thumb = msg.content.optJSONObject("info")?.optString("thumbnail_url").orEmpty()
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val info = msg.content.optJSONObject("info")
+    val thumb = info?.optString("thumbnail_url").orEmpty()
+    val bytes = info?.optLong("size") ?: 0L
+    val ver = app.omnichat.AutoDownload.version.intValue
+    val auto = remember(ver, msg.mediaUrl) { msg.mine || app.omnichat.AutoDownload.now(ctx, app.omnichat.AutoDownload.Kind.VIDEO, bytes) }
+    // Links (Instagram) are streamed when played: nothing to download ahead.
+    val streamed = msg.mediaUrl.startsWith("https://") || msg.mediaUrl.isEmpty()
+    var onPhone by remember(msg.mediaUrl) { mutableStateOf<Boolean?>(if (streamed) true else null) }
+    var loading by remember(msg.mediaUrl) { mutableStateOf(false) }
+    fun download(tapped: Boolean) = scope.launch {
+        if (loading) return@launch
+        loading = true
+        val ok = repo.mediaPath(msg.mediaUrl) != null
+        loading = false
+        if (ok) onPhone = true else if (tapped) Banner.error(tr("Couldn't download"))
+    }
+    LaunchedEffect(msg.mediaUrl, auto) {
+        if (onPhone != true) onPhone = repo.mediaCached(msg.mediaUrl) != null
+        if (onPhone == false && auto) { delay(300); download(tapped = false) }
+    }
+    val waiting = onPhone == false
     Box(
         Modifier.widthIn(min = 160.dp, max = 260.dp).heightIn(min = 120.dp, max = 320.dp)
-            .clip(RoundedCornerShape(10.dp)).background(Color.Black).clickable(interactionSource = null, indication = null) { open = true },
+            .clip(RoundedCornerShape(10.dp)).background(Color.Black).clickable(interactionSource = null, indication = null) {
+                if (waiting) { download(tapped = true) } else { open = true }
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (thumb.isNotEmpty()) MediaImage(repo, thumb, 720, Modifier.widthIn(max = 260.dp), ContentScale.Fit)
-        Box(Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.PlayArrow, contentDescription = tr("Play video"), tint = Color.White)
+        if (waiting) {
+            DownloadPill(if (bytes > 0) android.text.format.Formatter.formatShortFileSize(ctx, bytes) else tr("Download"), busy = loading)
+        } else {
+            Box(Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.PlayArrow, contentDescription = tr("Play video"), tint = Color.White)
+            }
         }
     }
     if (open) VideoPlayerDialog(repo, msg.mediaUrl) { open = false }
@@ -450,18 +503,55 @@ fun VideoPlayerDialog(repo: Repo, uri: String, close: () -> Unit) {
     }
 }
 
-/** Other files: open them with another app. */
+/**
+ * Other files: open them with another app. Media auto-download: a document that may come by
+ * itself downloads as it shows; one that may not shows a download arrow and its size, and a
+ * tap downloads and opens it.
+ */
 @Composable
 fun FileMessage(repo: Repo, msg: Message) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    Text(
-        msg.preview(),
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.clickable {
-            scope.launch { repo.mediaPath(msg.mediaUrl)?.let { openFile(context, it, msg.content.optJSONObject("info")?.optString("mimetype")) } }
+    val info = msg.content.optJSONObject("info")
+    val bytes = info?.optLong("size") ?: 0L
+    val ver = app.omnichat.AutoDownload.version.intValue
+    val auto = remember(ver, msg.mediaUrl) { msg.mine || app.omnichat.AutoDownload.now(context, app.omnichat.AutoDownload.Kind.DOCUMENT, bytes) }
+    var onPhone by remember(msg.mediaUrl) { mutableStateOf<Boolean?>(null) }
+    var loading by remember(msg.mediaUrl) { mutableStateOf(false) }
+    LaunchedEffect(msg.mediaUrl, auto) {
+        if (msg.mediaUrl.isEmpty()) return@LaunchedEffect
+        if (onPhone != true) onPhone = repo.mediaCached(msg.mediaUrl) != null
+        if (onPhone == false && auto) {
+            delay(300)
+            loading = true
+            if (repo.mediaPath(msg.mediaUrl) != null) onPhone = true
+            loading = false
+        }
+    }
+    val color = MaterialTheme.colorScheme.primary
+    Row(
+        Modifier.clickable {
+            scope.launch {
+                loading = true
+                val path = repo.mediaPath(msg.mediaUrl)
+                loading = false
+                if (path != null) { onPhone = true; openFile(context, path, info?.optString("mimetype")) }
+            }
         },
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+            if (loading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = color)
+            else Icon(if (onPhone == false) Icons.Default.Download else Icons.Default.Description, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
+        }
+        Column(Modifier.padding(start = 6.dp)) {
+            Text(msg.content.optString("filename").ifEmpty { msg.body }, color = color)
+            if (bytes > 0) Text(
+                android.text.format.Formatter.formatShortFileSize(context, bytes),
+                style = MaterialTheme.typography.labelSmall, color = LocalContentColor.current.copy(alpha = 0.7f),
+            )
+        }
+    }
 }
 
 fun openFile(context: Context, path: String, mime: String?) {

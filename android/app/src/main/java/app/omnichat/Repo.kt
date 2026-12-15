@@ -1370,6 +1370,10 @@ class Repo private constructor(
         if (!ahead) app.omnichat.ui.Preloader.used(uri)
         if (uri.isEmpty()) null else runCatching { core.mediaPath(uri) }.getOrNull()
     }
+    /** The media's file if it is already on the phone, without downloading it (null when not). */
+    suspend fun mediaCached(uri: String): String? = withContext(Dispatchers.IO) {
+        if (uri.isEmpty()) null else runCatching { core.mediaCached(uri) }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
 
     suspend fun startLogin(network: String, flow: String) = withContext(Dispatchers.IO) { JSONObject(core.startLogin(network, flow)) }
     suspend fun submitLogin(session: String, input: JSONObject) = withContext(Dispatchers.IO) { JSONObject(core.submitLogin(session, input.toString())) }
@@ -1563,20 +1567,6 @@ object Prefs {
     fun setSnapChoicesAsked(context: Context) = prefs(context).edit().putBoolean("snap_choices_asked", true).apply()
 
     /** The Reels / For You button in the inbox header (off: the feed opens with a long press on the title). */
-    /** Photos in chats downloaded as they show: "always", "wifi" (on Wi-Fi only) or "never"
-     *  (a tap downloads each). Videos and files already wait for a tap. */
-    fun photoDownload(context: Context) = prefs(context).getString("photo_download", "always") ?: "always"
-    fun setPhotoDownload(context: Context, mode: String) {
-        prefs(context).edit().putString("photo_download", mode).apply()
-        bumpUi()
-    }
-    /** Whether photos download by themselves right now (for "wifi": on a network not counted). */
-    fun photosAutoNow(context: Context): Boolean = when (photoDownload(context)) {
-        "never" -> false
-        "wifi" -> context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == false
-        else -> true
-    }
-
     fun feedButton(context: Context) = prefs(context).getBoolean("feed_button", false)
     fun setFeedButton(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("feed_button", on).apply()
@@ -1789,6 +1779,8 @@ data class RoomInfo(
     val members: List<Member>, val other: Member?, val children: List<Room>, val caps: Caps,
     /** Blocked from here: the chat's info offers to unblock. */
     val blocked: Boolean = false,
+    /** The chat's mute: 0 not muted, -1 always, else when it ends (ms). */
+    val mutedUntil: Long = 0,
 ) {
     companion object {
         fun parse(o: JSONObject) = RoomInfo(
@@ -1806,6 +1798,7 @@ data class RoomInfo(
             },
             Caps.parse(o.optJSONObject("caps"), o.optString("network")),
             o.optBoolean("blocked"),
+            o.optLong("muted_until"),
         )
     }
 }

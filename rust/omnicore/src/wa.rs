@@ -410,6 +410,7 @@ impl Wa {
     async fn on_event(&self, e: &WaEvent, client: &Arc<Client>) {
         match e {
             WaEvent::IncomingCall(call) => self.on_call(call),
+            WaEvent::MissedCall(m) => self.on_missed_call(m),
             WaEvent::UndecryptableMessage(u) => self.on_unreadable(u),
             WaEvent::Connected(_) => {
                 log::info!("whatsapp: connected");

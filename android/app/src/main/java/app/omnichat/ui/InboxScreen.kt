@@ -2198,7 +2198,7 @@ private fun RoomRow(
                         Modifier.fillMaxWidth().padding(top = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf("8 hours" to 8 * HOUR_MS, "1 week" to 7 * 24 * HOUR_MS, "Always" to -1L).forEach { (label, span) ->
+                        app.omnichat.ChatMute.choices.forEach { (label, span) ->
                             Box(
                                 Modifier.weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
@@ -2206,7 +2206,7 @@ private fun RoomRow(
                                     .border(0.5.dp, AppleColors.separator(skin.dark), RoundedCornerShape(12.dp))
                                     .clickable {
                                         dismissSheet()
-                                        onMute(if (span < 0) -1 else System.currentTimeMillis() + span)
+                                        onMute(app.omnichat.ChatMute.until(span, System.currentTimeMillis()))
                                     }
                                     .padding(vertical = 10.dp, horizontal = 6.dp),
                                 contentAlignment = Alignment.Center,

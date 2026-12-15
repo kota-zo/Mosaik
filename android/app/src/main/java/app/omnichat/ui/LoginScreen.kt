@@ -210,9 +210,12 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
         when (s.optString("type")) {
             "display_and_wait" -> run { repo.waitLogin(session) }
             "complete" -> {
-                hideKeyboard()
-                app.omnichat.Analytics.milestone("first_account_connected")
-                app.omnichat.OmniApp.instance.accountsChanged()
+                // The account is in: nothing after this point may take the app down with it.
+                runCatching { hideKeyboard() }
+                runCatching { app.omnichat.Analytics.milestone("first_account_connected") }
+                runCatching { app.omnichat.OmniApp.instance.accountsChanged() }
+                    .onFailure { android.util.Log.w("Mosaik", "login complete ($network): ${it.javaClass.simpleName} telling the screens") }
+                android.util.Log.i("Mosaik", "login complete: $network")
                 delay(350)
                 // Snapchat's own choices, once, now that it means something.
                 if (network == "snapchat" && !app.omnichat.Prefs.snapChoicesAsked(context)) snapChoices = true else done()
@@ -335,6 +338,7 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
                 params = s.getJSONObject("cookies"),
                 busy = busy,
                 onCancel = done,
+                onPageGone = { error = tr("The login page stopped. Try again.") },
             ) { input ->
                 hideKeyboard()
                 scope.launch { run { repo.submitLogin(session, input) } }
@@ -826,6 +830,7 @@ private fun CookieStep(
     params: JSONObject,
     busy: Boolean,
     onCancel: () -> Unit,
+    onPageGone: () -> Unit,
     submit: (JSONObject) -> Unit,
 ) {
     val skin = LocalSkin.current
@@ -1075,6 +1080,15 @@ private fun CookieStep(
                             if (request.isForMainFrame) android.util.Log.w("Mosaik", "login page ($network): ${error.description} on ${pageTrace(request.url.toString())}")
                         }
 
+                        // Without this, the page's process ending (killed for memory while the
+                        // new account syncs, or crashed) ended the whole app.
+                        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean =
+                            app.omnichat.WebViewGone.handle(view, detail, "login $network") {
+                                if (webView === view) webView = null
+                                // The session already went to the engine: the login goes on there.
+                                if (!submitted) onPageGone()
+                            }
+
                         override fun onPageFinished(view: WebView, pageUrl: String) {
                             currentUrl = pageUrl
                             view.evaluateJavascript(NO_AUTOCAP_JS.replace("__K__", jsKey + "n"), null)
@@ -1275,6 +1289,11 @@ private fun DiscordCaptcha(params: String, done: (String) -> Unit) {
                 )
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                // Its page's process ending doesn't end the app (WebViewGone).
+                webViewClient = object : WebViewClient() {
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean =
+                        app.omnichat.WebViewGone.handle(view, detail, "discord captcha")
+                }
                 addJavascriptInterface(object {
                     @JavascriptInterface
                     fun done(token: String) {
@@ -1311,6 +1330,9 @@ private fun SignalCaptcha(url: String, done: (String) -> Unit) {
                         }
                         return false
                     }
+
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean =
+                        app.omnichat.WebViewGone.handle(view, detail, "signal captcha")
                 }
                 loadUrl(url.ifEmpty { "https://signalcaptchas.org/registration/generate.html" })
             }

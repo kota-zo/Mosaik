@@ -2718,5 +2718,28 @@ object I18nFr {
         "This sticker's format can't be sent on Telegram." to "Le format de ce sticker ne peut pas être envoyé sur Telegram.",
         "No Telegram account has this number." to "Aucun compte Telegram n’a ce numéro.",
         "Too many number lookups. Wait a moment, then try again." to "Trop de recherches de numéros. Attendez un moment, puis réessayez.",
+        // Media auto-download (AutoDownload.kt, Storage & data).
+        "Couldn't download" to "Téléchargement impossible",
+        "When connected on Wi-Fi" to "En Wi-Fi",
+        "When roaming" to "En itinérance",
+        "When using mobile data" to "Avec les données mobiles",
+        "Photos" to "Photos",
+        "Documents" to "Documents",
+        "No media" to "Aucun média",
+        "All media" to "Tous les médias",
+        "Media auto-download" to "Téléchargement auto des médias",
+        "Voice messages always download. Other media shows its size: a tap downloads it. With Android's Data Saver on, only voice messages download on mobile data." to "Les messages vocaux se téléchargent toujours. Les autres médias affichent leur taille : un toucher les télécharge. Avec l’Économiseur de données d’Android activé, seuls les messages vocaux se téléchargent en données mobiles.",
+        "Media that downloads by itself on this connection." to "Médias qui se téléchargent tout seuls sur cette connexion.",
+        "In Storage & data" to "Dans Stockage et données",
+        "The login page stopped. Try again." to "La page de connexion s’est arrêtée. Réessayez.",
+        "Missed calls" to "Appels manqués",
+        "Call ringtone" to "Sonnerie des appels",
+        "so calls ring out loud" to "pour que les appels sonnent vraiment",
+        // A chat's mute and archive, synced with the networks (ui/ChatInfoScreen.kt).
+        "Archive chat" to "Archiver la discussion",
+        "Unarchive chat" to "Désarchiver la discussion",
+        "Until %1\$s" to "Jusqu’à %1\$s",
+        "Also on %1\$s" to "Aussi sur %1\$s",
+        "In Mosaik only" to "Dans Mosaik seulement",
     )
 }

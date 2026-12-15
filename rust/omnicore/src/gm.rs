@@ -68,6 +68,7 @@ const GET_UPDATES: u64 = 16;
 const ACK_BROWSER_PRESENCE: u64 = 17;
 const DELETE_MESSAGE: u64 = 23;
 const SEND_REACTION: u64 = 38;
+const UPDATE_CONVERSATION: u64 = 15;
 const GET_CONVERSATION: u64 = 43;
 // Routes of what comes from the relay.
 const ROUTE_DATA: i64 = 19;
@@ -79,6 +80,66 @@ const BUGLE_ANNOTATION: i64 = 16;
 const TYPE_RCS: u64 = 2;
 /// Conversation statuses that are not chats to show (deleted, spam, blocked, trash).
 const HIDDEN_STATUSES: [u64; 4] = [3, 5, 6, 8];
+/// Conversation statuses: in the inbox, archived, archived and kept so ("Keep archived").
+const STATUS_ACTIVE: u64 = 1;
+const STATUS_ARCHIVED: u64 = 2;
+const STATUS_KEEP_ARCHIVED: u64 = 4;
+/// Folders of ListConversations: the inbox, the archive.
+const FOLDER_INBOX: u64 = 1;
+const FOLDER_ARCHIVE: u64 = 2;
+/// Actions of UpdateConversation that mute or unmute a conversation.
+const ACTION_MUTE: u64 = 5;
+const ACTION_UNMUTE: u64 = 6;
+
+/// Whether a conversation's status says it is archived on the phone (None: a status that
+/// says neither, such as deleted or spam).
+pub(crate) fn status_archived(status: u64) -> Option<bool> {
+    match status {
+        STATUS_ARCHIVED | STATUS_KEEP_ARCHIVED => Some(true),
+        STATUS_ACTIVE => Some(false),
+        _ => None,
+    }
+}
+
+/// An UpdateConversation request that archives a conversation or brings it back to the inbox:
+/// its update (1: the conversation 1 and its new status 12), the conversation again in 3.
+pub(crate) fn archive_request(conv: &str, on: bool) -> Vec<u8> {
+    let mut data = vec![];
+    pb::bytes(&mut data, 1, conv.as_bytes());
+    pb::num(&mut data, 12, if on { STATUS_ARCHIVED } else { STATUS_ACTIVE });
+    let mut req = vec![];
+    pb::bytes(&mut req, 1, &data);
+    pb::bytes(&mut req, 3, conv.as_bytes());
+    req
+}
+
+/// An UpdateConversation request that mutes or unmutes a conversation: the action (2), the
+/// conversation (3), and the conversation again in its data (6).
+pub(crate) fn mute_request(conv: &str, on: bool) -> Vec<u8> {
+    let mut data = vec![];
+    pb::bytes(&mut data, 1, conv.as_bytes());
+    let mut req = vec![];
+    pb::num(&mut req, 2, if on { ACTION_MUTE } else { ACTION_UNMUTE });
+    pb::bytes(&mut req, 3, conv.as_bytes());
+    pb::bytes(&mut req, 6, &data);
+    req
+}
+
+/// How a mute set here goes to the phone: on for good, off, or not at all for a mute with an
+/// end (Google Messages has none: the phone would stay muted after it ended here).
+pub(crate) fn mute_for_phone(until: i64) -> Option<bool> {
+    match until {
+        0 => Some(false),
+        u if u < 0 => Some(true),
+        _ => None,
+    }
+}
+
+/// A conversation's ID: newer phones leave it out of item 1 and give it in item 31.
+fn conversation_id(c: &Msg) -> String {
+    Some(c.str(1)).filter(|i| !i.is_empty()).unwrap_or_else(|| c.msg(31).str(1))
+}
+
 /// Answers of SendMessage: sent, or refused for a moment (worth trying again).
 const SEND_OK: u64 = 1;
 const SEND_RETRY: [u64; 2] = [2, 3];
@@ -1136,14 +1197,51 @@ impl Gm {
         let first = !std::mem::replace(&mut self.lock().listed, true);
         let mut req = vec![];
         pb::num(&mut req, 2, 50);
-        pb::num(&mut req, 4, 1); // INBOX
+        pb::num(&mut req, 4, FOLDER_INBOX);
         let b = self.request(LIST_CONVERSATIONS, Some(req), if first { BUGLE_ANNOTATION } else { BUGLE_MESSAGE }, None, true, true).await?.unwrap_or_default();
         let resp = Msg::parse(&b);
         let ids: Vec<String> = resp.all(2).into_iter().filter_map(|c| self.conversation_in(c)).collect();
+        // The phone's archive: the chats known here that were archived there meanwhile.
+        if let Err(e) = self.list_archived().await {
+            log::info!("google messages archive: {e}");
+        }
         for id in ids.into_iter().take(30) {
             if let Err(e) = self.list_messages(&id).await {
                 log::info!("google messages history: {e}");
             }
+        }
+        Ok(())
+    }
+
+    /// The phone's archived chats: those that have a chat here take their status (archived);
+    /// the others are not made here (their messages were never read).
+    async fn list_archived(&self) -> R<()> {
+        let mut req = vec![];
+        pb::num(&mut req, 2, 50);
+        pb::num(&mut req, 4, FOLDER_ARCHIVE);
+        let b = self.request(LIST_CONVERSATIONS, Some(req), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        for c in Msg::parse(&b).all(2) {
+            if self.room(&conversation_id(&Msg::parse(c))).is_some() {
+                self.conversation_in(c);
+            }
+        }
+        Ok(())
+    }
+
+    /// Archives a chat on the phone, or brings it back to its inbox.
+    pub async fn set_archived(&self, conv: &str, on: bool) -> R<()> {
+        let b = self.request(UPDATE_CONVERSATION, Some(archive_request(conv, on)), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        if Msg::parse(&b).num(1) == 0 {
+            return Err(err("The phone couldn't archive it."));
+        }
+        Ok(())
+    }
+
+    /// Mutes a chat's notifications on the phone, or turns them back on.
+    pub async fn set_muted(&self, conv: &str, on: bool) -> R<()> {
+        let b = self.request(UPDATE_CONVERSATION, Some(mute_request(conv, on)), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        if Msg::parse(&b).num(1) == 0 {
+            return Err(err("The phone couldn't mute it."));
         }
         Ok(())
     }
@@ -1455,8 +1553,7 @@ impl Gm {
         if c.num(22) != TYPE_RCS {
             return None;
         }
-        // Newer phones leave the chat's ID out of item 1 and give it in item 31.
-        let id = Some(c.str(1)).filter(|i| !i.is_empty()).unwrap_or_else(|| c.msg(31).str(1));
+        let id = conversation_id(&c);
         if id.is_empty() {
             return None;
         }
@@ -1511,6 +1608,11 @@ impl Gm {
         self.lock().convs.insert(id.clone(), conv);
         if last_us > 0 {
             self.0.inbox.server_bump(&room, last_us / 1000, false, false);
+        }
+        // Archived on the phone, or back in its inbox (as a list: only a change is applied,
+        // so what was set here alone stays).
+        if let Some(archived) = status_archived(status) {
+            self.0.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { archived: Some(archived), ..Default::default() }, false);
         }
         Some(id)
     }
@@ -1949,12 +2051,16 @@ mod tests {
     }
 
     fn conversation(id: &str, last_us: u64, other: (&str, &str)) -> Vec<u8> {
+        conversation_with_status(id, last_us, other, STATUS_ACTIVE)
+    }
+
+    fn conversation_with_status(id: &str, last_us: u64, other: (&str, &str), status: u64) -> Vec<u8> {
         let mut c = vec![];
         pb::bytes(&mut c, 1, id.as_bytes());
         pb::bytes(&mut c, 2, b"Alice");
         pb::num(&mut c, 5, last_us);
         pb::bytes(&mut c, 11, b"me1");
-        pb::num(&mut c, 12, 1);
+        pb::num(&mut c, 12, status);
         pb::bytes(&mut c, 20, &participant("me1", "+15550000", "", true));
         pb::bytes(&mut c, 20, &participant(other.0, other.1, "Alice", false));
         pb::num(&mut c, 22, TYPE_RCS);
@@ -1965,6 +2071,51 @@ mod tests {
         let ev = g.0.inbox.event_of(room, remote).expect("message stored");
         let c: String = g.0.inbox.db().query_row("SELECT content FROM event WHERE event_id=?", [&ev], |r| r.get(0)).unwrap();
         serde_json::from_str(&c).unwrap()
+    }
+
+    /// Archived on the phone (or kept archived) shows archived here, back in the inbox there
+    /// comes back here; what was archived here alone stays.
+    #[test]
+    fn the_phones_archive_both_ways() {
+        assert_eq!(status_archived(STATUS_ARCHIVED), Some(true));
+        assert_eq!(status_archived(STATUS_KEEP_ARCHIVED), Some(true));
+        assert_eq!(status_archived(STATUS_ACTIVE), Some(false));
+        assert_eq!(status_archived(3), None, "deleted says nothing of the archive");
+        let g = gm("archive");
+        let archived = |g: &Gm, conv: &str| -> bool {
+            let room = g.room(conv).unwrap();
+            let tags: String = g.0.inbox.db().query_row("SELECT tags FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+            tags.contains(crate::inbox::TAG_ARCHIVED)
+        };
+        g.conversation_in(&conversation("c1", 1_000, ("p2", "+15551234")));
+        assert!(!archived(&g, "c1"));
+        g.conversation_in(&conversation_with_status("c1", 1_100, ("p2", "+15551234"), STATUS_ARCHIVED));
+        assert!(archived(&g, "c1"), "archived on the phone");
+        g.conversation_in(&conversation_with_status("c1", 1_200, ("p2", "+15551234"), STATUS_ACTIVE));
+        assert!(!archived(&g, "c1"), "unarchived on the phone");
+        // Archived here only: the phone's list saying "inbox" again doesn't undo it.
+        let room = g.room("c1").unwrap();
+        g.0.inbox.tag_from_network(&room, crate::inbox::TAG_ARCHIVED, true);
+        g.conversation_in(&conversation_with_status("c1", 1_300, ("p2", "+15551234"), STATUS_ACTIVE));
+        assert!(archived(&g, "c1"));
+        // A new chat first seen archived is archived here.
+        g.conversation_in(&conversation_with_status("c3", 3_000, ("p4", "+15559999"), STATUS_KEEP_ARCHIVED));
+        assert!(archived(&g, "c3"));
+    }
+
+    /// Archiving and muting as the phone takes them (UpdateConversationRequest).
+    #[test]
+    fn archive_and_mute_requests() {
+        let (on, mute) = (archive_request("c1", true), mute_request("c1", true));
+        let a = Msg::parse(&on);
+        assert_eq!((a.msg(1).str(1).as_str(), a.msg(1).num(12), a.str(3).as_str()), ("c1", STATUS_ARCHIVED, "c1"));
+        assert_eq!(Msg::parse(&archive_request("c1", false)).msg(1).num(12), STATUS_ACTIVE);
+        let m = Msg::parse(&mute);
+        assert_eq!((m.num(2), m.str(3).as_str(), m.msg(6).str(1).as_str()), (ACTION_MUTE, "c1", "c1"));
+        assert_eq!(Msg::parse(&mute_request("c1", false)).num(2), ACTION_UNMUTE);
+        assert_eq!(mute_for_phone(-1), Some(true));
+        assert_eq!(mute_for_phone(0), Some(false));
+        assert_eq!(mute_for_phone(crate::inbox::now_ms() + 3_600_000), None, "a mute with an end stays here");
     }
 
     #[test]

@@ -1444,6 +1444,8 @@ internal open class UniffiVTableCallbackInterfaceSmsSender(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1768,6 +1770,8 @@ fun uniffi_omnicore_checksum_method_engine_mark_read_here(
 fun uniffi_omnicore_checksum_method_engine_mark_read_network(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_mark_status_seen(
+): Short
+fun uniffi_omnicore_checksum_method_engine_media_cached(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_media_export(
 ): Short
@@ -2489,6 +2493,8 @@ fun uniffi_omnicore_fn_method_engine_mark_read_network(`ptr`: Pointer,`roomId`: 
 ): Unit
 fun uniffi_omnicore_fn_method_engine_mark_status_seen(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`tellSender`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_omnicore_fn_method_engine_media_cached(`ptr`: Pointer,`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_media_export(`ptr`: Pointer,`path`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_media_path(`ptr`: Pointer,`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -3438,6 +3444,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_mark_status_seen() != 28906.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_media_cached() != 28650.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_media_export() != 15589.toShort()) {
@@ -6113,6 +6122,13 @@ public interface EngineInterface {
     fun `markReadNetwork`(`roomId`: kotlin.String)
     
     fun `markStatusSeen`(`roomId`: kotlin.String, `eventId`: kotlin.String, `tellSender`: kotlin.Boolean)
+    
+    /**
+     * The file of a photo, video, voice note or file when it is already on the phone, "" when
+     * it is not: never downloads (the app decides from it whether to show the media or a
+     * tap-to-download place, per its automatic download settings).
+     */
+    fun `mediaCached`(`uri`: kotlin.String): kotlin.String
     
     /**
      * A copy of a received photo, video or Snap to put in the phone's gallery (the app copies
@@ -9077,6 +9093,23 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 }
     }
     
+    
+
+    
+    /**
+     * The file of a photo, video, voice note or file when it is already on the phone, "" when
+     * it is not: never downloads (the app decides from it whether to show the media or a
+     * tap-to-download place, per its automatic download settings).
+     */override fun `mediaCached`(`uri`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_media_cached(
+        it, FfiConverterString.lower(`uri`),_status)
+}
+    }
+    )
+    }
     
 
     

@@ -2693,5 +2693,28 @@ object I18nEs {
         "This sticker's format can't be sent on Telegram." to "El formato de este sticker no se puede enviar en Telegram.",
         "No Telegram account has this number." to "Ninguna cuenta de Telegram tiene este número.",
         "Too many number lookups. Wait a moment, then try again." to "Demasiadas búsquedas de números. Espera un momento y vuelve a intentarlo.",
+        // Media auto-download (AutoDownload.kt, Storage & data).
+        "Couldn't download" to "No se pudo descargar",
+        "When connected on Wi-Fi" to "Con Wi-Fi",
+        "When roaming" to "En itinerancia",
+        "When using mobile data" to "Con datos móviles",
+        "Photos" to "Fotos",
+        "Documents" to "Documentos",
+        "No media" to "Ningún archivo",
+        "All media" to "Todos los archivos",
+        "Media auto-download" to "Descarga automática",
+        "Voice messages always download. Other media shows its size: a tap downloads it. With Android's Data Saver on, only voice messages download on mobile data." to "Los mensajes de voz siempre se descargan. Los demás archivos muestran su tamaño: un toque los descarga. Con el Ahorro de datos de Android activado, con datos móviles solo se descargan los mensajes de voz.",
+        "Media that downloads by itself on this connection." to "Archivos que se descargan solos con esta conexión.",
+        "In Storage & data" to "En Almacenamiento y datos",
+        "The login page stopped. Try again." to "La página de inicio de sesión se detuvo. Inténtalo de nuevo.",
+        "Missed calls" to "Llamadas perdidas",
+        "Call ringtone" to "Tono de llamada",
+        "so calls ring out loud" to "para que las llamadas suenen de verdad",
+        // A chat's mute and archive, synced with the networks (ui/ChatInfoScreen.kt).
+        "Archive chat" to "Archivar chat",
+        "Unarchive chat" to "Desarchivar chat",
+        "Until %1\$s" to "Hasta %1\$s",
+        "Also on %1\$s" to "También en %1\$s",
+        "In Mosaik only" to "Solo en Mosaik",
     )
 }

@@ -108,6 +108,8 @@ pub enum Event {
     Poll(Poll),
     /// The chat became (or stopped being) a message request.
     Request { thread_key: i64, pending: bool },
+    /// The chat was archived (or brought back to the inbox) on Messenger.
+    Archived { thread_key: i64, archived: bool },
     /// Someone (maybe us elsewhere) read the chat up to `watermark_ms`.
     Read { thread_key: i64, contact_id: i64, watermark_ms: i64 },
     Typing { thread_key: i64, sender_id: i64, typing: bool },
@@ -400,6 +402,12 @@ impl State {
                 }
             }
             Proc::MessageRequest { thread_key, pending } => ev.push(Event::Request { thread_key, pending }),
+            Proc::Archived { thread_key, archived } => {
+                if let Some(t) = self.threads.get_mut(&thread_key) {
+                    t.folder = Some(if archived { "archived" } else { "inbox" }.into());
+                }
+                ev.push(Event::Archived { thread_key, archived });
+            }
             Proc::Typing { thread_key, sender_id, typing } => ev.push(Event::Typing { thread_key, sender_id, typing }),
             Proc::SyncCursor { database, cursor } => {
                 if let Some(c) = cursor {

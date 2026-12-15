@@ -764,19 +764,17 @@ impl Li {
             Some("ACCEPTED") => self.inbox.set_request(&room, false),
             _ => {}
         }
-        match c.notification_status.as_deref() {
-            Some("MUTE") => {
-                let _ = self.inbox.db().execute("UPDATE room SET muted_until=-1 WHERE room_id=? AND muted_until=0", [&room]);
-            }
-            Some("ACTIVE") => {
-                let _ = self.inbox.db().execute("UPDATE room SET muted_until=0 WHERE room_id=? AND muted_until=-1", [&room]);
-            }
-            _ => {}
-        }
-        // Starred (pinned here) and archived there, as the conversation's categories say.
+        // Starred (pinned here) and archived there, as the conversation's categories say, and
+        // muted there or not (LinkedIn's mute has no end: muted for good). As a list: only what
+        // changed there since is applied, so a mute with an end set here stays.
         self.inbox.chat_state_from_network(
             &room,
-            &crate::inbox::NetChatState { pinned: Some(c.has_category("STARRED")), archived: Some(c.has_category("ARCHIVE")), ..Default::default() },
+            &crate::inbox::NetChatState {
+                pinned: Some(c.has_category("STARRED")),
+                archived: Some(c.has_category("ARCHIVE")),
+                muted_until: mute_of(c.notification_status.as_deref()),
+                ..Default::default()
+            },
             false,
         );
         // What LinkedIn turned off in this chat (edits, reactions…): the chat's menus follow.
@@ -1732,6 +1730,16 @@ impl crate::accounts::Account for Li {
     }
 }
 
+/// A conversation's `notificationStatus` as the inbox keeps a mute: "MUTE" for good,
+/// "ACTIVE" not muted, None when it isn't said.
+pub(crate) fn mute_of(status: Option<&str>) -> Option<i64> {
+    match status? {
+        "MUTE" => Some(-1),
+        "ACTIVE" => Some(0),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1831,7 +1839,7 @@ mod tests {
         assert_eq!(li.apply_conversation(&left, false), None);
         let mut stranger = person("ACoAAada", "Ada", "Lovelace");
         stranger["participantType"]["member"]["distance"] = json!("DISTANCE_3");
-        let req = li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "MUTE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger] })), false).unwrap();
+        let req = li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "MUTE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger.clone()] })), false).unwrap();
         assert!(li.inbox.is_request(&req));
         // Pending, but with a connection: nothing to accept.
         let known = li.apply_conversation(&conv("2-known", json!({ "state": "PENDING" })), false).unwrap();
@@ -1839,8 +1847,20 @@ mod tests {
         // Another mailbox's conversation is not this account's.
         let other = conv("2-x", json!({ "entityUrn": "urn:li:msg_conversation:(urn:li:fsd_profile:ACoAAother,2-x)" }));
         assert_eq!(li.apply_conversation(&other, false), None);
-        let muted: i64 = li.inbox.db().query_row("SELECT muted_until FROM room WHERE room_id=?", [&req], |r| r.get(0)).unwrap();
-        assert_eq!(muted, -1);
+        let muted = |room: &str| -> i64 { li.inbox.db().query_row("SELECT muted_until FROM room WHERE room_id=?", [room], |r| r.get(0)).unwrap() };
+        assert_eq!(muted(&req), -1);
+        // Unmuted on LinkedIn, muted again there: both follow here.
+        li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "ACTIVE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger.clone()] })), false);
+        assert_eq!(muted(&req), 0);
+        li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "MUTE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger.clone()] })), false);
+        assert_eq!(muted(&req), -1);
+        // Muted here for a while (sent there as muted): LinkedIn's "MUTE" leaves its end as it is.
+        let later = crate::inbox::now_ms() + 3_600_000;
+        li.inbox.db().execute("UPDATE room SET muted_until=? WHERE room_id=?", rusqlite::params![later, req]).unwrap();
+        li.inbox.note_network_state(&req, &crate::inbox::NetChatState { muted_until: Some(-1), ..Default::default() });
+        li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "MUTE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger.clone()] })), false);
+        assert_eq!(muted(&req), later);
+        assert_eq!((mute_of(Some("MUTE")), mute_of(Some("ACTIVE")), mute_of(None), mute_of(Some("?"))), (Some(-1), Some(0), None, None));
         let group = li.apply_conversation(&conv("2-grp", json!({ "groupChat": true, "title": "Project X" })), false).unwrap();
         let (name, dm): (String, bool) = li.inbox.db().query_row("SELECT name, is_dm FROM room WHERE room_id=?", [&group], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((name.as_str(), dm), ("Project X", false));

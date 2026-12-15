@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.TimerOff
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.FiberManualRecord
@@ -114,6 +116,7 @@ fun ChatInfoScreen(
     var exportDialog by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var chatSettings by remember { mutableStateOf(false) }
+    var muting by remember { mutableStateOf(false) }
     if (searching) ChatSearchDialog(repo, roomId, close = { searching = false }) { hit -> searching = false; ChatJump.set(roomId, hit.eventId); back() }
     var igProfile by remember { mutableStateOf<String?>(null) }
     // An Instagram chat's profiles act as the chat's own account (several accounts).
@@ -309,10 +312,38 @@ fun ChatInfoScreen(
             }
             item { HorizontalDivider() }
             item {
+                // Muted for a while or for good, as WhatsApp offers it; where the network has a
+                // mute of its own, its app is muted too (and a mute set there shows here).
+                val net = Networks.name(i.network)
+                val state = when {
+                    !i.muted -> null
+                    i.mutedUntil < 0 -> tr("Always")
+                    else -> tr("Until %1\$s", formatTime(i.mutedUntil))
+                }
+                val where = if (app.omnichat.ChatMute.muteSynced(i.network)) tr("Also on %1\$s", net) else tr("In Mosaik only")
                 ListItem(
                     headlineContent = { Text(tr("Mute notifications")) },
-                    trailingContent = { IosSwitch(i.muted, { on -> act { repo.setMuted(roomId, if (on) -1 else 0) } }) },
+                    supportingContent = { Text(listOfNotNull(state, where).joinToString(" · ")) },
+                    trailingContent = { IosSwitch(i.muted, { on -> if (on) muting = true else act { repo.setMuted(roomId, 0) } }) },
+                    modifier = Modifier.clickable { muting = true },
                 )
+            }
+            item {
+                var room by remember { mutableStateOf<app.omnichat.Room?>(null) }
+                LaunchedEffect(roomId, i) { room = runCatching { repo.room(roomId) }.getOrNull() }
+                room?.let { r ->
+                    val where = if (app.omnichat.ChatMute.archiveSynced(r.network)) tr("Also on %1\$s", Networks.name(r.network)) else tr("In Mosaik only")
+                    ListItem(
+                        headlineContent = { Text(if (r.archived) tr("Unarchive chat") else tr("Archive chat")) },
+                        supportingContent = { Text(where) },
+                        modifier = Modifier.clickable {
+                            act {
+                                repo.setArchived(roomId, !r.archived)
+                                Banner.done(if (r.archived) tr("Chat unarchived") else tr("Chat archived"))
+                            }
+                        },
+                    )
+                }
             }
             item { ChatNotifRows(roomId, i.name) }
             item {
@@ -488,6 +519,35 @@ fun ChatInfoScreen(
         if (i != null) ContactPickerDialog(repo, i.network, title = tr("Add to %1\$s", i.name), close = { addMember = false }) { contact ->
             addMember = false
             act { repo.setMembership(roomId, contact.mxid.ifEmpty { contact.id }, "invite") }
+        }
+    }
+    if (muting) {
+        val skin = LocalSkin.current
+        val haptics = rememberHaptics()
+        val muted = info?.muted == true
+        MosaikSheet(title = tr("Mute notifications"), onDismiss = { muting = false }) { sheet ->
+            SheetCard {
+                app.omnichat.ChatMute.choices.forEachIndexed { n, (label, span) ->
+                    if (n > 0) IosInsetDivider(startIndent = 55.dp)
+                    IosSettingsRow(
+                        title = tr(label),
+                        icon = Icons.Default.NotificationsOff,
+                        iconColor = AppleColors.iosOrange(skin.dark),
+                        showChevron = false,
+                        onClick = { haptics.tick(); sheet.close { act { repo.setMuted(roomId, app.omnichat.ChatMute.until(span, System.currentTimeMillis())) } } },
+                    )
+                }
+                if (muted) {
+                    IosInsetDivider(startIndent = 55.dp)
+                    IosSettingsRow(
+                        title = tr("Turn notifications back on"),
+                        icon = Icons.Default.NotificationsActive,
+                        iconColor = AppleColors.iosGreen(skin.dark),
+                        showChevron = false,
+                        onClick = { haptics.tick(); sheet.close { act { repo.setMuted(roomId, 0) } } },
+                    )
+                }
+            }
         }
     }
     if (disappearDialog) {

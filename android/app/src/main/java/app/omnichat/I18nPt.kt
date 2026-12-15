@@ -2693,5 +2693,28 @@ object I18nPt {
         "This sticker's format can't be sent on Telegram." to "O formato deste sticker não pode ser enviado no Telegram.",
         "No Telegram account has this number." to "Nenhuma conta do Telegram tem este número.",
         "Too many number lookups. Wait a moment, then try again." to "Pesquisas de números demais. Espere um momento e tente de novo.",
+        // Media auto-download (AutoDownload.kt, Storage & data).
+        "Couldn't download" to "Não foi possível baixar",
+        "When connected on Wi-Fi" to "Ao conectar em Wi-Fi",
+        "When roaming" to "Em roaming",
+        "When using mobile data" to "Ao usar dados móveis",
+        "Photos" to "Fotos",
+        "Documents" to "Documentos",
+        "No media" to "Nenhuma mídia",
+        "All media" to "Todas as mídias",
+        "Media auto-download" to "Download automático de mídia",
+        "Voice messages always download. Other media shows its size: a tap downloads it. With Android's Data Saver on, only voice messages download on mobile data." to "As mensagens de voz sempre são baixadas. As outras mídias mostram o tamanho: um toque as baixa. Com a Economia de dados do Android ativada, só as mensagens de voz são baixadas nos dados móveis.",
+        "Media that downloads by itself on this connection." to "Mídias baixadas sozinhas nesta conexão.",
+        "In Storage & data" to "Em Armazenamento e dados",
+        "The login page stopped. Try again." to "A página de início de sessão parou. Tente de novo.",
+        "Missed calls" to "Chamadas perdidas",
+        "Call ringtone" to "Toque das chamadas",
+        "so calls ring out loud" to "para que as chamadas toquem de verdade",
+        // A chat's mute and archive, synced with the networks (ui/ChatInfoScreen.kt).
+        "Archive chat" to "Arquivar conversa",
+        "Unarchive chat" to "Desarquivar conversa",
+        "Until %1\$s" to "Até %1\$s",
+        "Also on %1\$s" to "Também em %1\$s",
+        "In Mosaik only" to "Só no Mosaik",
     )
 }

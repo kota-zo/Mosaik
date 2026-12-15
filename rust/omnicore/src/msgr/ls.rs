@@ -352,6 +352,15 @@ impl Thread {
     pub fn unread(&self) -> bool {
         self.last_activity_ms > self.last_read_watermark_ms
     }
+    /// Whether the thread's folder says it is archived (Some(false): in the inbox; None: a
+    /// folder that says neither, or none given).
+    pub fn archived(&self) -> Option<bool> {
+        match self.folder.as_deref()? {
+            "archived" | "e2ee_cutover_archived" => Some(true),
+            "inbox" | "e2ee_cutover" => Some(false),
+            _ => None,
+        }
+    }
 }
 
 /// A person, from `verifyContactRowExists` / `deleteThenInsertContact`.
@@ -587,6 +596,9 @@ pub enum Proc {
     /// The chat is (`deleteThenInsertMessageRequest`) or isn't anymore (`deleteMessageRequest`)
     /// a message request.
     MessageRequest { thread_key: i64, pending: bool },
+    /// The chat went to the archived folder (`moveThreadToArchivedFolder`), or back to the
+    /// inbox (`moveThreadToInboxAndUpdateParent`), on another device or by a new message.
+    Archived { thread_key: i64, archived: bool },
     /// A sync transaction begins: database, the cursor to resume from next time.
     SyncCursor { database: i64, cursor: Option<String> },
     /// A task answered (its id); tasks are retried until removed.
@@ -618,6 +630,7 @@ impl Proc {
             | Proc::Poll { thread_key, .. }
             | Proc::ThreadImage { thread_key, .. }
             | Proc::MessageRequest { thread_key, .. }
+            | Proc::Archived { thread_key, .. }
             | Proc::MessageRange { thread_key, .. } => Some(*thread_key),
             Proc::PollOption { thread_key, .. } | Proc::PollVote { thread_key, .. } => *thread_key,
             Proc::Contact(_) | Proc::EditMessage { .. } | Proc::SyncCursor { .. } | Proc::TaskDone { .. } => None,
@@ -857,6 +870,10 @@ pub fn typed(c: &Call) -> Option<Proc> {
         // threadKey 0, status 2 (1: waiting for an answer).
         "deleteThenInsertMessageRequest" => Proc::MessageRequest { thread_key: c.i64(0)?, pending: c.i64_or0(2) == 1 },
         "deleteMessageRequest" => Proc::MessageRequest { thread_key: c.i64(0)?, pending: false },
+        // threadKey 0 (`LSMoveThreadToArchivedFolder`; `LSMoveThreadToInboxAndUpdateParent`,
+        // whose arg 1 is the new parent).
+        "moveThreadToArchivedFolder" => Proc::Archived { thread_key: c.i64(0)?, archived: true },
+        "moveThreadToInboxAndUpdateParent" => Proc::Archived { thread_key: c.i64(0)?, archived: false },
         // threadKey 0, messageId 1 (`LSDeleteMessage`).
         "deleteMessage" => Proc::DeleteMessage { thread_key: c.i64(0)?, message_id: c.string(1)? },
         // messageId 0, authority 1, text 2, editCount 3 (`LSEditMessage`).
@@ -1030,6 +1047,28 @@ mod tests {
         assert_eq!(typed(&r), Some(Proc::MessageRequest { thread_key: 5, pending: true }));
         let r = call("deleteMessageRequest", &[(0, I64(5))]);
         assert_eq!(typed(&r), Some(Proc::MessageRequest { thread_key: 5, pending: false }));
+    }
+
+    /// A chat archived or brought back on another device, and a thread row's folder.
+    #[test]
+    fn archive_moves_and_folders() {
+        use LsValue::{I64, Str};
+        let a = call("moveThreadToArchivedFolder", &[(0, I64(5))]);
+        assert_eq!(typed(&a), Some(Proc::Archived { thread_key: 5, archived: true }));
+        let b = call("moveThreadToInboxAndUpdateParent", &[(0, I64(5)), (1, I64(-1))]);
+        assert_eq!(typed(&b), Some(Proc::Archived { thread_key: 5, archived: false }));
+        assert_eq!(typed(&a).unwrap().thread_key(), Some(5));
+        let row = |folder: &str| {
+            let t = call("updateOrInsertThread", &[(7, I64(5)), (9, I64(1)), (10, Str(folder.into()))]);
+            let Some(Proc::Thread(t)) = typed(&t) else { panic!() };
+            t.archived()
+        };
+        assert_eq!(row("archived"), Some(true));
+        assert_eq!(row("e2ee_cutover_archived"), Some(true));
+        assert_eq!(row("inbox"), Some(false));
+        assert_eq!(row("e2ee_cutover"), Some(false));
+        assert_eq!(row("pending"), None, "a request says nothing of the archive");
+        assert_eq!(Thread::default().archived(), None);
     }
 
     #[test]

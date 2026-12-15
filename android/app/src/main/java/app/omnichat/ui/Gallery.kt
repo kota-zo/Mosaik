@@ -116,7 +116,16 @@ fun GalleryScreen(repo: Repo, roomId: String, back: () -> Unit) {
                             ) {
                                 val isVideo = c.optString("msgtype") == "m.video"
                                 val thumb = c.optJSONObject("info")?.optString("thumbnail_url").orEmpty()
-                                val shown = if (!isVideo) MediaImage(repo, c.optString("url"), 360, Modifier.fillMaxSize(), ContentScale.Crop)
+                                // Photos as Media auto-download lets them come on this connection, or
+                                // already on the phone; the others wait for a tap (it opens them).
+                                val url = c.optString("url")
+                                val ver = app.omnichat.AutoDownload.version.intValue
+                                val auto = remember(ver, url) {
+                                    app.omnichat.AutoDownload.now(context, app.omnichat.AutoDownload.Kind.PHOTO, c.optJSONObject("info")?.optLong("size") ?: 0L)
+                                }
+                                var onPhone by remember(url) { mutableStateOf(false) }
+                                if (!isVideo && !auto) LaunchedEffect(url) { onPhone = repo.mediaCached(url) != null }
+                                val shown = if (!isVideo) (auto || onPhone) && MediaImage(repo, url, 360, Modifier.fillMaxSize(), ContentScale.Crop)
                                 else thumb.isNotEmpty() && MediaImage(repo, thumb, 360, Modifier.fillMaxSize(), ContentScale.Crop)
                                 if (!shown) Icon(
                                     if (isVideo) Icons.Default.Videocam else Icons.Default.PhotoCamera, contentDescription = null,

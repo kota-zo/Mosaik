@@ -307,9 +307,13 @@ impl Engine {
         }
         let li = self.li_of(room_id);
         let muted = until < 0 || until > now_ms();
+        let (inbox, room) = (self.inbox.clone(), room_id.to_string());
         self.rt.spawn(async move {
-            if let Err(e) = li.set_muted(&portal, muted).await {
-                log::info!("linkedin mute: {e}");
+            match li.set_muted(&portal, muted).await {
+                // What LinkedIn now says, so its next list brings nothing back (a mute with an
+                // end here keeps it).
+                Ok(()) => inbox.note_network_state(&room, &crate::inbox::NetChatState { muted_until: Some(if muted { -1 } else { 0 }), ..Default::default() }),
+                Err(e) => log::info!("linkedin mute: {e}"),
             }
         });
     }

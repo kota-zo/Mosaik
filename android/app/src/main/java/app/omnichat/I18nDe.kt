@@ -2694,5 +2694,28 @@ object I18nDe {
         "This sticker's format can't be sent on Telegram." to "Dieses Sticker-Format kann nicht über Telegram gesendet werden.",
         "No Telegram account has this number." to "Kein Telegram-Konto hat diese Nummer.",
         "Too many number lookups. Wait a moment, then try again." to "Zu viele Nummernsuchen. Warte kurz und versuche es dann erneut.",
+        // Media auto-download (AutoDownload.kt, Storage & data).
+        "Couldn't download" to "Download fehlgeschlagen",
+        "When connected on Wi-Fi" to "Bei WLAN-Verbindung",
+        "When roaming" to "Bei Roaming",
+        "When using mobile data" to "Bei Nutzung mobiler Daten",
+        "Photos" to "Fotos",
+        "Documents" to "Dokumente",
+        "No media" to "Keine Medien",
+        "All media" to "Alle Medien",
+        "Media auto-download" to "Automatischer Mediendownload",
+        "Voice messages always download. Other media shows its size: a tap downloads it. With Android's Data Saver on, only voice messages download on mobile data." to "Sprachnachrichten werden immer geladen. Andere Medien zeigen ihre Größe: Antippen lädt sie. Mit Androids Datensparmodus werden über mobile Daten nur Sprachnachrichten geladen.",
+        "Media that downloads by itself on this connection." to "Medien, die über diese Verbindung von selbst geladen werden.",
+        "In Storage & data" to "Unter Speicher und Daten",
+        "The login page stopped. Try again." to "Die Anmeldeseite wurde beendet. Versuch es noch mal.",
+        "Missed calls" to "Verpasste Anrufe",
+        "Call ringtone" to "Klingelton für Anrufe",
+        "so calls ring out loud" to "damit Anrufe hörbar klingeln",
+        // A chat's mute and archive, synced with the networks (ui/ChatInfoScreen.kt).
+        "Archive chat" to "Chat archivieren",
+        "Unarchive chat" to "Chat aus dem Archiv holen",
+        "Until %1\$s" to "Bis %1\$s",
+        "Also on %1\$s" to "Auch auf %1\$s",
+        "In Mosaik only" to "Nur in Mosaik",
     )
 }

@@ -71,6 +71,23 @@ impl Engine {
         });
     }
 
+    /// Archived or muted here: on the phone too (a mute with an end stays here only: Google
+    /// Messages mutes for good or not at all).
+    pub(crate) fn gm_push_state(&self, room: &str, s: crate::inbox::NetChatState) {
+        let Some(portal) = self.gm_portal(room) else { return };
+        let gm = self.gm.clone();
+        self.rt.spawn(async move {
+            if let Some(on) = s.archived
+                && let Err(e) = gm.set_archived(&portal, on).await {
+                    log::info!("google messages archive: {e}");
+                }
+            if let Some(on) = s.muted_until.and_then(crate::gm::mute_for_phone)
+                && let Err(e) = gm.set_muted(&portal, on).await {
+                    log::info!("google messages mute: {e}");
+                }
+        });
+    }
+
     pub(crate) fn gm_want_older(&self, room: &str) {
         let Some(portal) = self.gm_portal(room) else { return };
         self.gm.want_older(room, &portal);

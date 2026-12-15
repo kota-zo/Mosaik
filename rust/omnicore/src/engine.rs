@@ -1926,6 +1926,20 @@ impl Engine {
         Ok(Value::Array(hits).to_string())
     }
 
+    /// The file of a photo, video, voice note or file when it is already on the phone, "" when
+    /// it is not: never downloads (the app decides from it whether to show the media or a
+    /// tap-to-download place, per its automatic download settings).
+    pub fn media_cached(&self, uri: String) -> String {
+        if uri.is_empty() {
+            return String::new();
+        }
+        if uri.starts_with("https://") {
+            let file = remote_cache_file(&self.dir, &uri);
+            return if file.metadata().is_ok_and(|m| m.len() > 0) { file.to_string_lossy().to_string() } else { String::new() };
+        }
+        self.inbox.media_file(&uri).unwrap_or_default()
+    }
+
     /// The file of a photo, video or voice note, downloaded on first use.
     pub fn media_path(&self, uri: String) -> R<String> {
         // Pictures and videos of Instagram's CDN, kept once in the cache (not in the database,

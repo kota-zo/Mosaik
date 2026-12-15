@@ -1149,9 +1149,10 @@ impl Msgr {
         if live {
             self.live_thread_read(&room, t);
         }
-        // Muted on another device, or no longer (its end, or -1 for good).
+        // Muted on another device, or no longer (its end, or -1 for good); archived there, or
+        // back in the inbox, as its folder says.
         // (As a list: a thread row that says the same again changes nothing set here.)
-        self.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { muted_until: Some(t.mute_until_ms), ..Default::default() }, false);
+        self.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { muted_until: Some(t.mute_until_ms), archived: t.archived(), ..Default::default() }, false);
         if t.unread() && !live {
             let _ = self.inbox.db().execute(
                 "UPDATE room SET unread=MAX(unread, 1) WHERE room_id=?1 AND read_upto_ts < ?2",
@@ -1200,6 +1201,11 @@ impl Msgr {
             msgr::Event::Request { thread_key, pending } => {
                 if let Some(room) = room_of(thread_key) {
                     self.inbox.set_request(&room, pending);
+                }
+            }
+            msgr::Event::Archived { thread_key, archived } => {
+                if let Some(room) = room_of(thread_key) {
+                    self.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { archived: Some(archived), ..Default::default() }, true);
                 }
             }
             msgr::Event::MessageDeleted { thread_key, message_id } => {

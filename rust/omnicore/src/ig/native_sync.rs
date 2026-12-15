@@ -1585,16 +1585,17 @@ mod tests {
         // A poll whose answers aren't found: a line, which a later read turns into the poll.
         assert_eq!(content_of(&ig, &room, "6").0["body"], "📊 Poll");
 
-        // Read again: the user voted "Non" on the phone; the poll comes down to the bottom.
+        // Read again: the user voted "Non" on the phone. The poll stays where it was: a read
+        // doesn't say when the vote came (reported: every poll of a chat came down to now).
         items[1] = poll_item(5, 1_765_600_005, json!([2222]), json!([ME]));
         items[0] = item(6, "3333", 1_765_600_006, json!({ "item_type": "direct_group_poll", "direct_group_poll": { "poll_id": 18, "question": "Où ?", "options": [{ "text": "Ici" }, { "text": "Là" }] } }));
         ig.store_native_inbox(&page(vec![group(items, 1_765_600_006, true)]), true);
         let (c, ts, _) = content_of(&ig, &room, "5");
         let v = crate::polls::view(&c, &[], crate::inbox::ME).unwrap();
         assert_eq!((v["answers"][1]["voters"].clone(), v["mine"].clone(), v["total"].as_i64()), (json!([crate::inbox::ME]), json!(["1"]), Some(2)));
-        assert!(ts > 1_765_600_006_000, "moved down");
+        assert_eq!(ts, 1_765_600_005_000, "not moved by a read");
         assert_eq!(content_of(&ig, &room, "6").0["org.matrix.msc3381.poll.start"]["question"]["org.matrix.msc1767.text"], "Où ?");
-        // The latest page without it (it is older): moved down is not unsent.
+        // The latest page without it (it is older): not unsent.
         ig.store_native_thread(&parse_thread(&group(first_items(), 1_765_600_006, true)).unwrap(), true);
         assert_eq!(content_of(&ig, &room, "5").2, 0);
         let _ = std::fs::remove_dir_all(&dir);

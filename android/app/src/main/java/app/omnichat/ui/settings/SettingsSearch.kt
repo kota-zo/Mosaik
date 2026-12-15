@@ -68,7 +68,6 @@ internal fun settingsIndex(context: Context, connected: Set<String>, nav: Settin
     add(c, tr("Background of all chats"), tr("A photo, colours, or each chat's own theme"), "wallpaper")
     add(c, tr("Language"), app.omnichat.I18n.languageName(app.omnichat.I18n.chosen(context)))
     add(c, tr("Customise Spacebar"), tr("Reorder networks in the floating dock"), "order dock")
-    add(c, tr("Download photos automatically"), tr("On Wi-Fi only"), "media data mobile wifi images auto download")
     if ("instagram" in connected || "tiktok" in connected) add(c, tr("Reels and For You button"), tr("Off, the feed stays out of the way: a long press on the title opens it"), "feed")
 
     val m = SettingsPages.MESSAGES
@@ -81,6 +80,10 @@ internal fun settingsIndex(context: Context, connected: Set<String>, nav: Settin
 
     val s = SettingsPages.STORAGE
     add(s, tr("Storage"), tr("What Mosaik takes on this phone"), "space size")
+    add(s, tr("Media auto-download"), tr("Voice messages always download. Other media shows its size: a tap downloads it. With Android's Data Saver on, only voice messages download on mobile data."), "media auto download automatic photos videos audio documents files data")
+    add(s, tr("When using mobile data"), tr("Media auto-download"), "media auto download cellular 4g 5g photos videos audio documents")
+    add(s, tr("When connected on Wi-Fi"), tr("Media auto-download"), "media auto download wifi wlan photos videos audio documents")
+    add(s, tr("When roaming"), tr("Media auto-download"), "media auto download roaming abroad travel photos videos audio documents")
     add(s, tr("Empty the cache"), tr("Emptying the cache removes only copies that can be made again: no message, no photo you received."))
 
     val l = SettingsPages.LABS

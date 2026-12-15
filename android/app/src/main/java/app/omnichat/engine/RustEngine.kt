@@ -129,6 +129,7 @@ class RustEngine(val engine: Engine) : EngineApi {
     fun trackAnalytics(batchJson: String): Unit = engine.trackAnalytics(batchJson)
     override fun markStatusSeen(roomID: String, eventID: String, tellSender: Boolean): Unit = engine.markStatusSeen(roomID, eventID, tellSender)
     override fun mediaPath(uri: String): String = engine.mediaPath(uri)
+    override fun mediaCached(uri: String): String = engine.mediaCached(uri)
     override fun tiktokVideo(itemID: String): String = engine.tiktokVideo(itemID)
     override fun messageInfo(roomID: String, eventID: String): String = engine.messageInfo(roomID, eventID)
     override fun myProfile(network: String, loginID: String): String = engine.myProfile(network, loginID)

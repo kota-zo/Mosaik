@@ -1282,10 +1282,7 @@ impl Dc {
         };
         let notify = pushes && match interest {
             dc_guild::Interest::Mention => unread,
-            _ => live && follows && {
-                let muted_until: i64 = self.inbox.db().query_row("SELECT muted_until FROM room WHERE room_id=?", [room], |r| r.get(0)).unwrap_or(0);
-                !(muted_until < 0 || muted_until > now_ms())
-            },
+            _ => live && follows && self.inbox.notifies(room),
         };
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
