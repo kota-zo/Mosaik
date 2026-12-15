@@ -358,7 +358,9 @@ impl Snap {
                 account,
                 epoch: 0,
                 worker: None,
-                state: "TRANSIENT_DISCONNECT",
+                // Until the first sync step answers (a login's first one reads a lot): connecting,
+                // not "disconnected, trying again".
+                state: "CONNECTING",
             }),
             sending: tokio::sync::Mutex::new(()),
             opening: tokio::sync::Mutex::new(()),
@@ -1257,6 +1259,7 @@ impl Snap {
                     return;
                 }
                 Err(err) => {
+                    log::warn!("snapchat sync: {err:?}, trying again");
                     self.state(epoch, "TRANSIENT_DISCONNECT");
                     // Jitter the local delay only. Retry-After is a minimum.
                     match err {

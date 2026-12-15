@@ -471,6 +471,11 @@ impl Engine {
             if *id == crate::sms::NET && !crate::sms::available() {
                 continue;
             }
+            // Google Messages is no longer offered: Google refuses its sign-in from the app
+            // ("not secure"). Still listed where it is paired, to log out of it.
+            if *id == crate::gm::NET && !self.gm.paired() {
+                continue;
+            }
             let mut logins = vec![];
             let flows = match *id {
                 "whatsapp" => {

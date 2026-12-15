@@ -325,6 +325,7 @@ internal suspend fun driveAssisted(
     // nothing: still on the same screen a few seconds later, it is filled and pressed again.
     var sentAt = 0L
     var tries = 0
+    var errorSince = 0L
     val api = "window.$key"
     while (!stop()) {
         kotlinx.coroutines.delay(700)
@@ -345,6 +346,7 @@ internal suspend fun driveAssisted(
         val s = st.optString("s")
         if (s == "offsite") continue
         if (s != last) { last = s; lastChange = System.currentTimeMillis(); tries = 0 }
+        if (s != "error") errorSince = 0L
         val stuck = sentAt > 0 && System.currentTimeMillis() - sentAt > 3_000 && tries < 3
         when (s) {
             "user" -> if (!userSent || stuck) {
@@ -368,9 +370,14 @@ internal suspend fun driveAssisted(
                 android.util.Log.w("Mosaik", "assisted login: the page asks for a captcha")
                 onState("page", tr("The page wants to check that you're a person: finish on it.")); return
             }
+            // An error the page still shows 2.5 s later: one seen once is often the page moving
+            // on (Snapchat's password page, then its web app, flash an alert as they load).
             "error" -> {
-                android.util.Log.w("Mosaik", "assisted login: the page shows an error")
-                onState("error", st.optString("text")); return
+                if (errorSince == 0L) errorSince = System.currentTimeMillis()
+                else if (System.currentTimeMillis() - errorSince > 2_500) {
+                    android.util.Log.w("Mosaik", "assisted login: the page shows an error")
+                    onState("error", st.optString("text")); return
+                }
             }
         }
         // The same screen for long after the password, or no answer at all: the page is shown.
