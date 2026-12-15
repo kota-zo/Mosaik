@@ -3359,7 +3359,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_keeper_busy() != 32187.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_omnicore_checksum_method_engine_labs() != 28717.toShort()) {
+    if (lib.uniffi_omnicore_checksum_method_engine_labs() != 36307.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_link_accept_discord() != 42574.toShort()) {

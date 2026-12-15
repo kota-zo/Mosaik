@@ -174,6 +174,8 @@ export interface Room {
   last_is_snap: boolean;
   /** Snapchat: something besides Snaps and notices about them (a text, a call). */
   has_chat: boolean;
+  /** Snapchat: when the last of those was (0: never, -1: the engine doesn't say). */
+  last_chat_ts: number;
   snap_audio: boolean;
   snaps_phone: number;
   chats_new: number;
@@ -224,6 +226,7 @@ export function roomOf(o: any): Room {
     snaps_new: o.snaps_new ?? 0,
     last_is_snap: !!o.last_is_snap,
     has_chat: o.has_chat ?? true,
+    last_chat_ts: o.last_chat_ts ?? -1,
     snap_audio: !!o.snap_audio,
     snaps_phone: o.snaps_phone ?? 0,
     chats_new: o.chats_new ?? 0,
@@ -243,6 +246,16 @@ export function hasUnread(r: Room): boolean {
 /** A Snapchat chat of Snaps only: nothing in it but Snaps (opened or not) and notices about them. */
 export function isSnapOnly(r: Room): boolean {
   return r.network === "snapchat" && !r.has_chat && r.chats_new === 0 && !r.marked_unread;
+}
+
+/** How long a Snapchat chat stays in "All" after its last chat, when only Snaps follow: 3 days. */
+const SNAP_QUIET_MS = 3 * 24 * 3600_000;
+
+/** A Snapchat chat with nothing but Snaps for 3 days (or ever), and no chat waiting to be read. */
+export function isSnapQuiet(r: Room): boolean {
+  if (isSnapOnly(r)) return true;
+  if (r.network !== "snapchat" || r.chats_new > 0 || r.marked_unread || r.pinned || r.last_chat_ts < 0) return false;
+  return Date.now() - r.last_chat_ts >= SNAP_QUIET_MS;
 }
 
 /** Unread, as "All" counts it: Snaps only when the user shows them there. */

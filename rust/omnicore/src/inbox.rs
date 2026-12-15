@@ -1757,6 +1757,23 @@ impl Inbox {
         self.emit("receipt", room, &event, network, Some(json!({ "user_id": user, "ts": ts })));
     }
 
+    /// A person (`user`, as stored) read the chat up to this message. Never backwards: an older
+    /// message read again from the network (scrolling up) leaves what they read since.
+    pub fn receipt_forward(&self, network: &str, room: &str, user: &str, remote_id: &str, ts: i64) {
+        let Some(event) = self.event_of(room, remote_id) else { return };
+        let moved = self
+            .db()
+            .execute(
+                "INSERT INTO receipt (room_id, user_id, event_id, ts) VALUES (?,?,?,?)
+                 ON CONFLICT (room_id, user_id) DO UPDATE SET event_id=excluded.event_id, ts=excluded.ts WHERE excluded.ts > receipt.ts",
+                params![room, user, event, ts],
+            )
+            .unwrap_or(0);
+        if moved > 0 {
+            self.emit("receipt", room, &event, network, Some(json!({ "user_id": user, "ts": ts })));
+        }
+    }
+
     /// When a person received ("delivered"), read ("read") or played ("played") one of our
     /// messages: the first time is kept, for the message's info.
     pub fn note_receipt(&self, network: &str, room: &str, remote_reader: &str, remote_id: &str, kind: &str, ts: i64) {

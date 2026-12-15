@@ -63,6 +63,7 @@ object EngineTexts {
         "Shared a video",
         "Sticker",
         "Shared content",
+        "Message to open on Snapchat",
         "Location",
         "Live location",
         "Missed video call",

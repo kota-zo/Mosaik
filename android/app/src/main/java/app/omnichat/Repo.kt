@@ -9,6 +9,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** How long a Snapchat chat stays in "All" after its last chat, when only Snaps follow: 3 days. */
+const val SNAP_QUIET_MS = 3 * 24 * 3600_000L
+
 data class Room(
     val id: String,
     val network: String,
@@ -63,6 +66,8 @@ data class Room(
     /** Snapchat: the chat holds something besides Snaps and notices about them (a text, a photo
      *  or voice note sent in chat, a call); see [shownInAll]. */
     val hasChat: Boolean = true,
+    /** Snapchat: when the last of those was, 0 when there is none, -1 when the engine doesn't say. */
+    val lastChatTs: Long = -1,
     val snapAudio: Boolean = false,
     val snapsPhone: Int = 0,
     val chatsNew: Int = 0,
@@ -101,14 +106,16 @@ data class Room(
 
     /**
      * Whether this chat shows in the unified "All" inbox given the user's Snaps opt-in preference.
-     * A Snapchat chat with a chat in it shows as any other chat, at its time, even when its latest
-     * thing is a Snap and however old it is; with Snaps hidden from "All", only a chat of Snaps
-     * only stays in the Snapchat tab.
+     * With Snaps hidden from "All", a Snapchat chat shows there while people talk in it: one with
+     * nothing but Snaps for [SNAP_QUIET_MS] (or ever) stays in the Snapchat tab, until a new chat
+     * comes. An unread chat, or one marked unread or pinned, stays.
      */
     fun shownInAll(includeSnaps: Boolean): Boolean {
         if (!inAll) return false
         if (includeSnaps || network != "snapchat") return true
-        return !isSnapOnly
+        if (isSnapOnly) return false
+        if (chatsNew > 0 || markedUnread || pinned || lastChatTs < 0) return true
+        return System.currentTimeMillis() - lastChatTs < SNAP_QUIET_MS
     }
 
     /** Unread badge count in "All" (excludes Snaps when Snaps are hidden from "All"). */
@@ -323,6 +330,7 @@ class Repo private constructor(
                 snapsNew = it.optInt("snaps_new"),
                 lastIsSnap = it.optBoolean("last_is_snap"),
                 hasChat = it.optBoolean("has_chat", true),
+                lastChatTs = it.optLong("last_chat_ts", -1),
                 snapAudio = it.optBoolean("snap_audio"),
                 snapsPhone = it.optInt("snaps_phone"),
                 chatsNew = it.optInt("chats_new"),

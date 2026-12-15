@@ -42,6 +42,8 @@ pub(crate) mod device;
 pub(crate) mod native;
 /// An account logged in as the Android app (a login typed in Mosaik), run on the app's API instead of the web.
 mod native_sync;
+/// Chats read by the web client before a login as the app: their people and messages kept once.
+mod web_to_app;
 /// Muted, pinned and "unread", both ways.
 pub(crate) mod chat_state;
 /// Stories with music, mentions and close friends.

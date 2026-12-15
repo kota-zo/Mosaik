@@ -54,7 +54,7 @@ for abi in ${OMNICORE_ABIS:-arm64-v8a x86_64}; do
 		"AR_$(echo "$target" | tr '-' '_')=$ndk_bin/llvm-ar" \
 		cargo build --release --lib --target "$target"
 	mkdir -p "$jni/$abi"
-	cp "target/$target/release/libomnicore.so" "$jni/$abi/libomnicore.so"
+	cp "${CARGO_TARGET_DIR:-target}/$target/release/libomnicore.so" "$jni/$abi/libomnicore.so"
 	# The published APK's Gradle build checks this stamp: an engine built without RELEASE=1 and
 	# PREMIUM=1 (everything unlocked) can never be signed with the release key by mistake.
 	if [ "${RELEASE:-}" = 1 ] && [ "${PREMIUM:-}" = 1 ]; then
@@ -70,6 +70,6 @@ done
 # Kotlin bindings (package app.omnichat.rs), from the metadata of an unstripped host build
 # (the Android libraries are stripped).
 cargo build -q --lib
-cargo run -q --features bindgen --bin uniffi-bindgen -- generate --library target/debug/libomnicore.so --language kotlin \
+cargo run -q --features bindgen --bin uniffi-bindgen -- generate --library "${CARGO_TARGET_DIR:-target}/debug/libomnicore.so" --language kotlin \
 	--out-dir "$root/android/app/src/main/java" --no-format
 ls -la "$jni"/*/libomnicore.so

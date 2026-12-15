@@ -134,6 +134,58 @@ fn tags_of(raw: &str) -> Vec<String> {
 }
 
 impl Engine {
+    /// Reports on its own a login that left the expected way (a check Instagram asks for that
+    /// Mosaik doesn't answer yet, an answer it doesn't know): `area` and `reason` say which, and
+    /// `raw` is reduced here to its shape (keys and types, never a value) plus the app screens
+    /// it names (`com.instagram.…`, `com.bloks.…` identifiers), so nothing of the person (name,
+    /// password, codes, tokens) goes. At most once a day per reason, in the background; never
+    /// with Extra Privacy.
+    pub(crate) fn auto_report(&self, area: &str, reason: &str, raw: Option<&Value>, error: &str) {
+        if crate::premium::state(&self.dir).private_analytics() {
+            return;
+        }
+        let key = format!("auto_report.{area}.{reason}");
+        let now = crate::inbox::now_ms();
+        if self.inbox.setting(&key).and_then(|v| v.parse::<i64>().ok()).is_some_and(|t| now - t < 24 * 3600_000) {
+            return;
+        }
+        self.inbox.set_setting(&key, &now.to_string());
+        let screens: Vec<String> = raw
+            .map(|v| {
+                let text = v.to_string();
+                let mut found: Vec<String> = vec![];
+                for start in text.match_indices("com.instagram.").chain(text.match_indices("com.bloks.")).map(|(i, _)| i) {
+                    let id: String = text[start..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_')).collect();
+                    if !found.contains(&id) && found.len() < 40 {
+                        found.push(id);
+                    }
+                }
+                found
+            })
+            .unwrap_or_default();
+        // An error's words, without anything that looks like an address, a number or a token.
+        let error: String = error
+            .split_whitespace()
+            .filter(|w| !w.contains('@') && w.chars().filter(|c| c.is_ascii_digit()).count() < 4 && w.len() < 40)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(300)
+            .collect();
+        let log = json!({
+            "area": area, "reason": reason, "error": error, "screens": screens,
+            "shape": raw.map(|v| crate::ig::native::polls::shape(v, 0)),
+        });
+        let body = json!({
+            "text": format!("[auto] {area}: {reason}"), "log": log.to_string(),
+            "install": crate::premium::report_id(&self.dir), "version": crate::client_id::app_version(),
+        });
+        log::info!("auto report: {area}: {reason}");
+        self.rt.spawn(async move {
+            let _ = crate::premium::post("/report", body).await;
+        });
+    }
+
     /// Whether a Labs feature is on (off by default).
     pub(crate) fn lab(&self, name: &str) -> bool {
         self.inbox.setting(&format!("labs.{name}")).as_deref() == Some("on")
@@ -442,12 +494,15 @@ impl Engine {
                     for ig in self.ig_listed() {
                         logins.push(self.ig_login_entry(&ig));
                     }
-                    // One way in: typed in Mosaik's form, done on Instagram's own page behind it
-                    // (the app's assisted login). The direct API login (ig_login.rs) isn't offered:
-                    // a real browser page is what Instagram expects.
+                    // The way in: the login typed in Mosaik, done as Instagram's Android app does
+                    // (ig_native_login); its codes are asked for in Mosaik's form, and only what it
+                    // can't finish goes on on Instagram's own page. Instagram's page behind Mosaik's
+                    // form (the assisted login, a web session) stays as the other way.
                     json!([
-                        { "id": "cookies", "name": "Username and password", "kind": "same_device", "recommended": true,
-                          "description": "Typed here; Mosaik signs you in on Instagram's own page and keeps the session on this phone." },
+                        { "id": "password", "name": "Username and password", "kind": "same_device", "recommended": true,
+                          "description": "Typed here; Mosaik signs you in as Instagram's app does and keeps the session on this phone." },
+                        { "id": "cookies", "name": "On Instagram's website", "kind": "same_device", "recommended": false,
+                          "description": "Mosaik signs you in on Instagram's own page." },
                     ])
                 }
                 "telegram" => {
@@ -1631,6 +1686,19 @@ impl Engine {
                         |r| r.get(0),
                     )
                     .unwrap_or(true);
+                // When the last chat was: a chat quiet for days but for Snaps leaves "All".
+                let last_chat_ts: i64 = db
+                    .query_row(
+                        "SELECT COALESCE(MAX(ts), 0) FROM event WHERE room_id=?1 AND state_key IS NULL AND type='m.room.message' AND redacted=0
+                           AND NOT (content LIKE '%com.omnichat.view_once%'
+                                    OR COALESCE(json_extract(content, '$.\"com.omnichat.snap\".kind'), '') IN ('photo', 'video', 'encrypted')
+                                    OR (COALESCE(json_extract(content, '$.msgtype'), '') = 'm.notice' AND content NOT LIKE '% call%'))
+                           AND event_id NOT IN (SELECT event_id FROM hidden)",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                o["last_chat_ts"] = json!(last_chat_ts);
                 o["last_is_snap"] = json!(last_is_snap);
                 o["has_chat"] = json!(has_chat);
                 o["snaps_new"] = json!(snaps);
@@ -2243,14 +2311,17 @@ impl Engine {
         } else if network == "snapchat"
             && let Ok(msg_id) = remote.parse::<i64>() {
                 let snap = self.snap_of(&room_id);
-                let kind = if key.is_empty() {
-                    crate::snap::UpdateKind::RemoveReaction
-                } else {
-                    crate::snap::UpdateKind::React(crate::snap::emoji_to_intent(&key))
-                };
+                let kind = if key.is_empty() { Some(crate::snap::UpdateKind::RemoveReaction) } else { crate::snap::react_kind(&key) };
+                let (inbox, room2) = (self.inbox.clone(), room_id.clone());
                 self.rt.spawn(async move {
-                    if let Err(e) = snap.update_message(&portal, msg_id, kind).await {
+                    let done = match kind {
+                        Some(kind) => snap.update_message(&portal, msg_id, kind).await,
+                        None => Err("not an emoji".into()),
+                    };
+                    if let Err(e) = done {
+                        // Not taken: what Snapchat still has is shown again.
                         log::warn!("snapchat reaction failed: {e}");
+                        inbox.react("snapchat", &room2, &remote, "", true, &old, now_ms());
                     }
                 });
             }
@@ -3361,6 +3432,7 @@ impl Engine {
             Err(e) if connection_error(&e.to_string()) => return Err(e),
             Err(e) => {
                 log::warn!("instagram native login: {e}");
+                self.auto_report("instagram login", "failed", None, &e.to_string());
                 return self.ig_step(session_id, slot, self.ig_login_page(slot, user, "native login failed"));
             }
         };
@@ -3390,6 +3462,7 @@ impl Engine {
                     Ok(()) => self.ig_complete(session_id, slot),
                     Err(e) => {
                         log::warn!("instagram native login: the app's API refused the new session ({e})");
+                        self.auto_report("instagram login", "session refused", None, &e.to_string());
                         ig.set_native_mode(false);
                         self.ig_step(session_id, slot, self.ig_login_page(slot, user, "native session refused"))
                     }
@@ -3403,7 +3476,10 @@ impl Engine {
                 }
                 Ok(step)
             }
-            LoginOutcome::Checkpoint { .. } => self.ig_step(session_id, slot, self.ig_login_page(slot, user, "native login: checkpoint")),
+            LoginOutcome::Checkpoint { raw } => {
+                self.auto_report("instagram login", "checkpoint", Some(&raw), "");
+                self.ig_step(session_id, slot, self.ig_login_page(slot, user, "native login: checkpoint"))
+            }
             // The same form again (its flow unchanged), with Instagram's words.
             LoginOutcome::Refused(msg) => Err(EngineError::msg(msg)),
         }
@@ -4419,6 +4495,8 @@ mod tests {
         let row = |id: &str| rooms.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
         assert_eq!((row(&talk)["has_chat"].as_bool(), row(&talk)["last_is_snap"].as_bool()), (Some(true), Some(true)));
         assert_eq!((row(&snaps)["has_chat"].as_bool(), row(&snaps)["last_is_snap"].as_bool()), (Some(false), Some(true)));
+        // When the last chat was: neither the Snap after it nor a notice about one counts.
+        assert_eq!((row(&talk)["last_chat_ts"].as_i64(), row(&snaps)["last_chat_ts"].as_i64()), (Some(1000), Some(0)));
         drop(e);
         let _ = std::fs::remove_dir_all(&dir);
     }

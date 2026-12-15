@@ -5,6 +5,7 @@
 //! slow safety net. Protocol notes: docs/dev/snapchat-duplex.md.
 //!
 //! Nothing is sent on the channel: the page itself sends only presence and call signalling.
+//! The others' presence is handed to the account (`presence.rs`).
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -317,7 +318,10 @@ pub(super) struct Duplex {
     credentials: Mutex<Option<(String, String)>>,
     /// The upgrade was refused for the authorization: the loop renews it.
     refused: AtomicBool,
+    on_presence: Mutex<Option<OnPresence>>,
 }
+
+pub(super) type OnPresence = Box<dyn Fn(super::presence::Presence) + Send + Sync>;
 
 /// Aborts the socket's task when the sync loop ends (pause, logout, another account).
 pub(super) struct Guard(tokio::task::JoinHandle<()>);
@@ -335,6 +339,7 @@ impl Duplex {
             wake: tokio::sync::Notify::new(),
             credentials: Mutex::new(None),
             refused: AtomicBool::new(false),
+            on_presence: Mutex::new(None),
         })
     }
 
@@ -343,8 +348,10 @@ impl Duplex {
     }
 
     /// Starts listening for the account whose requests name `browser`.
-    pub(super) fn start(self: &Arc<Self>, browser: crate::client_id::Browser) -> Guard {
+    /// `on_presence` is told who has a chat open and who types.
+    pub(super) fn start(self: &Arc<Self>, browser: crate::client_id::Browser, on_presence: OnPresence) -> Guard {
         let me = self.clone();
+        *me.on_presence.lock().unwrap_or_else(|e| e.into_inner()) = Some(on_presence);
         Guard(tokio::spawn(async move { me.run(browser).await }))
     }
 
@@ -484,6 +491,16 @@ impl Duplex {
         }
         if sync {
             self.wake.notify_one();
+        } else if m.path.eq_ignore_ascii_case("pcs") {
+            match super::presence::decode(&m.contents) {
+                Ok(Some(p)) => {
+                    if let Some(tell) = self.on_presence.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        tell(p);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => log::info!("snapchat duplex: a presence could not be read ({e})"),
+            }
         }
     }
 }

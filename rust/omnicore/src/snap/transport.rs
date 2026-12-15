@@ -91,6 +91,16 @@ pub(crate) fn is_cdn(url: &str) -> bool {
     )
 }
 
+/// Where a sticker's picture may come from: Snapchat's own hosts, and GIPHY's.
+pub(super) fn is_media_host(url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|r| r.split('/').next()).unwrap_or("").to_ascii_lowercase();
+    is_cdn(url)
+        || matches!(
+            host.as_str(),
+            "i.giphy.com" | "media.giphy.com" | "media0.giphy.com" | "media1.giphy.com" | "media2.giphy.com" | "media3.giphy.com" | "media4.giphy.com"
+        )
+}
+
 pub(super) async fn fetch_cdn(http: &Client, url: &str) -> Result<Vec<u8>, Error> {
     fetch_media(http, url, false).await
 }
@@ -102,7 +112,7 @@ pub(super) async fn fetch_bolt(http: &Client, url: &str) -> Result<Vec<u8>, Erro
 }
 
 async fn fetch_media(http: &Client, url: &str, script: bool) -> Result<Vec<u8>, Error> {
-    if !is_cdn(url) {
+    if !is_media_host(url) {
         return Err(Error::Protocol("Snapchat media host not allowed."));
     }
     // As the page's <img> (or <video>) loads it, or its script.

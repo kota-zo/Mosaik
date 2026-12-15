@@ -28,6 +28,9 @@ pub(crate) struct SyncPage {
     pub failed_batch_members: usize,
     pub failed_rooms: Vec<(String, bool)>,
     pub opaque_chats: usize,
+    /// The lowest and highest message IDs the answer mentioned, read or not (a deleted or
+    /// unreadable one counts): what part of a chat a window covered.
+    pub span: Option<(i64, i64)>,
     /// Feed entries that could not be read (each skipped alone, the others kept).
     pub failed_entries: usize,
 }
@@ -108,7 +111,8 @@ pub(crate) struct ChatMessage {
     pub released_by: Vec<String>,
     pub saved_by: Vec<String>,
     pub quoted_message_id: Option<i64>,
-    pub reactions: Vec<(String, i64)>,
+    /// Who reacted, and the emoji of each reaction.
+    pub reactions: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -308,7 +312,7 @@ pub(crate) fn decode_text_contents(plain: &[u8]) -> WireResult<Option<String>> {
         let (n, v) = field?;
         match n {
             2 => text = string(v.bytes()?, 1)?,
-            3..=17 => text = None, // Another Contents oneof arm.
+            3..=24 => text = None, // Another Contents oneof arm.
             _ => {}
         }
     }
@@ -353,6 +357,7 @@ fn chat_inner(data: &[u8], page: &mut SyncPage, decode: TextDecoder<'_>, only_te
     let Some(id) = number(data, 1)?.filter(|n| *n > 0) else {
         return Ok(());
     };
+    page.span = Some(page.span.map_or((id, id), |(lo, hi)| (lo.min(id), hi.max(id))));
     if number(meta, 3)?.unwrap_or_default() != 0 {
         page.deleted_messages.push((conversation_id, id));
         return Ok(());
@@ -384,13 +389,13 @@ fn chat_inner(data: &[u8], page: &mut SyncPage, decode: TextDecoder<'_>, only_te
         if pair.0 == 14
             && let Value::Bytes(rx) = pair.1 {
                 let who = id_at(rx, 1).ok().flatten();
-                let intent = bytes(rx, 2)
+                let emoji = bytes(rx, 2)
                     .ok()
                     .flatten()
                     .and_then(|rc| bytes(rc, 1).ok().flatten().or(Some(rc)))
-                    .and_then(|rt| number(rt, 1).ok().flatten());
-                if let (Some(who), Some(intent)) = (who, intent) {
-                    reactions.push((who, intent));
+                    .and_then(reaction_emoji);
+                if let (Some(who), Some(emoji)) = (who, emoji) {
+                    reactions.push((who, emoji));
                 }
             }
     }
@@ -773,7 +778,10 @@ pub(crate) enum UpdateKind {
     Unsave,
     Erase,
     Replay,
+    /// One of Snapchat's own reactions (see [`emoji_to_intent`]).
     React(i64),
+    /// Any other emoji.
+    ReactEmoji(EmojiText),
     RemoveReaction,
 }
 
@@ -787,7 +795,7 @@ impl UpdateKind {
             Self::Unsave => "unsave",
             Self::Erase => "erase",
             Self::Replay => "replay",
-            Self::React(_) => "react",
+            Self::React(_) | Self::ReactEmoji(_) => "react",
             Self::RemoveReaction => "unreact",
         }
     }
@@ -911,9 +919,13 @@ pub(crate) fn update_message_request(
         UpdateKind::Unsave => put_bytes(&mut action, 7, &[]),
         UpdateKind::Erase => put_bytes(&mut action, 8, &[]),
         UpdateKind::Replay => put_bytes(&mut action, 13, &[]),
-        UpdateKind::React(intent) => {
+        UpdateKind::React(_) | UpdateKind::ReactEmoji(_) => {
             let mut rtype = Vec::new();
-            put_num(&mut rtype, 1, intent as u64);
+            match &kind {
+                UpdateKind::ReactEmoji(emoji) => put_bytes(&mut rtype, 2, emoji.as_str().as_bytes()),
+                UpdateKind::React(intent) => put_num(&mut rtype, 1, *intent as u64),
+                _ => {}
+            }
             let mut new_r = Vec::new();
             put_bytes(&mut new_r, 1, &rtype);
             let mut req_r = Vec::new();
@@ -1030,44 +1042,92 @@ pub(crate) fn query_window_request(
     packet(req)
 }
 
-/// Map Snapchat's integer reaction intent types to standard emojis (and back).
-#[allow(dead_code)]
-pub(crate) fn intent_to_emoji(intent: i64) -> &'static str {
-    match intent {
-        1 => "❤️",
-        2 => "😂",
-        3 => "🔥",
-        4 => "👍",
-        5 => "👎",
-        6 => "😭",
-        7 => "😮",
-        8 => "😡",
-        9 => "💀",
-        10 => "🙏",
-        _ => "❤️",
+/// Snapchat's own reactions (its web client's `ReactionType`, 2026-11-21): the ones its apps
+/// draw as Bitmoji. Any other reaction carries its emoji as text.
+const INTENTS: [(i64, &str); 14] = [
+    (1, "❤️"),
+    (2, "😂"),
+    (3, "🔥"),
+    (4, "👍"),
+    (5, "👎"),
+    (6, "😢"),
+    (7, "😮"),
+    (8, "❓"),
+    (9, "😘"),
+    (10, "😭"),
+    (11, "💀"),
+    (12, "❗"),
+    (13, "😡"),
+    (14, "🫡"),
+];
+
+/// A reaction's emoji from its content `{1: one of Snapchat's own, 2: any other emoji}`.
+/// One of Snapchat's own not known here yet shows as a heart rather than not at all.
+pub(crate) fn reaction_emoji(content: &[u8]) -> Option<String> {
+    if let Ok(Some(text)) = string(content, 2)
+        && !text.is_empty() {
+            return Some(text);
+        }
+    let intent = number(content, 1).ok().flatten().filter(|n| *n > 0)?;
+    Some(INTENTS.iter().find(|(n, _)| *n == intent).map_or("❤️", |(_, e)| e).to_string())
+}
+
+/// The number of one of Snapchat's own reactions; `None` for an emoji sent as itself.
+pub(crate) fn emoji_to_intent(emoji: &str) -> Option<i64> {
+    let bare = |e: &str| e.replace('\u{fe0f}', "");
+    let wanted = bare(emoji);
+    INTENTS.iter().find(|(_, e)| bare(e) == wanted).map(|(n, _)| *n)
+}
+
+/// An emoji kept in place, so that an update stays a plain value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EmojiText {
+    bytes: [u8; 64],
+    len: u8,
+}
+
+impl EmojiText {
+    /// `None` when empty or longer than any emoji.
+    pub(crate) fn new(emoji: &str) -> Option<Self> {
+        let mut bytes = [0u8; 64];
+        bytes.get_mut(..emoji.len()).filter(|b| !b.is_empty())?.copy_from_slice(emoji.as_bytes());
+        Some(Self { bytes, len: emoji.len() as u8 })
+    }
+
+    fn as_str(&self) -> &str {
+        str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
     }
 }
 
-#[allow(dead_code)]
-pub(crate) fn emoji_to_intent(emoji: &str) -> i64 {
-    match emoji {
-        "❤️" | "❤" | "♥️" => 1,
-        "😂" | "🤣" => 2,
-        "🔥" => 3,
-        "👍" => 4,
-        "👎" => 5,
-        "😭" | "😢" => 6,
-        "😮" | "😲" => 7,
-        "😡" | "😠" => 8,
-        "💀" => 9,
-        "🙏" => 10,
-        _ => 1,
+/// The update that reacts with `emoji`.
+pub(crate) fn react_kind(emoji: &str) -> Option<UpdateKind> {
+    match emoji_to_intent(emoji) {
+        Some(n) => Some(UpdateKind::React(n)),
+        None => EmojiText::new(emoji).map(UpdateKind::ReactEmoji),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reactions_are_snapchats_own_or_any_emoji() {
+        assert_eq!(reaction_emoji(&[0x08, 8]).as_deref(), Some("❓"));
+        assert_eq!(reaction_emoji(&[0x08, 13]).as_deref(), Some("😡"));
+        assert_eq!(reaction_emoji(&[0x08, 99]).as_deref(), Some("❤️"));
+        let mut other = Vec::new();
+        put_bytes(&mut other, 2, "🦄".as_bytes());
+        assert_eq!(reaction_emoji(&other).as_deref(), Some("🦄"));
+        assert_eq!(reaction_emoji(&[]), None);
+        // Sent as Snapchat's own when it has one, with or without its variation selector.
+        assert_eq!((emoji_to_intent("😡"), emoji_to_intent("❤"), emoji_to_intent("🦄")), (Some(13), Some(1), None));
+        let sent = |emoji| update_message_request(ACCOUNT, ROOM, 1, 5, 9, 0, react_kind(emoji).unwrap()).unwrap();
+        let has = |hay: Vec<u8>, needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+        assert!(has(sent("😡"), &[0x0a, 2, 0x08, 13]));
+        assert!(has(sent("🦄"), &[&[0x0a, 6, 0x12, 4], "🦄".as_bytes()].concat()));
+        assert!(react_kind("").is_none() && react_kind(&"a".repeat(65)).is_none());
+    }
     const ACCOUNT: &str = "12345678-1111-2222-3333-444444444444";
     const ROOM: &str = "87654321-2222-3333-4444-555555555555";
 

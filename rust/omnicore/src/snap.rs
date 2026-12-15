@@ -1,7 +1,9 @@
 //! Native sync & messaging for the signed-in Snapchat session (zero WebView at runtime).
 mod chat_text;
 mod contacts;
+mod coverage;
 mod duplex;
+mod presence;
 mod fidelius;
 mod send_ack;
 mod story;
@@ -75,7 +77,7 @@ use wire::{ChatBody, Method, SyncPage};
 
 pub const NET: &str = "snapchat";
 pub(crate) use upload::MediaKind;
-pub(crate) use wire::{UpdateKind, emoji_to_intent};
+pub(crate) use wire::{UpdateKind, react_kind};
 pub use story_feed::stories_enabled;
 pub(crate) use story::{Kind as StoryKind, StorySnap};
 
@@ -1054,7 +1056,13 @@ impl Snap {
         self.watch_key(&unreadable);
         let reencrypt: Vec<(String, i64)> = unreadable.iter().map(|(c, m, _)| (c.clone(), *m)).collect();
         let count = page.messages.len();
+        let covered = coverage::window(start_msg_id, page.span);
         self.apply(&access.me, page, false).map_err(|e| e.to_string())?;
+        if let (Some((lo, hi)), Some(room)) = (covered, room_of(&self.inbox, &access.me, portal)) {
+            let mut c = covered_of(&self.inbox, &room);
+            c.add(lo, hi);
+            self.inbox.set_setting(&covered_key(&room), &json!(c).to_string());
+        }
         fidelius::log_misses("chat window");
         if !reencrypt.is_empty() {
             self.request_reencrypt(&http, &access, reencrypt, &BTreeMap::new()).await;
@@ -1076,12 +1084,62 @@ impl Snap {
         if !due {
             return;
         }
-        let (me, portal) = (self.clone(), portal.to_string());
+        let (me, room, portal) = (self.clone(), room.to_string(), portal.to_string());
         tokio::spawn(async move {
-            if let Err(e) = me.query_window(&portal, i64::MAX, 60).await {
-                log::warn!("snapchat fetch latest: {e}");
+            match me.query_window(&portal, i64::MAX, 60).await {
+                Ok(_) => {
+                    me.fill_hole(&room, &portal).await;
+                    me.reread_lines(&room, &portal).await;
+                }
+                Err(e) => log::warn!("snapchat fetch latest: {e}"),
             }
         });
+    }
+
+    /// Asks again for the messages an earlier version could only show as a line ("Sticker"):
+    /// `apply` puts what they are in their place. Each is asked for once, newest first.
+    async fn reread_lines(&self, room: &str, portal: &str) {
+        let key = format!("snap.reread1.{room}");
+        for page in 0..HOLE_PAGES {
+            let below = self.inbox.setting(&key).and_then(|v| v.parse().ok()).unwrap_or(i64::MAX);
+            let Some((newest, next)) = lines_below(&self.inbox, room, below) else { break };
+            if page > 0 {
+                tokio::time::sleep(crate::client_id::jitter(Duration::from_millis(1200), 0.3)).await;
+            }
+            if let Err(e) = self.query_window(portal, newest, 60).await {
+                log::warn!("snapchat stickers again: {e}");
+                break;
+            }
+            self.inbox.set_setting(&key, &next.to_string());
+        }
+    }
+
+    /// Reads the messages between the chat's latest ones and the older ones already here that
+    /// were never asked for (see `coverage.rs`): a few pages at a time, the rest when the chat
+    /// is next opened.
+    async fn fill_hole(&self, room: &str, portal: &str) {
+        let mut found = 0;
+        for page in 0..HOLE_PAGES {
+            let Some(oldest) = crate::older::oldest_here(&self.inbox, room).and_then(|(id, _, _)| id.parse::<i64>().ok()) else { break };
+            let Some(start) = covered_of(&self.inbox, room).hole_above(oldest) else { break };
+            if page > 0 {
+                tokio::time::sleep(crate::client_id::jitter(Duration::from_millis(1200), 0.3)).await;
+            }
+            match self.query_window(portal, start, 60).await {
+                Ok(n) => found += n,
+                Err(e) => {
+                    log::warn!("snapchat missing messages: {e}");
+                    break;
+                }
+            }
+            // Always further down, whatever was answered.
+            if covered_of(&self.inbox, room).hole_above(oldest).is_some_and(|next| next >= start) {
+                break;
+            }
+        }
+        if found > 0 {
+            log::info!("snapchat: {found} message(s) read between the latest and the older ones of a chat");
+        }
     }
 
     pub fn want_older(self: &Arc<Self>, room: &str, portal: &str) {
@@ -1093,9 +1151,11 @@ impl Snap {
         if oldest <= 1 {
             return;
         }
+        // Past what was read and held nothing to show, else the same page would come again.
+        let Some(start) = covered_of(&self.inbox, room).next_below(oldest - 1) else { return };
         let (me, portal) = (self.clone(), portal.to_string());
         gate.run(room, async move {
-            if let Err(e) = me.query_window(&portal, oldest - 1, 50).await {
+            if let Err(e) = me.query_window(&portal, start, 50).await {
                 log::warn!("snapchat older messages: {e}");
             }
         });
@@ -1139,7 +1199,9 @@ impl Snap {
         // The web page's real-time channel: a change it announces is synced at once, and the
         // poll slows to a safety net while it proves reliable (snap/duplex.rs).
         let duplex = duplex::Duplex::new();
-        let _listening = duplex.start(self.browser());
+        let (inbox, me) = (self.inbox.clone(), account.id.clone());
+        let seen: Arc<Mutex<HashMap<(String, String), u64>>> = Arc::default();
+        let _listening = duplex.start(self.browser(), Box::new(move |p| show_presence(&inbox, &me, &seen, p)));
         loop {
             // The channel refused the authorization: renewed, unless just renewed.
             if duplex.take_refused() && auth.as_ref().is_some_and(|(t, _)| t.elapsed() > Duration::from_secs(300)) {
@@ -1435,6 +1497,8 @@ impl Snap {
 
     fn apply(&self, me: &str, mut page: SyncPage, live: bool) -> Result<(), Error> {
         let mut rooms = HashMap::new();
+        // How far each other person read (a message ID), told once the messages are here.
+        let mut peers_read: Vec<(String, String, i64)> = Vec::new();
         for c in page.conversations {
             if c.deleted {
                 self.inbox
@@ -1513,6 +1577,7 @@ impl Snap {
                     my_wm = my_wm.max(*wm);
                 } else {
                     peer_wm = peer_wm.max(*wm);
+                    peers_read.push((c.id.clone(), uid.clone(), *wm));
                 }
             }
             let my_wm_moved = my_wm > wm_obj["me"].as_i64().unwrap_or(0);
@@ -1870,10 +1935,10 @@ impl Snap {
                     let mut upgraded_encrypted = false;
                     self.inbox.update_content(&room, &remote_id, |c| {
                         let local = c.get("com.omnichat.snap").cloned().unwrap_or(Value::Null);
-                        // Upgrade placeholder -> real decrypted message! (Stickers were a line of
-                        // text in earlier versions.)
-                        let old_sticker = c["msgtype"] == json!("m.notice") && full_replacement["type"] == json!("m.sticker");
-                        if old_sticker || (local["kind"] == json!("encrypted") && !new_is_encrypted) {
+                        // Upgrade placeholder -> real decrypted message! (Stickers and kinds with
+                        // no reader were a line of text in earlier versions.)
+                        let old_line = c["msgtype"] == json!("m.notice") && full_replacement["msgtype"] != json!("m.notice");
+                        if (old_line && local["kind"] != json!("encrypted")) || (local["kind"] == json!("encrypted") && !new_is_encrypted) {
                             *c = full_replacement;
                             upgraded_encrypted = true;
                             return true;
@@ -1968,22 +2033,37 @@ impl Snap {
             if me_read {
                 self.inbox.read_elsewhere_upto(&room, m.created_at_ms);
             }
-            for reader in m.read_by.iter().chain(m.released_by.iter()) {
-                if reader != me {
-                    self.inbox.receipt(NET, &room, reader, &remote_id, m.created_at_ms);
-                }
+            for reader in m.read_by.iter().chain(m.released_by.iter()).filter(|r| *r != me) {
+                self.inbox.receipt_forward(NET, &room, &Inbox::user_id(NET, reader), &remote_id, m.created_at_ms);
             }
-
-            // Sync reactions on this message.
-            if !m.reactions.is_empty() {
-                let mut senders = Vec::with_capacity(m.reactions.len());
-                for (who, intent) in &m.reactions {
-                    let is_me = who == me;
-                    let emoji = wire::intent_to_emoji(*intent);
-                    senders.push(if is_me { ME.to_string() } else { Inbox::user_id(NET, who) });
-                    self.inbox.react(NET, &room, &remote_id, if is_me { "" } else { who }, is_me, emoji, m.created_at_ms);
+            // One to one, a read time or watermark is the other person's even when they aren't named.
+            if mine && one_to_one && other_released
+                && let Some(peer) = peer_of(&self.inbox, &room) {
+                    self.inbox.receipt_forward(NET, &room, &peer, &remote_id, m.created_at_ms);
                 }
+
+            // The message's reactions as Snapchat has them now: the new and changed ones, and
+            // those taken back (the last one too) gone. A new one on a message already here was
+            // made just now, however old the message: that is what its notification goes by.
+            let here = reactions_here(&self.inbox, &room, &remote_id);
+            let mut senders = Vec::with_capacity(m.reactions.len());
+            for (who, emoji) in &m.reactions {
+                let is_me = who == me;
+                let sender = if is_me { ME.to_string() } else { Inbox::user_id(NET, who) };
+                if here.get(&sender) != Some(emoji) {
+                    let at = if live && existed { crate::inbox::now_ms() } else { m.created_at_ms };
+                    self.inbox.react(NET, &room, &remote_id, if is_me { "" } else { who }, is_me, emoji, at);
+                }
+                senders.push(sender);
+            }
+            if here.keys().any(|s| !senders.contains(s)) {
                 self.inbox.keep_reactions(&room, &remote_id, &senders);
+            }
+        }
+        for (portal, uid, upto) in peers_read {
+            let Some(room) = rooms.get(&portal) else { continue };
+            if let Some((remote, ts)) = newest_upto(&self.inbox, room, upto) {
+                self.inbox.receipt_forward(NET, room, &Inbox::user_id(NET, &uid), &remote, ts);
             }
         }
         for (portal, id) in page.deleted_messages {
@@ -2044,6 +2124,113 @@ async fn feed(http: &wreq::Client, access: &Access, checkpoint: &Checkpoint) -> 
         wire::conversations_request(&access.me, checkpoint.cursor.as_deref(), &versions).map_err(Error::Protocol)?;
     let raw = transport::rpc(http, access, Endpoint::Feed, body).await?;
     wire::decode_response_full(Method::SyncConversations, &raw, chat_text::decode_envelope).map_err(Error::Protocol)
+}
+
+/// Pages read at most to fill a hole when a chat opens.
+const HOLE_PAGES: usize = 12;
+
+fn covered_key(room: &str) -> String {
+    format!("snap.covered.{room}")
+}
+
+fn covered_of(inbox: &Inbox, room: &str) -> coverage::Covered {
+    inbox.setting(&covered_key(room)).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn room_of(inbox: &Inbox, me: &str, portal: &str) -> Option<String> {
+    inbox
+        .db()
+        .query_row("SELECT room_id FROM room WHERE network=? AND login_id=? AND portal_id=?", params![NET, me, portal], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// The newest "Sticker" line below a message ID, and where to go on from once the 60 messages
+/// from it down were read (a little less: some may have gone since).
+fn lines_below(inbox: &Inbox, room: &str, below: i64) -> Option<(i64, i64)> {
+    let newest: i64 = inbox
+        .db()
+        .query_row(
+            "SELECT MAX(CAST(m.remote_id AS INTEGER)) FROM rs_message m JOIN event e ON e.event_id=m.event_id
+              WHERE m.room_id=?1 AND m.remote_id GLOB '[0-9]*' AND CAST(m.remote_id AS INTEGER)<?2 AND e.redacted=0
+                AND json_extract(e.content, '$.msgtype')='m.notice' AND json_extract(e.content, '$.body')='Sticker'",
+            params![room, below],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten()?;
+    Some((newest, newest - 50))
+}
+
+/// The other person of a one-to-one chat.
+fn peer_of(inbox: &Inbox, room: &str) -> Option<String> {
+    inbox
+        .db()
+        .query_row("SELECT user_id FROM member WHERE room_id=? AND user_id!=? LIMIT 1", params![room, ME], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// The reactions kept on a message: sender, emoji.
+fn reactions_here(inbox: &Inbox, room: &str, remote_id: &str) -> HashMap<String, String> {
+    let Some(target) = inbox.event_of(room, remote_id) else { return HashMap::new() };
+    let db = inbox.db();
+    let Ok(mut st) = db.prepare_cached("SELECT sender, key FROM reaction WHERE target=?") else { return HashMap::new() };
+    st.query_map([target], |r| Ok((r.get(0)?, r.get(1)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+}
+
+/// The newest message at or below a read watermark (its ID and time).
+fn newest_upto(inbox: &Inbox, room: &str, watermark: i64) -> Option<(String, i64)> {
+    inbox
+        .db()
+        .query_row(
+            "SELECT m.remote_id, e.ts FROM rs_message m JOIN event e ON e.event_id=m.event_id
+              WHERE m.room_id=?1 AND m.remote_id GLOB '[0-9]*' AND CAST(m.remote_id AS INTEGER)<=?2
+              ORDER BY e.ts DESC LIMIT 1",
+            params![room, watermark],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// Shows that someone has a chat open or types in it. Snapchat renews it while it lasts: without
+/// news it is over after a while (`seen` numbers each person's news, to know the last).
+fn show_presence(inbox: &Arc<Inbox>, me: &str, seen: &Arc<Mutex<HashMap<(String, String), u64>>>, p: presence::Presence) {
+    if p.user == me.to_ascii_lowercase() {
+        return;
+    }
+    let Some(room) = room_of(inbox, me, &p.conversation) else { return };
+    let dm = inbox.db().query_row("SELECT is_dm FROM room WHERE room_id=?", [&room], |r| r.get::<_, bool>(0)).unwrap_or(false);
+    let (timeout, kind) = match p.typing {
+        presence::Typing::No => (0, "text"),
+        presence::Typing::Text => (presence::EXPIRES_MS, "text"),
+        presence::Typing::VoiceNote => (presence::EXPIRES_MS, "recording_media"),
+    };
+    inbox.emit("typing", &room, "", NET, Some(json!({ "user_id": Inbox::user_id(NET, &p.user), "timeout_ms": timeout, "type": kind })));
+    if !dm {
+        return;
+    }
+    let who = (room.clone(), p.user);
+    let turn = {
+        let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+        let n = seen.entry(who.clone()).or_default();
+        *n += 1;
+        *n
+    };
+    inbox.set_presence(&room, p.here, 0);
+    if p.here {
+        let (inbox, seen) = (inbox.clone(), seen.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(presence::EXPIRES_MS)).await;
+            if seen.lock().unwrap_or_else(|e| e.into_inner()).get(&who) == Some(&turn) {
+                inbox.set_presence(&room, false, 0);
+            }
+        });
+    }
 }
 
 /// The user's read watermark (a message ID) moved on another device: the chat is read here up
@@ -2343,6 +2530,110 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], ("first".to_owned(), "{}".to_owned(), true));
         assert!(rows[1].1.contains("bonjour") && !rows[1].2);
+    }
+
+    fn message(id: i64, sender: &str, body: ChatBody) -> wire::ChatMessage {
+        wire::ChatMessage {
+            conversation_id: "c".into(),
+            sender_id: sender.into(),
+            id,
+            created_at_ms: id * 1000,
+            read_at_ms: 0,
+            body,
+            read_by: vec![],
+            released_by: vec![],
+            saved_by: vec![],
+            quoted_message_id: None,
+            reactions: vec![],
+        }
+    }
+
+    fn with(messages: Vec<wire::ChatMessage>, watermarks: Vec<(String, i64)>) -> SyncPage {
+        let c = wire::Conversation { id: "c".into(), participants: vec!["me".into(), "ana".into()], is_group: Some(false), watermarks, ..Default::default() };
+        SyncPage { conversations: vec![c], messages, ..Default::default() }
+    }
+
+    fn read_by_ana(b: &Snap, room: &str) -> Option<i64> {
+        b.inbox
+            .db()
+            .query_row("SELECT e.ts FROM receipt r JOIN event e ON e.event_id=r.event_id WHERE r.room_id=? AND r.user_id=?", params![room, Inbox::user_id(NET, "ana")], |r| r.get(0))
+            .optional()
+            .unwrap()
+    }
+
+    /// "Seen" under our texts: Snapchat gives how far the other person read, not each message.
+    #[test]
+    fn a_text_is_seen_once_the_other_persons_watermark_reaches_it() {
+        let b = test_bridge();
+        let mine = |id| message(id, "me", ChatBody::Text("salut".into()));
+        b.apply("me", with(vec![mine(10), mine(11)], vec![("ana".into(), 10)]), true).unwrap();
+        let room = room_of(&b.inbox, "me", "c").unwrap();
+        assert_eq!(read_by_ana(&b, &room), Some(10_000), "11 isn't read yet");
+        // The watermark moves alone, with no new message.
+        b.apply("me", with(vec![], vec![("ana".into(), 11)]), true).unwrap();
+        assert_eq!(read_by_ana(&b, &room), Some(11_000));
+        // Older messages read again from Snapchat (scrolling up) never take it back.
+        let mut old = mine(3);
+        old.read_by = vec!["ana".into()];
+        b.apply("me", with(vec![old], vec![]), false).unwrap();
+        assert_eq!(read_by_ana(&b, &room), Some(11_000));
+    }
+
+    #[test]
+    fn reactions_come_change_and_go() {
+        let b = test_bridge();
+        let reacted = |r: &[(&str, &str)]| {
+            let mut m = message(5, "me", ChatBody::Text("salut".into()));
+            m.reactions = r.iter().map(|(w, e)| (w.to_string(), e.to_string())).collect();
+            with(vec![m], vec![])
+        };
+        b.apply("me", reacted(&[]), true).unwrap();
+        let room = room_of(&b.inbox, "me", "c").unwrap();
+        let ana = Inbox::user_id(NET, "ana");
+        b.apply("me", reacted(&[("ana", "🦄"), ("me", "🔥")]), true).unwrap();
+        let here = reactions_here(&b.inbox, &room, "5");
+        assert_eq!((here.get(&ana).map(String::as_str), here.get(ME).map(String::as_str)), (Some("🦄"), Some("🔥")));
+        b.apply("me", reacted(&[("ana", "😘")]), true).unwrap();
+        let here = reactions_here(&b.inbox, &room, "5");
+        assert_eq!((here.len(), here.get(&ana).map(String::as_str)), (1, Some("😘")));
+        // The last one taken back.
+        b.apply("me", reacted(&[]), true).unwrap();
+        assert!(reactions_here(&b.inbox, &room, "5").is_empty());
+    }
+
+    /// "Sticker" written by an earlier version becomes the sticker when Snapchat gives it again.
+    #[test]
+    fn a_line_of_an_earlier_version_becomes_the_sticker() {
+        let b = test_bridge();
+        b.apply("me", with(vec![message(5, "ana", ChatBody::Status("Sticker".into()))], vec![]), false).unwrap();
+        let url = "https://cf-st.sc-cdn.net/3d/render/1-2-v1.webp?scale=1&ua=2";
+        let sticker = ChatBody::Sticker { content_id: url.into(), location_id: 0, key: vec![], iv: vec![], width: 0, height: 0 };
+        b.apply("me", with(vec![message(5, "ana", sticker)], vec![]), false).unwrap();
+        let content: String = b.inbox.db().query_row("SELECT content FROM event", [], |r| r.get(0)).unwrap();
+        assert!(content.contains("m.sticker") && content.contains("\"url\""), "{content}");
+        // The lines left are asked for again, newest first, each once.
+        let line = |id| message(id, "ana", ChatBody::Status("Sticker".into()));
+        b.apply("me", with(vec![line(6), line(300)], vec![]), false).unwrap();
+        let room = room_of(&b.inbox, "me", "c").unwrap();
+        assert_eq!(lines_below(&b.inbox, &room, i64::MAX), Some((300, 250)));
+        assert_eq!(lines_below(&b.inbox, &room, 250), Some((6, -44)));
+        assert_eq!(lines_below(&b.inbox, &room, -44), None, "5 is a sticker now");
+    }
+
+    #[tokio::test]
+    async fn presence_shows_who_is_here_and_types() {
+        let b = test_bridge();
+        b.apply("me", with(vec![message(1, "ana", ChatBody::Text("salut".into()))], vec![]), false).unwrap();
+        let room = room_of(&b.inbox, "me", "c").unwrap();
+        let seen = Arc::default();
+        let p = |here| presence::Presence { conversation: "c".into(), user: "ana".into(), here, typing: presence::Typing::No };
+        show_presence(&b.inbox, "me", &seen, p(true));
+        assert_eq!(b.inbox.presence(&room)["online"], json!(true));
+        // Our own session elsewhere says nothing of the other person.
+        show_presence(&b.inbox, "ME", &seen, presence::Presence { user: "me".into(), ..p(false) });
+        assert_eq!(b.inbox.presence(&room)["online"], json!(true));
+        show_presence(&b.inbox, "me", &seen, p(false));
+        assert_eq!(b.inbox.presence(&room)["online"], json!(false));
     }
 
     /// A received Snap watched here: open, close, a sync that says "opened", then its replay.

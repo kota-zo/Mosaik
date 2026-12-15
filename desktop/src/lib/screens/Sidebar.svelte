@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { hasUnread, inAll, isSnapOnly, unreadInAll, search as searchMessages, type Room, type SearchHit } from "../engine/models";
+  import { hasUnread, inAll, isSnapQuiet, unreadInAll, search as searchMessages, type Room, type SearchHit } from "../engine/models";
   import { networkName } from "../engine/networks";
   import { shortTime, t } from "../i18n";
   import { app, type View } from "../state/app.svelte";
@@ -64,8 +64,8 @@
     if (r.id === app.selected && app.view === "chats") return true;
     if (!inAll(r) || apart.has(r.id)) return false;
     if (app.prefs.snapsInAll || r.network !== "snapchat") return true;
-    // A chat with a chat in it shows as any other, at its time, even when its latest thing is a Snap.
-    return !isSnapOnly(r);
+    // It shows while people talk in it: with only Snaps for 3 days, it stays in Snapchat's tab.
+    return !isSnapQuiet(r);
   }
 
   let filters = $derived.by(() => {

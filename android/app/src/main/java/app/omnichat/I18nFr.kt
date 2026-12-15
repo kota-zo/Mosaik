@@ -1404,6 +1404,7 @@ object I18nFr {
         "Deleted a message" to "A supprimé un message",
         "Created the group" to "A créé le groupe",
         "Shared content" to "Contenu partagé",
+        "Message to open on Snapchat" to "Message à ouvrir sur Snapchat",
         "YOU" to "VOUS",
         // Premium, licence, updater, onboarding (audit)
         "Skip this version" to "Ignorer cette version",
@@ -2138,6 +2139,9 @@ object I18nFr {
         "The page wants to check that you're a person: finish on it." to "La page veut vérifier que vous êtes une personne : terminez dessus.",
         "Finish signing in on the page." to "Terminez la connexion sur la page.",
         "Typed here; Mosaik signs you in on Instagram's own page and keeps the session on this phone." to "Saisis ici ; Mosaik vous connecte sur la page officielle d’Instagram et garde la session sur ce téléphone.",
+        "Typed here; Mosaik signs you in as Instagram's app does and keeps the session on this phone." to "Saisis ici ; Mosaik vous connecte comme l’app Instagram et garde la session sur ce téléphone.",
+        "On Instagram's website" to "Sur le site d’Instagram",
+        "Mosaik signs you in on Instagram's own page." to "Mosaik vous connecte sur la page officielle d’Instagram.",
         "Typed here; Mosaik signs you in on TikTok's own page and keeps the session on this phone." to "Saisis ici ; Mosaik vous connecte sur la page officielle de TikTok et garde la session sur ce téléphone.",
         "Typed here; Mosaik signs you in on Messenger's own page and keeps the session on this phone." to "Saisis ici ; Mosaik vous connecte sur la page officielle de Messenger et garde la session sur ce téléphone.",
         "Back to the video" to "Revenir à la vidéo",

@@ -9,7 +9,8 @@
 //! Chats are stored as the web client stores them (`key|long` portal ids), with the app's ids:
 //! people are their Instagram pk (the web's are their messaging fbid), messages their item id
 //! (digits only; the web's start `mid.`). Reactions, edits and unsent items are read from the
-//! same pages, with the web client's rules (`Ig::add_nodes`).
+//! same pages, with the web client's rules (`Ig::add_nodes`). What the web
+//! client stored before such a login takes the app's ids (ig/web_to_app.rs).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -347,6 +348,9 @@ impl Ig {
                 let _ = self.inbox.db().execute("UPDATE profile SET extra=json_set(extra, '$.fbid', ?) WHERE user_id=?", rusqlite::params![u.fbid, uid]);
             }
         }
+        // A chat the web client read before: its people take their app id, its messages kept
+        // once (ig/web_to_app.rs).
+        self.web_to_app(&room, t);
         Some(room)
     }
 
@@ -362,7 +366,8 @@ impl Ig {
         }
         let mut added = 0;
         for it in items.iter().rev() {
-            if self.inbox.event_of(room, &it.item_id).is_some() {
+            // A message the web client stored before takes the item's id (ig/web_to_app.rs).
+            if self.inbox.event_of(room, &it.item_id).is_some() || self.adopt_web_copy(room, it, &me) {
                 self.native_edited(room, it);
                 self.native_poll_changed(room, it, &me);
                 self.native_visual_changed(room, it, &me);
@@ -379,7 +384,7 @@ impl Ig {
     /// without). Nothing is taken as unsent from it: it is not a page.
     pub(super) fn native_live_item(&self, room: &str, it: &NItem) {
         let me = self.me().unwrap_or_default();
-        if self.inbox.event_of(room, &it.item_id).is_some() {
+        if self.inbox.event_of(room, &it.item_id).is_some() || self.adopt_web_copy(room, it, &me) {
             self.native_edited(room, it);
             self.native_poll_changed(room, it, &me);
         } else if !self.add_native_item(room, it, &me, true) {
@@ -706,6 +711,63 @@ impl Ig {
         if voted && at > 0 && let Some(ev) = self.inbox.event_of(room, card) {
             self.inbox.poll_to_bottom(room, &ev, at);
         }
+        // The same poll as the web client put it together from its lines, before the account
+        // logged in as the app: this card is the poll now, that one goes.
+        for (_, remote) in self.web_poll_cards(room, &p.question) {
+            self.inbox.update_content(room, &remote, |c| {
+                if crate::inbox::is_hidden_content(c) {
+                    return false;
+                }
+                c[crate::inbox::HIDDEN] = json!(true);
+                true
+            });
+        }
+    }
+
+    /// The question a poll card shows ("" for none).
+    fn card_question(c: &Value) -> String {
+        c.pointer("/org.matrix.msc3381.poll.start/question/org.matrix.msc1767.text").and_then(Value::as_str).unwrap_or("").trim().to_string()
+    }
+
+    /// Whether a question read from the web client's line (cut short, "+..." taken off) is this one.
+    fn same_question(web: &str, full: &str) -> bool {
+        let (web, full) = (web.trim(), full.trim());
+        !web.is_empty() && !full.is_empty() && (full == web || full.starts_with(web))
+    }
+
+    /// The chat's poll cards that hold `poll` (`log`: the web client's, put together from lines;
+    /// else the app's, with a poll ID): (event id, remote id, content).
+    fn poll_cards(&self, room: &str, log: bool) -> Vec<(String, String, Value)> {
+        let key = if log { format!("$.\"{}\"", super::poll_log::LOG) } else { format!("$.\"{}\".poll_id", crate::polls::IG) };
+        let db = self.inbox.db();
+        let Ok(mut st) = db.prepare(&format!(
+            "SELECT e.event_id, r.remote_id, e.content FROM event e JOIN rs_message r ON r.event_id=e.event_id
+              WHERE e.room_id=? AND e.redacted=0 AND json_extract(e.content, '{key}') IS NOT NULL ORDER BY e.ts DESC"
+        )) else {
+            return vec![];
+        };
+        st.query_map([room], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .map(|rows| rows.flatten().filter_map(|(e, rm, c)| serde_json::from_str(&c).ok().map(|c| (e, rm, c))).collect())
+            .unwrap_or_default()
+    }
+
+    /// The web client's cards of the poll asked `question`: (event id, remote id).
+    fn web_poll_cards(&self, room: &str, question: &str) -> Vec<(String, String)> {
+        self.poll_cards(room, true).into_iter().filter(|(_, _, c)| Self::same_question(&Self::card_question(c), question)).map(|(e, r, _)| (e, r)).collect()
+    }
+
+    /// A vote tapped on the web client's card of a poll goes to the app's card of the same poll:
+    /// its event and the answers by their places there (the web card's answers are their words).
+    fn app_card_for(&self, room: &str, web: &Value, answers: &[String]) -> Option<(String, Value, Vec<String>)> {
+        let q = Self::card_question(web);
+        let (ev, _, c) = self.poll_cards(room, false).into_iter().find(|(_, _, c)| Self::same_question(&q, &Self::card_question(c)))?;
+        let list = c.pointer("/org.matrix.msc3381.poll.start/answers").and_then(Value::as_array).cloned().unwrap_or_default();
+        let text = |a: &Value| a["org.matrix.msc1767.text"].as_str().unwrap_or("").trim().to_string();
+        let mapped: Option<Vec<String>> = answers
+            .iter()
+            .map(|w| list.iter().find(|a| text(a) == w.trim()).and_then(|a| a["id"].as_str().map(String::from)))
+            .collect();
+        Some((ev, c, mapped?))
     }
 
     /// Brings a poll's card up to date from the app's own read of the poll ([polls::parse_app_poll]):
@@ -832,7 +894,14 @@ impl Ig {
     pub(super) async fn native_vote_poll(&self, room: &str, portal: &str, poll_event: &str, answers: &[String]) -> R<()> {
         let n = self.native().ok_or_else(|| err("Instagram is not connected"))?;
         let content: String = self.inbox.db().query_row("SELECT content FROM event WHERE event_id=?", [poll_event], |r| r.get(0)).map_err(err)?;
-        let c: Value = serde_json::from_str(&content).map_err(err)?;
+        let mut c: Value = serde_json::from_str(&content).map_err(err)?;
+        let (mut poll_event, mut answers) = (poll_event.to_string(), answers.to_vec());
+        // A card the web client put together (no poll ID): the app's card of the same poll.
+        if c[crate::polls::IG]["poll_id"].as_str().is_none() && c.get(super::poll_log::LOG).is_some() {
+            let (ev, app, mapped) = self.app_card_for(room, &c, &answers).ok_or_else(|| err("this poll can't be voted in from here yet: open the chat again in a moment"))?;
+            (poll_event, c, answers) = (ev, app, mapped);
+        }
+        let (poll_event, answers) = (poll_event.as_str(), &answers[..]);
         let poll_id = c[crate::polls::IG]["poll_id"].as_str().ok_or_else(|| err("this poll can't be voted in from here"))?;
         let options = polls::vote_options(&c, answers)?;
         n.vote_dm_poll(Self::thread_long(portal), poll_id, &options).await?;
