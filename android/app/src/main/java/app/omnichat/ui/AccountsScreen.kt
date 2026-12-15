@@ -77,6 +77,14 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
     var networks by remember { mutableStateOf<List<NetworkInfo>>(emptyList()) }
     var choose by remember { mutableStateOf<NetworkInfo?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    // A long action under way (logging out, reconnecting…): what it is, shown over the page.
+    var working by remember { mutableStateOf<String?>(null) }
+    fun busy(label: String, block: suspend () -> Unit) {
+        scope.launch {
+            working = label
+            try { block() } finally { working = null }
+        }
+    }
     var telegramSetup by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf<Pair<NetworkInfo, app.omnichat.Login>?>(null) }
     // Turned on or off in Settings → Labs (read again each time this screen opens).
@@ -234,7 +242,7 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                             checked = !n.paused,
                                             onCheckedChange = { on ->
                                                 networks = networks.map { if (it.id == n.id) it.copy(paused = !on) else it }
-                                                scope.launch {
+                                                busy(tr("One moment…")) {
                                                     runCatching { repo.setNetworkPaused(n.id, !on) }.onFailure { error = it.shown }
                                                     runCatching { repo.networks() }.onSuccess { networks = it }
                                                 }
@@ -276,7 +284,7 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = AppleColors.iosBlue(skin.dark),
                                                         modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable {
-                                                            scope.launch {
+                                                            busy(tr("One moment…")) {
                                                                 runCatching { repo.snapUseHere(l.id) }.onFailure { error = it.shown }
                                                                 runCatching { repo.networks() }.onSuccess { networks = it }
                                                             }
@@ -309,8 +317,8 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
-                                                    scope.launch {
-                                                        val flow = app.omnichat.IgReconnect.flow(n) ?: return@launch
+                                                    busy(tr("One moment…")) {
+                                                        val flow = app.omnichat.IgReconnect.flow(n) ?: return@busy
                                                         if (l.web) runCatching { repo.igEndWebSession(l.id) }.onFailure { error = it.shown }
                                                         login(n.id, flow)
                                                     }
@@ -439,6 +447,21 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
         }
     }
 
+    working?.let { label ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = {},
+            properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        ) {
+            Column(
+                Modifier.clip(RoundedCornerShape(18.dp)).background(AppleColors.groupedBg(skin.dark)).padding(horizontal = 28.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                androidx.compose.material3.CircularProgressIndicator(Modifier.size(30.dp), strokeWidth = 2.8.dp, color = skin.accent)
+                Spacer(Modifier.height(14.dp))
+                Text(label, style = MaterialTheme.typography.bodyMedium, color = skin.text)
+            }
+        }
+    }
     error?.let { e ->
         MosaikSheet(title = tr("Error"), onDismiss = { error = null }) { sheet ->
             SheetText(e)
@@ -453,7 +476,7 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                 else tr("%1\$s will be disconnected from Mosaik, and its chats removed from this phone. Your account itself is not affected.", l.name.ifEmpty { l.id }),
             confirm = if (n.id == "sms") tr("Remove") else tr("Log out"),
             onConfirm = {
-                scope.launch {
+                busy(if (phone) tr("Removing…") else tr("Logging out…")) {
                     runCatching { repo.logout(n.id, l.id) }.onFailure { error = it.shown }
                     runCatching { repo.networks() }.onSuccess { networks = it }
                 }
