@@ -96,6 +96,8 @@ fun SnapPlayer(
     // Holding a finger on the Snap pauses it, as on Snapchat.
     var held by remember(snaps) { mutableStateOf(false) }
     var video by remember(snaps) { mutableStateOf<android.widget.VideoView?>(null) }
+    // When the video on screen was tapped (its first frame's time is logged).
+    var videoAsked by remember(snaps) { mutableStateOf(0L) }
     LaunchedEffect(held, video) {
         val v = video ?: return@LaunchedEffect
         if (held) v.pause() else v.start()
@@ -148,6 +150,7 @@ fun SnapPlayer(
         }
         openedId = snap.id
         val p = opened.first
+        val engineMs = android.os.SystemClock.elapsedRealtime() - started
         isVideo = snap.msgType == "m.video" || p.endsWith(".mp4", true) || p.endsWith(".mov", true)
         if (!isVideo) {
             val bmp = loadBitmap(p, 2048)
@@ -155,7 +158,12 @@ fun SnapPlayer(
         }
         path = p
         shownIndex = index
-        android.util.Log.i("Mosaik", "snap: ${index + 1}/${snaps.size} shown in ${android.os.SystemClock.elapsedRealtime() - started} ms")
+        val total = android.os.SystemClock.elapsedRealtime() - started
+        // Where the time goes from the tap: the engine (its file, fetched now or already here:
+        // its own "snap open" line says which), then decoding the picture; a video's first
+        // frame is logged when it shows.
+        android.util.Log.i("Mosaik", "snap open: ${index + 1}/${snaps.size} engine $engineMs ms, ${if (isVideo) "video handed to the player" else "decode ${total - engineMs} ms"}, total $total ms")
+        if (isVideo) videoAsked = started
     }
 
     DisposableEffect(snaps) {
@@ -182,7 +190,17 @@ fun SnapPlayer(
                 p != null && isVideo -> AndroidView(
                     factory = { context ->
                         android.widget.VideoView(context).apply {
-                            setOnPreparedListener { mp -> mp.isLooping = true; start() }
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = true
+                                mp.setOnInfoListener { _, what, _ ->
+                                    if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && videoAsked > 0) {
+                                        android.util.Log.i("Mosaik", "snap open: first video frame ${android.os.SystemClock.elapsedRealtime() - videoAsked} ms after the tap")
+                                        videoAsked = 0
+                                    }
+                                    false
+                                }
+                                start()
+                            }
                             setOnErrorListener { _, _, _ ->
                                 Banner.error(tr("Couldn't play video"))
                                 true

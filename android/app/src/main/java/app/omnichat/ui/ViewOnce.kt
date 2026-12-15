@@ -153,7 +153,11 @@ fun ViewOnceMessage(repo: Repo, roomId: String, msg: Message) {
                             loading = true
                             loadError = null
                             scope.launch {
+                                val started = android.os.SystemClock.elapsedRealtime()
                                 val res = runCatching { repo.viewOnceOpen(roomId, msg.id) }
+                                // From the tap to the file (the engine's "snap open" line says
+                                // whether it was here already or fetched now).
+                                android.util.Log.i("Mosaik", "snap open (chat): engine ${android.os.SystemClock.elapsedRealtime() - started} ms${if (res.isFailure) ", failed" else ""}")
                                 loading = false
                                 val opened = res.getOrNull()
                                 if (opened == null) {
@@ -213,8 +217,10 @@ fun SnapFullscreenDialog(
 
     LaunchedEffect(path, initialIsVideo) {
         if (!initialIsVideo) {
+            val started = android.os.SystemClock.elapsedRealtime()
             val bmp = loadBitmap(path, 2048)
             if (bmp != null) bitmap = bmp else isVideo = true
+            android.util.Log.i("Mosaik", "snap open (chat): decode ${android.os.SystemClock.elapsedRealtime() - started} ms")
         }
     }
 

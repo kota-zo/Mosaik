@@ -82,7 +82,7 @@ internal object Preloader {
     }
 
     /** Mobile data (or Android's data saver): only what weighs nothing. */
-    private fun thrifty(context: Context): Boolean {
+    internal fun thrifty(context: Context): Boolean {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
         return cm.isActiveNetworkMetered || cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
     }
@@ -140,6 +140,9 @@ internal object Preloader {
         }
     }
 
+    /** A Snap's file as it arrives ([SnapPrefetch]): counted and removed like the rest read ahead. */
+    internal suspend fun fetchAhead(repo: Repo, uri: String): String? = fetch(repo, uri)
+
     private suspend fun fetch(repo: Repo, uri: String): String? = withContext(Dispatchers.IO) {
         load()
         if (total() > BUDGET) prune()
@@ -160,6 +163,13 @@ internal object Preloader {
     fun used(uri: String) {
         load()
         if (ahead.remove(uri) != null) scope.launch(Dispatchers.IO) { save() }
+    }
+
+    /** A file opened by its path (a Snap, a view once media): no longer only read ahead. */
+    fun usedPath(path: String) {
+        load()
+        val uri = ahead.entries.firstOrNull { it.value.path == path }?.key ?: return
+        used(uri)
     }
 
     private fun total() = ahead.values.sumOf { it.size }

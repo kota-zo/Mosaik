@@ -535,6 +535,8 @@ class Repo private constructor(
     /** The file and how many openings remain; throws with the engine's reason ("already opened"…). */
     suspend fun viewOnceOpen(roomId: String, eventId: String): Pair<String, Int> = withContext(Dispatchers.IO) {
         JSONObject(core.viewOnceOpen(roomId, eventId)).let { it.getString("path") to it.optInt("remaining") }
+            // Fetched ahead as it arrived: watched now, so no longer removed as read for nothing.
+            .also { app.omnichat.ui.Preloader.usedPath(it.first) }
     }
 
     /** Called when the media is closed: after its last opening the file is deleted. */

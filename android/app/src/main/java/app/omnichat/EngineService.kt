@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import app.omnichat.ui.SnapPrefetch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -66,7 +67,10 @@ class EngineService : Service() {
             // A chat's history still to go over (the app was closed meanwhile): on with the screen off.
             KeeperWake.check(this@EngineService, core)
             launch { runCatching { Transcriber.handOver(this@EngineService, core) } }
+            // Received Snaps come down as they arrive: a tap shows them at once.
+            SnapPrefetch.start(this@EngineService, core)
             app.changes.batched().collect { batch ->
+                SnapPrefetch.arrived(this@EngineService, core, batch)
                 if (batch.any { it.kind == "scheduled" }) ScheduledAlarm.set(this@EngineService, core.nextScheduled())
                 if (batch.any { it.kind == "chat_keeper" }) KeeperWake.check(this@EngineService, core)
                 // One notification per chat for a burst, with each of its messages.

@@ -2030,7 +2030,11 @@ impl Engine {
             }
             _ => return Err(EngineError::msg("media not available")),
         };
+        let written = std::time::Instant::now();
         let (_, path) = self.inbox.save_media(&uri, &data, &mime, &name).map_err(|e| EngineError::msg(e.to_string()))?;
+        if network == "snapchat" {
+            log::info!("snap media: written in {} ms ({} KB)", written.elapsed().as_millis(), data.len() / 1024);
+        }
         Ok(path)
     }
 

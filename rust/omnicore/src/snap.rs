@@ -1,6 +1,7 @@
 //! Native sync & messaging for the signed-in Snapchat session (zero WebView at runtime).
 mod chat_text;
 mod contacts;
+mod duplex;
 mod fidelius;
 mod send_ack;
 mod story;
@@ -728,6 +729,7 @@ impl Snap {
             return Err("Missing Snapchat media reference.".into());
         }
         let loc = source["loc"].as_u64().unwrap_or(92);
+        let started = std::time::Instant::now();
         let http = transport::kept_client(&format!("bolt/{}", browser.encode()), browser).map_err(|e| e.to_string())?;
         let enc = if cid.starts_with("https://") {
             transport::fetch_bolt(&http, cid).await.map_err(|e| e.to_string())?
@@ -750,6 +752,8 @@ impl Snap {
                 }
             }
         };
+        let fetch_ms = started.elapsed().as_millis();
+        let decrypting = std::time::Instant::now();
         let key_b64 = source["key"].as_str().unwrap_or_default();
         let iv_b64 = source["iv"].as_str().unwrap_or_default();
         let plain = if key_b64.is_empty() || iv_b64.is_empty() {
@@ -763,6 +767,8 @@ impl Snap {
         let fb_mime = source["mime"].as_str().unwrap_or("application/octet-stream");
         let fb_name = source["name"].as_str().unwrap_or("snap.bin");
         let (mime, name) = chat_text::sniff_mime(&media, fb_mime, fb_name);
+        // Where a Snap's download goes (sizes only).
+        log::info!("snap media: fetch {fetch_ms} ms ({} KB), decrypt {} ms", media.len() / 1024, decrypting.elapsed().as_millis());
         Ok((media, mime, name))
     }
 
@@ -1130,7 +1136,18 @@ impl Snap {
         let mut backoff = crate::client_id::Backoff::new(Duration::from_secs(5), Duration::from_secs(300));
         let mut renewed_after_denial = false;
         let mut recovered_encrypted = false;
+        // The web page's real-time channel: a change it announces is synced at once, and the
+        // poll slows to a safety net while it proves reliable (snap/duplex.rs).
+        let duplex = duplex::Duplex::new();
+        let _listening = duplex.start(self.browser());
         loop {
+            // The channel refused the authorization: renewed, unless just renewed.
+            if duplex.take_refused() && auth.as_ref().is_some_and(|(t, _)| t.elapsed() > Duration::from_secs(300)) {
+                auth = None;
+            }
+            let triggered = duplex.link().take_pending();
+            let walking = checkpoint.oldest.is_some();
+            let versions_before = checkpoint.versions.clone();
             let step = async {
                 if auth
                     .as_ref()
@@ -1143,6 +1160,7 @@ impl Snap {
                     auth = Some((Instant::now(), access));
                 }
                 let access = &auth.as_ref().unwrap().1;
+                duplex.set_credentials(access);
                 self.ensure_fidelius(&http, access).await;
                 if !recovered_encrypted {
                     recovered_encrypted = true;
@@ -1155,12 +1173,17 @@ impl Snap {
                 self.sync_page(epoch, &http, access, &key, &mut checkpoint, page).await
             }
             .await;
+            let wakeable = step.is_ok();
             let wait = match step {
                 Ok(more) => {
                     self.state(epoch, "CONNECTED");
                     backoff.ok();
                     renewed_after_denial = false;
-                    crate::client_id::jitter(Duration::from_secs(if more { 1 } else { 4 }), 0.2)
+                    let mut link = duplex.link();
+                    if !walking && let Some(change) = link.synced(triggered, checkpoint.versions != versions_before) {
+                        log::info!("snapchat duplex: {change}");
+                    }
+                    crate::client_id::jitter(link.cadence(more), 0.2)
                 }
                 Err(Error::Auth) if auth.is_some() && !renewed_after_denial => {
                     auth = None;
@@ -1180,7 +1203,7 @@ impl Snap {
                     }
                 }
             };
-            tokio::time::sleep(wait).await;
+            duplex.sleep(wait, wakeable).await;
         }
     }
 

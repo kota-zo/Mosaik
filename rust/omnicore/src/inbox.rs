@@ -105,6 +105,27 @@ pub static ACTIVITY_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// again only when it moved.
 pub static EVENTS_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Messages changed in place (`event_update`) since the chat keeper last looked: it looks at
+/// once at those it was waiting for (a Snap opened on the phone, a message now readable) rather
+/// than at its next round. Bounded: past it, the keeper's regular round covers them.
+fn changed_events() -> &'static Mutex<std::collections::HashSet<String>> {
+    static CHANGED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(Default::default)
+}
+const CHANGED_MAX: usize = 4096;
+
+pub(crate) fn note_changed(event: &str) {
+    let mut set = changed_events().lock().unwrap_or_else(|e| e.into_inner());
+    if set.len() < CHANGED_MAX {
+        set.insert(event.to_string());
+    }
+}
+
+/// The messages changed since the last call (and forgets them).
+pub(crate) fn take_changed() -> std::collections::HashSet<String> {
+    std::mem::take(&mut *changed_events().lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 pub fn set_viewing_room(room: &str) {
     *viewing_room().lock().unwrap_or_else(|e| e.into_inner()) = room.to_string();
 }
@@ -282,6 +303,8 @@ impl Inbox {
         }
         if kind == "event" {
             EVENTS_SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else if kind == "event_update" && !event.is_empty() {
+            note_changed(event);
         }
         let mut o = json!({ "kind": kind });
         if !room.is_empty() {

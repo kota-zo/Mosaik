@@ -201,6 +201,17 @@ pub(super) struct Access {
     client_ua: String,
 }
 
+impl Access {
+    /// What the duplex socket's upgrade carries: the bearer's token alone (the page passes it
+    /// as a subprotocol, which cannot hold "Bearer ") and the session's nonce cookie (a
+    /// snapchat.com cookie the browser also sends to the socket's host).
+    pub(super) fn duplex_credentials(&self) -> Option<(String, String)> {
+        let token = self.bearer.to_str().ok()?.strip_prefix("Bearer ")?.to_string();
+        let nonce = self.nonce.to_str().ok()?.to_string();
+        Some((token, nonce))
+    }
+}
+
 /// An HTTP client for one account: `browser` is the one web.snapchat.com runs in for it, and
 /// the connection is made as that Chrome makes it (chrome_net.rs: TLS, HTTP/2, header order).
 pub(super) fn client(browser: crate::client_id::Browser) -> Result<Client, Error> {

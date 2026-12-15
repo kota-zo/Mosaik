@@ -517,6 +517,7 @@ impl Engine {
 
     /// Opens view once media: the file and how many openings remain, or an error.
     pub fn view_once_open(&self, room_id: String, event_id: String) -> R<String> {
+        let started = std::time::Instant::now();
         let c = self.event_content(&room_id, &event_id)?;
         let ghost_vo = self.ghost_in(&room_id, "view_once");
         // A chat that keeps its photos, videos and Snaps: one whose views are over is shown
@@ -554,15 +555,26 @@ impl Engine {
         if let Some(r) = &snap_remote {
             set_opened(r, true);
         }
+        let lookup_ms = started.elapsed().as_millis();
+        let file_started = std::time::Instant::now();
+        let here = self.inbox.media_file(&url).is_some();
         let path = match self.media_path(url) {
             Ok(p) => p,
             Err(e) => {
                 if let Some(r) = &snap_remote {
                     set_opened(r, false);
                 }
+                log::info!("snap open: lookup {lookup_ms} ms, file failed after {} ms", file_started.elapsed().as_millis());
                 return Err(e);
             }
         };
+        // Where the time goes between a tap and the picture (the app logs its decoding).
+        log::info!(
+            "snap open: lookup {lookup_ms} ms, file {} ms ({}), total {} ms",
+            file_started.elapsed().as_millis(),
+            if here { "already here" } else { "downloaded now" },
+            started.elapsed().as_millis()
+        );
         if ghost_vo {
             // Premium Ghost Mode: never consume the view, never delete the cached file,
             // and never notify the sender on WhatsApp, Instagram or Snapchat.
@@ -592,8 +604,17 @@ impl Engine {
                 let save_too = kind == crate::snap::UpdateKind::Read && self.saves_after_open(&room_id);
                 self.rt.spawn(async move {
                     let taken = snap.snap_viewed(&portal, msg_id, kind).await.is_ok();
-                    // Opened in a chat that saves in chat: saved now, as the save waited for it.
-                    if taken && save_too && snap.update_message(&portal, msg_id, crate::snap::UpdateKind::Save).await.is_ok() {
+                    // Opened in a chat that saves in chat: saved now, as the save waited for it
+                    // (if it fails, the chat keeper's next round saves it).
+                    let saved = taken && save_too && {
+                        let r = snap.update_message(&portal, msg_id, crate::snap::UpdateKind::Save).await;
+                        match &r {
+                            Ok(()) => log::info!("snap open: saved in chat after its opening"),
+                            Err(e) => log::warn!("snap open: save after opening failed, left to the chat keeper: {e}"),
+                        }
+                        r.is_ok()
+                    };
+                    if saved {
                         inbox.update_content(&room, &remote, |c| {
                             c["com.omnichat.snap"] = crate::snap::saved_after(&c["com.omnichat.snap"], true);
                             true
