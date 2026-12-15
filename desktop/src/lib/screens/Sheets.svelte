@@ -54,6 +54,8 @@
 
 <script lang="ts">
   import { onMount } from "svelte";
+  import { getVersion } from "@tauri-apps/api/app";
+  import { version as bundledVersion } from "../../../package.json";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api } from "../engine/models";
   import { mediaSrc } from "../engine/networks";
@@ -114,7 +116,7 @@
   );
 
   onMount(async () => {
-    version = inTauri ? await import("@tauri-apps/api/app").then((m) => m.getVersion()).catch(() => "0.2.0") : "0.2.0";
+    version = inTauri ? await getVersion().catch(() => bundledVersion) : bundledVersion;
     const seen = store.get("seenVersion");
     if (seen == null) {
       // A new install: nothing new to tell.

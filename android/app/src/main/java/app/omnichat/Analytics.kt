@@ -83,10 +83,38 @@ object Analytics {
 
     fun track(name: String, prop: String = "") {
         // Nothing at all is counted while the private space is open.
-        if (!enabledCached || Shield.unlocked || PrivateSpace.isOpen) return
+        if (!enabledCached || Premium.state.value.privateAnalytics || PrivateSpace.isOpen) return
         val k = "$name$SEP$prop"
         if (counts.size >= MAX_KINDS && !counts.containsKey(k)) return
         counts.merge(k, 1, Int::plus)
+    }
+
+    // Only the local UTC day survives. Neither it nor a device identifier leaves the phone.
+    @Synchronized
+    fun foreground(newInstall: Boolean) {
+        val app = appRef ?: return
+        if (!enabledCached || Premium.state.value.privateAnalytics || PrivateSpace.isOpen) return
+        val p = prefs(app)
+        val day = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toEpochDay()
+        if (!p.contains("first_day")) {
+            if (!newInstall) return
+            p.edit().putLong("first_day", day).apply()
+            track("first_open")
+        }
+        when (day - p.getLong("first_day", day)) {
+            1L -> milestone("retention_d1")
+            7L -> milestone("retention_d7")
+        }
+    }
+
+    @Synchronized
+    fun milestone(name: String) {
+        val app = appRef ?: return
+        if (!enabledCached || Premium.state.value.privateAnalytics || PrivateSpace.isOpen) return
+        val p = prefs(app)
+        if (!p.contains("first_day") || p.getBoolean(name, false)) return
+        p.edit().putBoolean(name, true).apply()
+        track(name)
     }
 
     fun feature(name: String) = track("feature_used", name)
@@ -94,7 +122,7 @@ object Analytics {
     /** The app stopped on an error: its class name, kept for the next start (commit: the
      *  process is about to end). Nothing when the statistics are off. */
     fun crashed(context: Context, error: Throwable) {
-        if (!isEnabled(context) || Shield.unlocked) return
+        if (!isEnabled(context) || Premium.state.value.privateAnalytics) return
         val kind = (error.javaClass.simpleName.ifEmpty { "error" }).lowercase(Locale.ROOT).take(40)
         val p = prefs(context)
         val o = runCatching { JSONObject(p.getString("crashes", "{}")!!) }.getOrDefault(JSONObject())
@@ -140,7 +168,7 @@ object Analytics {
     /** Called often (going to the background, every half hour): sends only when due. */
     suspend fun flush() {
         val app = appRef ?: return
-        if (Shield.unlocked) { drop(); return }
+        if (Premium.state.value.privateAnalytics) { drop(); return }
         if (!enabledCached || PrivateSpace.isOpen) return
         synchronized(lock) {
             if (counts.isEmpty()) return

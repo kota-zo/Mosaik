@@ -268,7 +268,7 @@ impl Engine {
             // Logged in: by ID, else by name (a name the search doesn't find is not visible).
             let by_id = |id: String| {
                 let ig = ig.clone();
-                async move { ig.graphql(crate::ig::DOC_PROFILE, crate::ig::profile_vars(&id)).await.map(|d| logged_of(d.get("user"))) }
+                async move { ig.profile_data(&id).await.map(|d| logged_of(d.get("user"))) }
             };
             let mut logged = if !id.is_empty() {
                 by_id(id.clone()).await?

@@ -41,11 +41,11 @@ type R<T> = Result<T, EngineError>;
 const TAG_FAVOURITE: &str = "m.favourite";
 
 /// The Labs features (`Engine::labs`), all off until the user turns them on.
-const LABS: &[&str] = &["messenger_backup"];
+const LABS: &[&str] = &["messenger_backup", "instagram_native"];
 pub(crate) const TAG_ARCHIVED: &str = "fi.omnichat.archived";
 
 /// The networks this engine runs, in the order the app lists them.
-const NETWORKS: &[(&str, &str)] = &[("whatsapp", "WhatsApp"), ("instagram", "Instagram"), ("messenger", "Messenger"), ("telegram", "Telegram"), ("discord", "Discord"), ("snapchat", "Snapchat"), ("tiktok", "TikTok"), ("linkedin", "LinkedIn"), ("signal", "Signal"), ("sms", "SMS")];
+const NETWORKS: &[(&str, &str)] = &[("whatsapp", "WhatsApp"), ("instagram", "Instagram"), ("messenger", "Messenger"), ("telegram", "Telegram"), ("discord", "Discord"), ("snapchat", "Snapchat"), ("tiktok", "TikTok"), ("linkedin", "LinkedIn"), ("signal", "Signal"), ("sms", "SMS"), ("rcs", "RCS")];
 
 /// A login whose account slot is gone (logged out, or the same account found twice): it is
 /// never continued on another account (the first one's, say), it starts again.
@@ -76,6 +76,8 @@ pub struct Engine {
     pub(crate) msgr: Slots<crate::messenger::Msgr>,
     // Signal (linked device): see signal.rs.
     pub(crate) sg: Slots<crate::signal::Signal>,
+    /// RCS through a pairing with Google Messages on the phone (gm.rs).
+    pub(crate) gm: crate::gm::Gm,
     /// The paired phone or computers (link/).
     pub(crate) link: Arc<crate::link::Link>,
     sessions: Mutex<HashMap<String, LoginSession>>,
@@ -115,6 +117,7 @@ impl Engine {
     #[uniffi::constructor]
     pub fn open(data_dir: String, listener: Arc<dyn ChangeListener>) -> R<Arc<Self>> {
         crate::init_logging();
+        crate::init_tls();
         let dir = PathBuf::from(data_dir);
         std::fs::create_dir_all(&dir).map_err(|e| EngineError::msg(e.to_string()))?;
         // A panic that ends the process is offered at the next start, as the app's own crashes.
@@ -184,7 +187,8 @@ impl Engine {
             move |n| crate::signal::Signal::new(i.clone(), &d, n)
         });
         let link = crate::link::Link::new(inbox.clone(), rt.handle().clone());
-        let engine = Arc::new(Self { inbox, rt, dir, wa, ig, tg, dc, snap, tt, li, msgr, sg, link, sessions: Mutex::new(HashMap::new()), ig_logins: Mutex::new(HashMap::new()) });
+        let gm = crate::gm::Gm::new(inbox.clone());
+        let engine = Arc::new(Self { inbox, rt, dir, wa, ig, tg, dc, snap, tt, li, msgr, sg, gm, link, sessions: Mutex::new(HashMap::new()), ig_logins: Mutex::new(HashMap::new()) });
         engine.link.attach(&engine);
         crate::engine_chat::migrate(&engine.inbox);
         // A scheduled message being sent when the app stopped: failed, to be sent again or
@@ -196,7 +200,10 @@ impl Engine {
 
     /// Labs: features not tested enough to be on by default, `{name: on}`. Today
     /// "messenger_backup": Messenger's older encrypted chats restored from Meta's backup with
-    /// the user's PIN (never tried against Meta; wrong tries may lock the backup).
+    /// the user's PIN (never tried against Meta; wrong tries may lock the backup);
+    /// "instagram_native": the Instagram login typed in Mosaik done as the Android app does
+    /// (ig/native, its CAA login), the account then running on the app's own API (its DMs
+    /// only for now: ig/native_sync.rs), instagram.com refusing the app's session.
     pub fn labs(&self) -> String {
         Value::Object(LABS.iter().map(|n| (n.to_string(), json!(self.lab(n)))).collect()).to_string()
     }
@@ -255,6 +262,10 @@ impl Engine {
                 });
             }
         }
+        if !self.paused(crate::gm::NET) && self.gm.paired() {
+            let gm = self.gm.clone();
+            self.rt.spawn(async move { gm.connect().await });
+        }
         if !self.paused(crate::linkedin::NET) {
             for li in self.li.paired() {
                 self.rt.spawn(async move {
@@ -290,6 +301,7 @@ impl Engine {
         self.li.all().iter().for_each(|a| a.disconnect());
         self.msgr.all().iter().for_each(|a| a.disconnect());
         self.sg.all().iter().for_each(|a| a.disconnect());
+        self.gm.disconnect();
     }
 
     pub fn reset_connections(&self) {
@@ -332,12 +344,12 @@ impl Engine {
         if !self.paused(crate::linkedin::NET) {
             self.li.paired().iter().for_each(|a| a.network_changed());
         }
-        // Messenger: a new page read and new sockets (Lightspeed and the encrypted half); if
-        // the page can't be read yet, the old connection stays until it is found dead.
+        // Messenger: new sockets (Lightspeed resumed from where it was, and the encrypted
+        // half); the page is read again only when old or never read.
         if !self.paused(crate::messenger::NET) {
             for msgr in self.msgr.paired() {
                 self.rt.spawn(async move {
-                    if let Err(e) = msgr.connect(None).await {
+                    if let Err(e) = msgr.network_changed().await {
                         log::warn!("messenger reconnect: {e}");
                     }
                 });
@@ -367,6 +379,12 @@ impl Engine {
     // ---- Networks and accounts ----
 
     pub fn networks(&self) -> R<String> {
+        Ok(self.network_list(false)?.to_string())
+    }
+}
+
+impl Engine {
+    pub(crate) fn network_list(&self, private: bool) -> R<Value> {
         let mut out = vec![];
         for (id, name) in NETWORKS {
             // SMS only where the phone sends them (the Android app).
@@ -476,6 +494,19 @@ impl Engine {
                     json!([{ "id": "qr", "name": "QR code", "kind": "other_device", "recommended": true,
                              "description": "Scan the code with Signal on your phone: Settings → Linked devices → Link a new device." }])
                 }
+                "rcs" => {
+                    if self.gm.paired() {
+                        logins.push(json!({ "id": crate::gm::LOGIN, "name": "Google Messages", "state": self.gm.bridge_state() }));
+                    }
+                    // Recent Google Messages pair through the Google account (an emoji to pick on
+                    // the phone) and may not offer the QR code scanner at all.
+                    json!([
+                        { "id": "google", "name": "Google account", "kind": "same_device", "recommended": true,
+                          "description": "Sign in to the Google account of Google Messages on your phone, then pick on the phone the emoji Mosaik shows." },
+                        { "id": "qr", "name": "QR code", "kind": "other_device",
+                          "description": "Scan the code with Google Messages on your phone: profile picture → Device pairing → QR code scanner." }
+                    ])
+                }
                 "sms" => {
                     if self.sms_enabled() {
                         logins.push(json!({ "id": crate::sms::LOGIN, "name": "This phone", "state": "CONNECTED" }));
@@ -510,9 +541,18 @@ impl Engine {
         }
         // A computer paired with the phone: the networks that go through the phone.
         self.link_hosted_logins(&mut out);
-        Ok(Value::Array(out).to_string())
+        for n in &mut out {
+            let network = n["id"].as_str().unwrap_or_default().to_owned();
+            if let Some(accounts) = n["logins"].as_array_mut() {
+                accounts.retain(|a| self.hidden_account(&network, a["id"].as_str().unwrap_or_default()) == private);
+            }
+        }
+        Ok(Value::Array(out))
     }
+}
 
+#[uniffi::export]
+impl Engine {
     pub fn network_capabilities(&self, network: String) -> R<String> {
         Ok(match network.as_str() {
             "whatsapp" => json!({
@@ -527,7 +567,7 @@ impl Engine {
             "discord" => json!({ "mute": true, "mark_unread": true, "start_chat": true, "contacts": true, "create_group": true, "polls": true }),
             "snapchat" => json!({ "mute": true, "mark_unread": true, "delete": true, "send_text": crate::snap::direct_send(), "send_media": crate::snap::direct_send(), "send_snap": crate::snap::direct_send(), "stories": crate::snap::stories_enabled(), "post_story": false }),
             "tiktok" => json!({ "mute": true, "mark_unread": true, "delete": true, "send_text": true, "send_media": false }),
-            "linkedin" => json!({ "mute": true, "mark_unread": true, "delete": true, "send_text": true, "send_media": true, "message_requests": true }),
+            "linkedin" => json!({ "mute": true, "mark_unread": true, "delete": true, "send_text": true, "send_media": true, "message_requests": true, "start_chat": true, "search_users": true, "create_group": true, "block": true }),
             // Polls: non-encrypted chats only (the encrypted ones answer "not yet"); sending in
             // end-to-end encrypted groups is off until tested in a real group.
             "messenger" => json!({
@@ -542,6 +582,11 @@ impl Engine {
     }
 
     pub fn start_login(&self, network: String, flow_id: String) -> R<String> {
+        let (flow_id, private) = match flow_id.strip_prefix("private:") {
+            Some(id) => (id.to_owned(), true),
+            None => (flow_id, false),
+        };
+        self.route_login(&network, private)?;
         let slot = self.login_slot(&network)?;
         match network.as_str() {
             "whatsapp" => {
@@ -609,11 +654,17 @@ impl Engine {
                 let id = session_id();
                 self.new_session(id.clone(), LoginSession { network: network.clone(), flow: "cookies".into(), slot });
                 let field = |name: &str, required: bool| json!({ "id": name, "required": required, "sources": [{ "type": "cookie", "name": name, "cookie_domain": "instagram.com" }] });
+                // The page starts as the browser device of this slot's last login (ig/device.rs).
+                let initial: Vec<Value> = crate::ig::device::for_login(&self.inbox, slot, None)
+                    .into_iter()
+                    .map(|(k, v)| json!({ "domain": ".instagram.com", "name": k, "value": v }))
+                    .collect();
                 Ok(json!({ "session_id": id, "network": network, "step": {
                     "type": "cookies", "step_id": "cookies",
                     "instructions": "Log in to Instagram.",
                     "cookies": {
                         "url": "https://www.instagram.com/accounts/login/",
+                        "initial_cookies": initial,
                         // The session is made by the browser the account then speaks as.
                         "user_agent": self.ig.slot(slot).map(|a| a.browser().user_agent()).unwrap_or_else(|| crate::client_id::web_user_agent("instagram")),
                         "fields": [field("sessionid", true), field("csrftoken", true), field("ds_user_id", true),
@@ -692,6 +743,36 @@ impl Engine {
                 };
                 Ok(json!({ "session_id": id, "network": network, "step": step }).to_string())
             }
+            "rcs" if flow_id == "google" => {
+                // The phone's Google account, signed in on Google's own page in the app's web
+                // view; its session's cookies come back here, then the emoji to pick (gm/gaia.rs).
+                let id = session_id();
+                self.new_session(id.clone(), LoginSession { network: network.clone(), flow: "cookies".into(), slot });
+                let field = |name: &str, domain: &str, required: bool| json!({ "id": name, "required": required, "sources": [{ "type": "cookie", "name": name, "cookie_domain": domain }] });
+                Ok(json!({ "session_id": id, "network": network, "step": {
+                    "type": "cookies", "step_id": "cookies",
+                    "instructions": "Sign in to the Google account of Google Messages on your phone.",
+                    "cookies": {
+                        "url": "https://accounts.google.com/AccountChooser?continue=https://messages.google.com/web/config",
+                        // Google refuses sign-ins from embedded web views: a computer's browser.
+                        "user_agent": crate::client_id::Browser::current(crate::client_id::Platform::Windows).user_agent(),
+                        "wait_for_url_pattern": "^https://messages\\.google\\.com/",
+                        "fields": [field("SID", "google.com", true), field("HSID", "google.com", true), field("SSID", "google.com", true),
+                                   field("APISID", "google.com", true), field("SAPISID", "google.com", true), field("OSID", "messages.google.com", true),
+                                   field("__Secure-1PSIDTS", "google.com", false)],
+                    }
+                }})
+                .to_string())
+            }
+            "rcs" => {
+                // Google Messages on the phone scans a QR code; Mosaik becomes one of its paired
+                // computers (gm.rs).
+                let id = session_id();
+                self.new_session(id.clone(), LoginSession { network: network.clone(), flow: "qr".into(), slot });
+                self.gm.start_pair(self.rt.handle());
+                let step = self.gm_step(&id)?;
+                Ok(json!({ "session_id": id, "network": network, "step": step }).to_string())
+            }
             "signal" => {
                 // The phone scans a QR code; Mosaik becomes one of the account's linked devices.
                 let id = session_id();
@@ -719,6 +800,13 @@ impl Engine {
         let slot = self.session_slot(&session_id);
         let input: HashMap<String, String> = serde_json::from_str(&input_json).map_err(|e| EngineError::msg(e.to_string()))?;
         match network.as_str() {
+            // The Google session's cookies: the pairing with the phone starts, its emoji next.
+            "rcs" => {
+                let cookies = input.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+                self.gm.start_google_pair(self.rt.handle(), cookies);
+                let step = self.gm_step(&session_id)?;
+                Ok(json!({ "session_id": session_id, "network": network, "step": step }).to_string())
+            }
             "whatsapp" => {
                 let phone = input.get("phone_number").cloned().unwrap_or_default();
                 let digits: String = international_phone(&phone).chars().filter(|c| c.is_ascii_digit()).collect();
@@ -740,12 +828,20 @@ impl Engine {
                     self.ig_logins.lock().unwrap().insert(session_id.clone(), l.clone());
                     l
                 };
+                // Labs: the native app's login (one try, never followed by the web one).
+                if self.session_flow(&session_id) != "2fa" && self.lab("instagram_native") {
+                    self.ig_logins.lock().unwrap().remove(&session_id);
+                    let step = self.ig_native_login(&session_id, slot, &get("username"), &get("password"))?;
+                    return Ok(json!({ "session_id": session_id, "network": "instagram", "step": step }).to_string());
+                }
                 let l = login.clone();
                 let step = if self.session_flow(&session_id) == "2fa" {
                     let code = get("code");
                     self.rt.block_on(async move { l.two_factor(&code).await })
                 } else {
                     let (user, pw) = (get("username"), get("password"));
+                    // The same browser device as this account's (or this slot's) last login.
+                    l.seed(&crate::ig::device::for_login(&self.inbox, slot, Some(&user)));
                     self.rt.block_on(async move { l.start(&user, &pw).await })
                 }
                 .map_err(EngineError::msg)?;
@@ -962,6 +1058,10 @@ impl Engine {
             let step = self.dc_step(&session_id, s)?;
             return Ok(json!({ "session_id": session_id, "network": "discord", "step": step }).to_string());
         }
+        if self.session(&session_id)? == crate::gm::NET {
+            let step = self.gm_step(&session_id)?;
+            return Ok(json!({ "session_id": session_id, "network": crate::gm::NET, "step": step }).to_string());
+        }
         if self.session(&session_id)? == crate::signal::NET {
             let step = self.sg_step(&session_id)?;
             return Ok(json!({ "session_id": session_id, "network": crate::signal::NET, "step": step }).to_string());
@@ -988,6 +1088,11 @@ impl Engine {
             "messenger" => self.msgr.drop_unpaired(s.slot),
             "tiktok" => self.tt.drop_unpaired(s.slot),
             "linkedin" => self.li.drop_unpaired(s.slot),
+            "rcs" => {
+                if !self.gm.paired() {
+                    self.gm.disconnect();
+                }
+            }
             "signal" => {
                 if let Some(sg) = self.sg.slot(s.slot) {
                     sg.cancel_link();
@@ -1026,6 +1131,13 @@ impl Engine {
             }
             "sms" => {
                 self.sms_enable(false);
+                Ok(())
+            }
+            "rcs" => {
+                let gm = self.gm.clone();
+                self.rt.block_on(async move { gm.logout().await });
+                self.inbox.delete_account_rooms(crate::gm::NET, crate::gm::LOGIN, true);
+                self.inbox.emit("accounts", "", "", crate::gm::NET, None);
                 Ok(())
             }
             "snapchat" => {
@@ -1097,6 +1209,12 @@ impl Engine {
         // Logged out on purpose: no longer the default one (a session that only expired stays it).
         if r.is_ok() && !login_id.is_empty() {
             self.forget_default(&network, &login_id);
+            // A public exception belongs to this session. A later private
+            // sign-in with the same ID must hide its very first sync.
+            let db = self.inbox.db();
+            db.execute("DELETE FROM private_account WHERE network=? AND login=? AND hidden=0",
+                params![network, login_id])?;
+            self.inbox.private.load_accounts(&db)?;
         }
         r
     }
@@ -1104,7 +1222,7 @@ impl Engine {
     /// The login ID of a network's default account: the one used when none is named (new
     /// chats, stories, notes, profiles…). "" when the network has no account logged in.
     pub fn default_account(&self, network: String) -> String {
-        self.default_login_of(&network).unwrap_or_default()
+        self.default_login_of(&network).filter(|id| !self.hidden_account(&network, id)).unwrap_or_default()
     }
 
     /// Snapchat: this device reads the account's chats again when another session (Snapchat
@@ -1241,6 +1359,7 @@ impl Engine {
         } else {
             limit
         };
+        let plus = crate::premium::plus(&self.dir);
         let db = self.inbox.db();
         // WhatsApp communities: each group's community ("<JID>|<role>") and the communities'
         // own rooms (by JID: room, name, picture), which head their groups in the list.
@@ -1265,7 +1384,9 @@ impl Engine {
         }
         // Telegram forums (room: name, picture): the group heads its topics' chats in the list.
         let tg_forums = crate::engine_tg::forums(&db, &network);
-        let mut st = db.prepare(
+        // The optional filters below otherwise scan every room on each chat open.
+        let single = if room.is_empty() { "" } else { "AND r.room_id = ?3" };
+        let mut st = db.prepare(&format!(
             "SELECT r.room_id, r.network, r.name, r.avatar, r.is_dm, r.last_ts, r.unread, r.marked_unread, r.muted_until, r.tags,
                     COALESCE(ev.content, ''), COALESCE(ev.sender, ''), COALESCE(ev.redacted, 0), r.login_id,
                     r.server, r.parent, r.mentions, COALESCE(ev.ts, 0), r.portal_id, COALESCE(ev.status, ''), r.is_request,
@@ -1273,19 +1394,18 @@ impl Engine {
                     EXISTS (SELECT 1 FROM setting WHERE key = 'ghost.unsent.' || r.room_id),
                     EXISTS (SELECT 1 FROM chat_setting WHERE room_id = r.room_id AND key = 'ghost_read' AND value = 1)
              FROM room r LEFT JOIN event ev ON ev.event_id = r.last_event
-             WHERE r.kind = 'chat' AND (?1 = '' OR r.network = ?1)
-               AND (?3 = '' AND (r.last_ts > 0 OR (?1 = 'discord' AND (r.server <> '' OR r.is_request <> 0)) OR (r.server <> '' AND r.last_event <> '')
+             WHERE r.kind = 'chat' {single} AND (?1 = '' OR r.network = ?1)
+               AND (?3 = '' AND (r.last_ts > 0 OR ((?1 = 'discord' OR ?7) AND (r.server <> '' OR r.is_request <> 0)) OR (r.server <> '' AND r.last_event <> '')
                                  -- A chat of the phone's list before its first message here (Signal).
                                  OR EXISTS (SELECT 1 FROM setting WHERE key = 'listed.' || r.room_id)) OR r.room_id = ?3)
-               AND (?3 <> '' OR ?1 <> '' OR ?4 = 1 OR (r.server = '' AND NOT (r.network = 'telegram' AND COALESCE((SELECT value FROM setting WHERE key = 'tg.broadcast.' || r.room_id), CASE WHEN r.portal_id LIKE '-100%' THEN '1' ELSE '0' END) = '1')) OR r.mentions > 0)
+               AND (?7 OR ?3 <> '' OR ?1 <> '' OR ?4 = 1 OR (r.server = '' AND NOT (r.network = 'telegram' AND COALESCE((SELECT value FROM setting WHERE key = 'tg.broadcast.' || r.room_id), CASE WHEN r.portal_id LIKE '-100%' THEN '1' ELSE '0' END) = '1')) OR r.mentions > 0)
                AND (?4 < 0 OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(r.tags) THEN r.tags ELSE '[]' END) WHERE value = ?5) = ?4)
                AND EXISTS (SELECT 1 FROM private_room p WHERE p.room_id = r.room_id) = ?7
              ORDER BY EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(r.tags) THEN r.tags ELSE '[]' END) WHERE value = ?6) DESC, r.last_ts DESC,
                       CASE WHEN r.last_ts = 0 THEN CAST(COALESCE((SELECT value FROM setting WHERE key = 'listed.' || r.room_id), '') AS INTEGER) ELSE 0 END
              LIMIT ?2",
-        )?;
+        ))?;
         let now = now_ms();
-        let plus = crate::premium::plus(&self.dir);
         let mut pinned = vec![];
         let mut rest = vec![];
         let want_archived: i64 = match archived { None => -1, Some(true) => 1, Some(false) => 0 };
@@ -1320,6 +1440,9 @@ impl Engine {
                 // The chat's own ghost mode (apart from the app's).
                 "ghost": room_ghost && plus,
             });
+            if private && self.hidden_account(&net, &login) {
+                o["private_account"] = json!(true);
+            }
             if !server.is_empty() {
                 // A server's channel (Discord): listed under its server, ordered by what
                 // concerns the user, showing its last message's time.
@@ -1606,6 +1729,7 @@ impl Engine {
                     "messenger" => self.msgr_of(&room_id).want_older(&room_id, &portal),
                     "tiktok" => self.tt_of(&room_id).want_older(&room_id, &portal),
                     "linkedin" => self.li_of(&room_id).want_older(&room_id, &portal),
+                    crate::gm::NET => self.gm_want_older(&room_id),
                     _ => {}
                 }
             }
@@ -1760,9 +1884,16 @@ impl Engine {
         if self.inbox.setting(&format!("blocked.{id}")).as_deref() == Some("1") {
             o["blocked"] = json!(true);
         }
+        // Instagram logged in as the app: polls in group chats, on the app's own calls.
+        if network == crate::ig::NET && o["caps"]["members"] == true && self.ig_of(&id).native_mode() {
+            o["caps"]["polls"] = json!(true);
+        }
         // Polls: what the network's polls offer (limits, quizzes, emoji…), for the poll dialog.
         if o["caps"]["polls"] == true {
             o["caps"]["poll"] = crate::polls::caps(&network);
+            if network == crate::ig::NET {
+                self.ig_of(&id).poll_caps(&mut o["caps"]["poll"]);
+            }
         }
         Ok(o.to_string())
     }
@@ -1862,6 +1993,7 @@ impl Engine {
                 let s = source.clone();
                 self.rt.block_on(async move { li.download(&s).await })?
             }
+            crate::gm::NET => self.gm_download(&source)?,
             crate::signal::NET => {
                 let sg = self.sg_of(&room);
                 let s = source.clone();
@@ -1920,6 +2052,10 @@ impl Engine {
         if network == crate::linkedin::NET && !list.is_empty() {
             // LinkedIn: "@Name" stays in the message; it goes out as a mention (engine_li.rs).
             return self.li_send_text_mentions(room_id, text, reply_to, &list);
+        }
+        if network == crate::messenger::NET && !list.is_empty() {
+            // Messenger: "@Name" stays in the message; it goes out as a mention (engine_msgr.rs).
+            return self.msgr_send_text_mentions(room_id, text, reply_to, &list);
         }
         if network != "whatsapp" || list.is_empty() {
             return self.send_text(room_id, text, reply_to);
@@ -2036,6 +2172,8 @@ impl Engine {
             });
         } else if network == crate::linkedin::NET {
             self.li_react(&room_id, remote, key, old);
+        } else if network == crate::gm::NET {
+            self.gm_react(&room_id, remote, key, old);
         } else if network == crate::signal::NET {
             let sg = self.sg_of(&room_id);
             let (inbox, room2) = (self.inbox.clone(), room_id.clone());
@@ -2125,11 +2263,12 @@ impl Engine {
             let urn = match remote.rfind(")/") { Some(i) => remote[..=i].to_string(), None => remote.clone() };
             self.rt.block_on(async move { li.recall(&urn).await })?;
         } else if network == crate::signal::NET {
-            // Signal deletes only one's own messages for everyone: someone else's is hidden here.
-            if !mine {
+            // Signal deletes one's own messages for everyone, and a group's admins anyone's:
+            // otherwise someone else's is hidden here.
+            let sg = self.sg_of(&room_id);
+            if !mine && !sg.is_group_admin(&portal) {
                 return self.hide_message(room_id, event_id);
             }
-            let sg = self.sg_of(&room_id);
             let r2 = remote.clone();
             self.rt.block_on(async move { sg.delete(&portal, &r2).await }).map_err(EngineError::msg)?;
         } else if network == "snapchat" {
@@ -2326,6 +2465,20 @@ impl Engine {
             });
         } else if network == crate::sms::NET {
             crate::sms::mark_read(&portal);
+        } else if network == crate::gm::NET {
+            let last: Option<String> = self
+                .inbox
+                .db()
+                .query_row(
+                    "SELECT m.remote_id FROM rs_message m JOIN event e ON e.event_id = m.event_id WHERE m.room_id=? AND e.sender<>? AND m.remote_id NOT LIKE '%/%' ORDER BY e.ts DESC LIMIT 1",
+                    params![room_id, ME],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(last) = last {
+                let gm = self.gm.clone();
+                self.rt.spawn(async move { gm.mark_read(&portal, &last).await });
+            }
         } else if network == crate::tt::NET {
             let tt = self.tt_of(&room_id);
             self.rt.spawn(async move { tt.mark_read(&portal).await });
@@ -2370,6 +2523,7 @@ impl Engine {
             return Ok(());
         }
         let (network, _, portal) = self.portal(&room_id)?;
+        self.gm_typing(&room_id, typing);
         if network == "whatsapp" {
             let wa = self.wa_of(&room_id);
             self.rt.spawn(async move { wa.typing(&portal, typing).await });
@@ -2546,6 +2700,17 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether link previews are made for what the user sends (privacy setting).
+    pub fn link_previews(&self) -> bool {
+        crate::inbox::link_previews_on(&self.inbox)
+    }
+
+    /// Link previews on or off for every network: off, none is made from this device and
+    /// Telegram and Discord are asked not to make one either.
+    pub fn set_link_previews(&self, on: bool) {
+        self.inbox.set_setting("link_previews", if on { "1" } else { "0" });
+    }
+
     pub fn set_ghost(&self, settings_json: String) -> R<()> {
         let v: Value = serde_json::from_str(&settings_json).map_err(|e| EngineError::msg(e.to_string()))?;
         if !v.is_object() {
@@ -2580,6 +2745,7 @@ impl Engine {
         self.set_tag(&room_id, TAG_FAVOURITE, pinned)?;
         self.wa_push(&room_id, crate::wa::ChatSetting::Pin(pinned)); // WhatsApp: there too
         self.sg_push(&room_id, crate::engine_sg::SgSetting::Pin(pinned)); // Signal: there too
+        self.push_chat_state(&room_id, crate::inbox::NetChatState { pinned: Some(pinned), ..Default::default() });
         Ok(())
     }
 
@@ -2587,6 +2753,7 @@ impl Engine {
         self.set_tag(&room_id, TAG_ARCHIVED, archived)?;
         self.wa_push(&room_id, crate::wa::ChatSetting::Archive(archived)); // WhatsApp: there too
         self.sg_push(&room_id, crate::engine_sg::SgSetting::Archive(archived)); // Signal: there too
+        self.push_chat_state(&room_id, crate::inbox::NetChatState { archived: Some(archived), ..Default::default() });
         Ok(())
     }
 
@@ -2596,6 +2763,7 @@ impl Engine {
         self.wa_push(&room_id, crate::wa::ChatSetting::Mute(until)); // WhatsApp: there too
         self.sg_push(&room_id, crate::engine_sg::SgSetting::Mute(until)); // Signal: there too
         self.li_push_mute(&room_id, until); // LinkedIn: there too
+        self.push_chat_state(&room_id, crate::inbox::NetChatState { muted_until: Some(until), ..Default::default() });
         Ok(())
     }
 
@@ -2605,6 +2773,9 @@ impl Engine {
         self.wa_push(&room_id, crate::wa::ChatSetting::Unread(unread)); // WhatsApp: there too
         self.sg_push(&room_id, crate::engine_sg::SgSetting::Unread(unread)); // Signal: there too
         self.tg_push_unread_mark(&room_id, unread); // read-sync: Telegram too
+        if self.inbox.portal(&room_id).is_some_and(|(n, ..)| n == crate::ig::NET || n == crate::messenger::NET || n == crate::dc::NET) {
+            self.push_chat_state(&room_id, crate::inbox::NetChatState { unread_mark: Some(unread), ..Default::default() });
+        }
         self.li_push_unread(&room_id, unread); // LinkedIn's read flag too
         Ok(())
     }
@@ -2650,6 +2821,7 @@ impl Engine {
         self.inbox.db().execute("INSERT OR IGNORE INTO hidden (event_id) VALUES (?)", [&event_id])?;
         self.inbox.emit("hidden", &room_id, &event_id, "", None);
         self.sg_hide_message(&room_id, &event_id); // Signal: deleted for the user on the phone too
+        self.gm_hide_message(&room_id, &event_id); // RCS: deleted on the phone too
         Ok(())
     }
 
@@ -2708,7 +2880,7 @@ impl Engine {
     /// to this phone (the plan promises nothing is kept about the person); otherwise the reference
     /// lets "forget" find it later. Returns whether it was sent anonymously.
     pub fn suggest(&self, kind: String, text: String, note: String) -> R<bool> {
-        let anonymous = crate::premium::state(&self.dir).tier == "privacy";
+        let anonymous = crate::premium::state(&self.dir).private_analytics();
         let mut body = json!({ "kind": kind, "network": text, "note": note });
         if !anonymous {
             body["install"] = json!(crate::premium::report_id(&self.dir));
@@ -2720,6 +2892,7 @@ impl Engine {
     /// Sends a batch of anonymous product-analytics events to Mosaik's Cloudflare Worker (`/events`).
     /// Fire-and-forget: never blocks the UI and silently drops on network failure.
     pub fn track_analytics(&self, batch_json: String) {
+        if crate::premium::state(&self.dir).private_analytics() { return; }
         // Sent as it is, with no install ID: a batch can't be tied to a phone or a report.
         let Ok(body) = serde_json::from_str::<serde_json::Value>(&batch_json) else { return };
         self.rt.spawn(async move {
@@ -3027,6 +3200,10 @@ impl Engine {
                 }
                 // Only the copy's own settings go: its session may be the first one's.
                 "linkedin" => {
+                    // Logged in again: the account here takes the new session (engine_li.rs).
+                    if let Some(r) = self.li_login_again(slot) {
+                        return r;
+                    }
                     if let Some(li) = self.li.slot(slot) {
                         li.forget_here();
                     }
@@ -3069,9 +3246,7 @@ impl Engine {
                 self.ig_logins.lock().unwrap().remove(session_id);
                 let ig = self.ig.slot(slot).ok_or_else(login_gone)?;
                 self.rt.block_on(async move { ig.connect(Some(cookies)).await })?;
-                self.sessions.lock().unwrap().remove(session_id);
-                let id = self.finish_login("instagram", slot)?;
-                return Ok(json!({ "type": "complete", "step_id": "done", "complete": { "user_login_id": id } }));
+                return self.ig_complete(session_id, slot);
             }
             Step::TwoFactor { totp, whatsapp, sms, .. } => ("2fa", json!({ "type": "user_input", "step_id": "2fa",
                 "instructions": if totp { "The code from your authenticator app, or a backup code." }
@@ -3102,6 +3277,67 @@ impl Engine {
             s.flow = flow.to_string();
         }
         Ok(step)
+    }
+
+    /// An Instagram login connected: the login session ends and the account is added.
+    fn ig_complete(&self, session_id: &str, slot: u32) -> R<Value> {
+        self.sessions.lock().unwrap().remove(session_id);
+        let id = self.finish_login("instagram", slot)?;
+        Ok(json!({ "type": "complete", "step_id": "done", "complete": { "user_login_id": id } }))
+    }
+
+    /// Labs "instagram_native": the login typed in Mosaik done as the Android app does (CAA).
+    /// The native token is kept (ig/native) and the account runs on the app's API (its mode
+    /// set to native, ig/native_sync.rs): instagram.com refuses the app's session. What the
+    /// native login can't finish yet (a code, a check, a session refused right away) goes on
+    /// on Instagram's own page, never with a second password try.
+    fn ig_native_login(&self, session_id: &str, slot: u32, user: &str, pw: &str) -> R<Value> {
+        use crate::ig::native::{LoginOutcome, Native};
+        use crate::ig_login::Step;
+        let native = Native::new(self.inbox.clone(), slot)?;
+        let (user_c, pw_c) = (user.to_string(), pw.to_string());
+        let outcome = self.rt.block_on(async move { native.login_caa(&user_c, &pw_c).await })?;
+        let device = crate::ig::device::for_login(&self.inbox, slot, Some(user));
+        let page = |reason: &str| Step::Web { url: "https://www.instagram.com/accounts/login/".into(), cookies: device.clone(), reason: reason.into() };
+        match outcome {
+            LoginOutcome::Done(_) => {
+                let ig = self.ig.slot(slot).ok_or_else(login_gone)?;
+                ig.set_native_mode(true);
+                let conn = ig.clone();
+                match self.rt.block_on(async move { conn.connect(None).await }) {
+                    Ok(()) => self.ig_complete(session_id, slot),
+                    Err(e) => {
+                        log::warn!("instagram native login: the app's API refused the new session ({e})");
+                        ig.set_native_mode(false);
+                        self.ig_step(session_id, slot, page("native session refused"))
+                    }
+                }
+            }
+            LoginOutcome::TwoFactor { .. } => self.ig_step(session_id, slot, page("native login: two-factor")),
+            LoginOutcome::Checkpoint { .. } => self.ig_step(session_id, slot, page("native login: checkpoint")),
+        }
+    }
+
+    /// The Google Messages pairing's next step: its QR code to show, or done.
+    fn gm_step(&self, session_id: &str) -> R<Value> {
+        let gm = self.gm.clone();
+        match self.rt.block_on(async move { gm.next_pair_event().await }) {
+            crate::gm::PairEvent::Qr(url) => Ok(json!({ "type": "display_and_wait", "step_id": "qr",
+                "instructions": "In Google Messages on your phone: your profile picture → Device pairing → QR code scanner, then scan this code.",
+                "display_and_wait": { "type": "qr", "data": url } })),
+            crate::gm::PairEvent::Emoji(e) => Ok(json!({ "type": "display_and_wait", "step_id": "emoji",
+                "instructions": "Google Messages on your phone asks which emoji Mosaik shows: pick this one.",
+                "display_and_wait": { "type": "emoji", "data": e } })),
+            crate::gm::PairEvent::Done => {
+                self.sessions.lock().unwrap().remove(session_id);
+                self.inbox.emit("accounts", "", "", crate::gm::NET, None);
+                Ok(json!({ "type": "complete", "step_id": "done", "complete": { "user_login_id": crate::gm::LOGIN } }))
+            }
+            crate::gm::PairEvent::Failed(e) => {
+                self.sessions.lock().unwrap().remove(session_id);
+                Err(EngineError::msg(e))
+            }
+        }
     }
 
     /// The Signal link's next step: a QR code to show (a new one when the last expired), or done.
@@ -3341,7 +3577,8 @@ fn shares_due(room: &str) -> bool {
 /// Sending: `send_text`, `send_media` (photos and videos, GIFs), `send_file` (any file),
 /// `send_voice` (voice notes), `send_sticker`, `location`, `contact`, `view_once`, `polls`.
 /// Messages: `reply`, `edit`, `edit_caption`, `react`, `unsend` (one's own, for everyone),
-/// `msg_info` (who read it), `pin`. Calls: `call` (voice), `video_call`. The chat: `mute`,
+/// `msg_info` (who read it), `pin`; WhatsApp's `events`, `group_invite`, `answers` (business
+/// buttons). Calls: `call` (voice), `video_call`. The chat: `mute`,
 /// `mark_unread`, `delete` (hidden here), `block`, `disappear`, `rename`, `topic`, `avatar`,
 /// `members`, `leave`.
 pub(crate) fn room_caps(network: &str, is_dm: bool) -> Value {
@@ -3354,19 +3591,21 @@ pub(crate) fn room_caps(network: &str, is_dm: bool) -> Value {
             "rename": !is_dm, "topic": !is_dm, "avatar": !is_dm, "members": !is_dm, "edit_caption": true,
             "send_text": true, "send_media": true, "send_file": true, "send_voice": true, "send_sticker": true,
             "location": true, "contact": true, "view_once": true,
-            "reply": true, "edit": true, "react": true, "unsend": true, "msg_info": true,
+            "reply": true, "edit": true, "react": true, "unsend": true, "msg_info": true, "pin": true,
+            // Events (made and answered), invites to the user's groups, business answers.
+            "events": true, "group_invite": true, "answers": true,
             "call": true, "video_call": true,
         }),
         // "delete" hides the chat here (every network); "leave" leaves a group on the network.
-        // Instagram: no group photo yet (only its app's API sets one); voice calls in
-        // one-to-one chats only; places go as a map link.
+        // Instagram: no group photo yet (only its app's API sets one); voice and video calls
+        // in one-to-one chats only; places go as a map link.
         "instagram" => json!({
             "mute": true, "mark_unread": true, "delete": true, "block": is_dm,
             "rename": !is_dm, "members": !is_dm, "leave": !is_dm,
             "send_text": true, "send_media": true, "send_voice": true, "send_sticker": true, "location": true,
             "reply": true, "edit": true, "react": true, "unsend": true, "pin": true,
             // Polls: off for now, like WhatsApp's (votes not read back reliably).
-            "call": is_dm, "polls": false,
+            "call": is_dm, "video_call": is_dm, "polls": false,
         }),
         // Telegram: narrowed by tg::groups::caps (polls, topics, groups).
         "telegram" => json!({
@@ -3397,6 +3636,7 @@ pub(crate) fn room_caps(network: &str, is_dm: bool) -> Value {
         // the chat turned off (linkedin.rs).
         "linkedin" => json!({
             "mute": true, "mark_unread": true, "delete": true,
+            "rename": !is_dm, "members": !is_dm, "leave": !is_dm, "block": is_dm,
             "send_text": true, "send_media": true, "send_file": true, "send_voice": true,
             "reply": true, "edit": true, "react": true, "unsend": true,
         }),
@@ -3410,6 +3650,13 @@ pub(crate) fn room_caps(network: &str, is_dm: bool) -> Value {
         }),
         // SMS: text only, sent by the phone.
         "sms" => json!({ "mute": true, "mark_unread": true, "delete": true, "send_text": true }),
+        // RCS through Google Messages, sent by the phone: no unsend nor edit in RCS (a message
+        // is deleted for the user, on the phone too).
+        "rcs" => json!({
+            "mute": true, "mark_unread": true, "delete": true,
+            "send_text": true, "send_media": true, "send_file": true, "send_voice": true,
+            "reply": true, "react": true,
+        }),
         _ => json!({ "mute": true, "mark_unread": true, "delete": true }),
     }
 }
@@ -3736,7 +3983,8 @@ mod tests {
     fn labs_are_off_until_turned_on_and_odd_json_is_refused() {
         let dir = std::env::temp_dir().join(format!("omnicore-test-{}", session_id()));
         let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink(Mutex::new(vec![])))).unwrap();
-        assert_eq!(e.labs(), r#"{"messenger_backup":false}"#);
+        assert_eq!(serde_json::from_str::<Value>(&e.labs()).unwrap(), json!({"messenger_backup": false, "instagram_native": false}));
+        assert!(!e.lab("instagram_native"));
         assert!(!e.lab("messenger_backup"));
         e.set_lab("messenger_backup".into(), true).unwrap();
         assert!(e.lab("messenger_backup"));
@@ -3751,6 +3999,25 @@ mod tests {
         e.inbox.set_setting("ghost", "[1]");
         assert!(e.ghost().is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whatsapp_pairing_completes_before_reconnect_even_for_a_known_number() {
+        let dir = std::env::temp_dir().join(format!("omnicore-test-{}", session_id()));
+        let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink(Mutex::new(vec![])))).unwrap();
+        let wa = e.wa.slot(0).unwrap();
+        for flow in ["phone", "qr"] {
+            let id = session_id();
+            e.new_session(id.clone(), LoginSession { network: "whatsapp".into(), flow: flow.into(), slot: 0 });
+            e.rt.block_on(wa.simulate_pair_success());
+            let result: Value = serde_json::from_str(&e.wait_login(id.clone()).unwrap()).unwrap();
+            assert_eq!(result["step"]["type"], "complete");
+            assert_eq!(result["step"]["complete"]["user_login_id"], "15550100000@s.whatsapp.net");
+            assert!(wa.paired());
+            assert!(e.session(&id).is_err());
+        }
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -3924,6 +4191,16 @@ mod tests {
     }
 
     #[test]
+    fn discord_requires_a_known_target_for_replies_only() {
+        let dir = std::env::temp_dir().join(format!("omnicore-test-{}", session_id()));
+        let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink(Mutex::new(vec![])))).unwrap();
+        assert!(e.text_reply("discord", "chat", "missing").is_err());
+        assert!(e.text_reply("discord", "chat", "").unwrap().is_none());
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn only_connection_failures_are_retried() {
         assert!(super::connection_error("error sending request for url (https://i.instagram.com/)"));
         assert!(super::connection_error("WhatsApp: not connected"));
@@ -4062,6 +4339,18 @@ mod tests {
 }
 
 impl Engine {
+    fn text_reply(&self, network: &str, room: &str, event: &str) -> R<Option<(String, String, String)>> {
+        if event.is_empty() {
+            return Ok(None);
+        }
+        let target = self.inbox.remote_of(event);
+        // Never silently post a standalone message when a Discord quote is unavailable.
+        if network == "discord" && target.as_ref().is_none_or(|(id, remote, _)| id != room || remote.is_empty()) {
+            return Err(EngineError::msg("message not found"));
+        }
+        Ok(target)
+    }
+
     /// `mentions`: WhatsApp IDs mentioned in the text; `mention_map`: their "@<number>" → person.
     pub(crate) fn send_text_with(&self, room_id: String, text: String, reply_to: String, mentions: Vec<String>, mention_map: Value) -> R<String> {
         let (network, _, portal) = self.portal(&room_id)?;
@@ -4072,7 +4361,7 @@ impl Engine {
         if mention_map.is_object() {
             content["com.omnichat.mentions"] = mention_map;
         }
-        let reply = if reply_to.is_empty() { None } else { self.inbox.remote_of(&reply_to) };
+        let reply = self.text_reply(&network, &room_id, &reply_to)?;
         if !reply_to.is_empty() {
             content["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": reply_to } });
         }
@@ -4138,11 +4427,23 @@ impl Engine {
         if network == crate::sms::NET {
             return crate::sms::dispatch(self, room, &ev, &text);
         }
+        if network == crate::gm::NET {
+            let (gm, inbox) = (self.gm.clone(), self.inbox.clone());
+            let reply_to = reply.as_ref().map(|r| r.1.clone());
+            self.rt.spawn(async move {
+                if let Err(e) = gm.send_text(&ev, &portal, &text, reply_to).await {
+                    inbox.sent(&ev, None, Some(&e.to_string()));
+                }
+            });
+            return;
+        }
         if network == crate::messenger::NET {
             let msgr = self.msgr_of(room);
             let reply = reply.map(|r| (r.1, r.2));
+            // Mentions: "<name>\t<user ID>" (engine_msgr.rs).
+            let mentions: Vec<(String, String)> = mentions.iter().filter_map(|m| m.split_once('\t')).map(|(n, u)| (n.to_string(), u.to_string())).collect();
             self.rt.spawn(async move {
-                match msgr.send_text(&portal, &text, reply).await {
+                match msgr.send_text_mentioning(&portal, &text, reply, &mentions).await {
                     Ok(id) => inbox.sent(&ev, Some(&id), None),
                     Err(e) => {
                         log::warn!("messenger send failed: {e}");
@@ -4228,7 +4529,8 @@ impl Engine {
         }
         let (network, _, portal) = self.portal(&room)?;
         let text = c["body"].as_str().unwrap_or_default().to_string();
-        let reply = c.pointer("/m.relates_to/m.in_reply_to/event_id").and_then(Value::as_str).and_then(|r| self.inbox.remote_of(r));
+        let event = c.pointer("/m.relates_to/m.in_reply_to/event_id").and_then(Value::as_str).unwrap_or_default();
+        let reply = self.text_reply(&network, &room, event)?;
         // WhatsApp mentions: the number in the text and the person (`send_text_mentions`).
         let mentions: Vec<String> = c.get("com.omnichat.mentions").and_then(Value::as_object)
             .map(|m| m.values().filter_map(Value::as_str).filter_map(crate::wa::jid_of_user).collect())
@@ -4286,7 +4588,17 @@ impl Engine {
 fn wire_text(network: &str, text: String, content: &Value) -> String {
     match content.get("com.omnichat.mentions").and_then(Value::as_object) {
         Some(map) if network == "discord" => crate::dc_guild::to_wire(&text, map),
-        _ => text,
+        _ => crate::engine::text_for_network(network, text),
+    }
+}
+
+/// A text as typed (with the app's markers) as `network` takes it: Telegram, Discord and
+/// Signal turn the markers into their own formatting when sending; the others get
+/// `[label](address)` links written out ("label (address)"), their only marker they lack.
+pub(crate) fn text_for_network(network: &str, text: String) -> String {
+    match network {
+        "telegram" | "discord" | crate::signal::NET => text,
+        _ => crate::richtext::links_as_text(&text),
     }
 }
 

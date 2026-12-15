@@ -2,7 +2,7 @@
 
 <h1 align="center">Mosaik</h1>
 
-<p align="center"><b>All your messages in one Android app.</b><br>
+<p align="center"><b>All your messages in one app, on Android, Windows and Linux.</b><br>
 WhatsApp · Instagram · Messenger · Telegram · Signal · Discord · Snapchat · TikTok</p>
 
 <p align="center">
@@ -14,13 +14,14 @@ WhatsApp · Instagram · Messenger · Telegram · Signal · Discord · Snapchat 
 <p align="center">
   <a href="https://github.com/kota-zo/Mosaik/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/kota-zo/Mosaik?include_prereleases&label=latest&color=6D5BFF"></a>
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3A7BFF">
+  <img alt="Windows and Linux" src="https://img.shields.io/badge/desktop-Windows%20%C2%B7%20Linux-3A7BFF">
   <a href="https://discord.gg/Nzz67Vp6ZQ"><img alt="Discord" src="https://img.shields.io/badge/Discord-join-5865F2"></a>
 </p>
 
 <p align="center">One inbox, each network with its own look or one unified look.<br>
-Mosaik connects straight from your phone to each network: no server in the middle reads your messages.</p>
+Mosaik connects straight from your device to each network: no server in the middle reads your messages.</p>
 
-<p align="center"><img src=".github/social-preview.png" width="720" alt="Mosaik: all your messages in one Android app"></p>
+<p align="center"><img src=".github/social-preview.png" width="720" alt="Mosaik: all your messages in one app, on Android, Windows and Linux"></p>
 
 ## Install in one minute
 
@@ -29,6 +30,11 @@ Mosaik connects straight from your phone to each network: no server in the middl
 3. Sign in to your networks. Mosaik offers its next versions itself (Settings → About Mosaik).
 
 Android 10 or newer, 64-bit phone. Each APK's SHA-256 is in its release notes.
+
+**On a computer:** Windows 10 or newer, or Linux (AppImage, .deb, .rpm), from the
+[download page](https://kota-zo.github.io/Mosaik/download/) or the
+[releases](https://github.com/kota-zo/Mosaik/releases). The desktop app is a preview, with the
+same engine as the phone.
 
 ## Networks
 

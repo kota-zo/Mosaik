@@ -57,6 +57,8 @@ export function noticeSentence(n: any, mine: boolean, who: string): string {
       return mine ? t("You removed %1 from the group", targetName) : t("%1 removed %2 from the group", who, targetName);
     case "member_left":
       return said("You left the group", "%1 left the group");
+    case "member_joined":
+      return said("You joined the group", "%1 joined the group");
     case "call_started":
       return said("You started a call", "%1 started a call");
     case "group_renamed":

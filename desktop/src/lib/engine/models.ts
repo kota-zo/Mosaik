@@ -79,6 +79,10 @@ export interface Caps {
   blocked?: boolean;
   edit_caption?: boolean;
   [k: string]: unknown;
+  /** WhatsApp: events made and answered here, invites to the user's groups, business answers. */
+  events?: boolean;
+  group_invite?: boolean;
+  answers?: boolean;
 }
 
 const capsCache = new Map<string, Caps>();
@@ -110,7 +114,7 @@ export interface LoginStep {
   /** The parts of `instructions` when it is a template ("%1$s"). */
   instructions_args?: string[];
   user_input?: { fields: LoginField[] };
-  cookies?: { url: string; user_agent?: string; wait_for_url_pattern?: string; fields: CookieFieldSpec[] };
+  cookies?: { url: string; user_agent?: string; wait_for_url_pattern?: string; fields: CookieFieldSpec[]; initial_cookies?: { name: string; value: string; domain: string }[] };
   display_and_wait?: { type: "qr" | "code" | "emoji" | "nothing" | string; data?: string; image_url?: string };
   complete?: { user_login_id?: string };
 }

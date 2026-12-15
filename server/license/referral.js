@@ -57,6 +57,7 @@ import { langOf } from "./pages.js"
 // solved challenge) per made-up friend. REF_BLOCK cuts off a code that abuses anyway.
 
 const DAY = 86400e3
+const SHARE_IDLE = 30 * DAY // a device that hasn't asked for so long frees its place
 const INVITE_WINDOW = 7 * DAY // a code can be entered during the first week only
 export const VALID_DAYS = 3 // different days of use before a referral counts
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -64,6 +65,32 @@ const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 function num(v, dflt) {
   const n = parseInt(v ?? "", 10)
   return Number.isFinite(n) && n >= 0 ? n : dflt
+}
+
+// Keep the actual start and end configured after Christmas. The interval also
+// protects unused days on phones that never connected during the offer.
+function christmas(env, now) {
+  const start = Date.parse(env.CHRISTMAS_START)
+  const end = Date.parse(env.CHRISTMAS_END || "2026-12-24T23:00:00Z")
+  return { start, end, active: env.CHRISTMAS === "on" && start <= now && now < end }
+}
+
+// Only credit() materializes elapsed pause time. No daily writes or table scan.
+function giftUntil(row, env, now) {
+  const { start, end } = christmas(env, now)
+  const from = Math.max(start, row.created, row.credited_at || 0)
+  return row.until > from && end > from ? row.until + Math.max(0, Math.min(now, end) - from) : row.until
+}
+
+async function gift(env, h, row, install, now, capable) {
+  const { active, end } = christmas(env, now)
+  const until = giftUntil(row, env, now)
+  if (!active && until <= now) return {}
+  const e = Math.floor((active ? end : Math.min(until, now + 14 * DAY)) / 1000)
+  // Older apps silence analytics for every privacy plan, even a temporary gift.
+  const p = active && capable === true ? "privacy_christmas" : "premium_gift"
+  const token = await h.sign(env, { v: 1, k: "GIFT", p, d: await h.hash(install), e, i: Math.floor(now / 1000) })
+  return { token, expires: e }
 }
 
 export function referralSettings(env) {
@@ -128,6 +155,7 @@ export class Referrals extends DurableObject {
     // The leaderboard's choices, added after the first version: the name the phone chose and
     // whether it is shown (opt-in: hidden until the phone asks).
     const cols = new Set(this.sql.exec("PRAGMA table_info(phone)").toArray().map(c => c.name))
+    if (!cols.has("credited_at")) this.sql.exec("ALTER TABLE phone ADD COLUMN credited_at INTEGER")
     if (!cols.has("board_name")) this.sql.exec("ALTER TABLE phone ADD COLUMN board_name TEXT")
     if (!cols.has("board_show")) this.sql.exec("ALTER TABLE phone ADD COLUMN board_show INTEGER NOT NULL DEFAULT 0")
     this.sql.exec("CREATE INDEX IF NOT EXISTS phone_validated ON phone(validated)")
@@ -141,6 +169,10 @@ export class Referrals extends DurableObject {
     // install, so a script that invents a new Android ID hash at each call, with the install of
     // a real app, gets that phone's row back instead of a new welcome.
     this.sql.exec("CREATE TABLE IF NOT EXISTS inst(ih TEXT PRIMARY KEY, dev TEXT NOT NULL)")
+    // The other devices a phone's given Premium is shared with (its paired computers, see
+    // shareGift): a hash of each one's install and when it last asked.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS share(dev TEXT NOT NULL, ih TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(dev, ih))")
+    this.sql.exec("CREATE INDEX IF NOT EXISTS share_ih ON share(ih)")
   }
 
   /** Counts one more use of `k` today; false (and nothing counted) once `max` were seen. */
@@ -200,6 +232,30 @@ export class Referrals extends DurableObject {
   }
 
   /** Takes a ticket once: false when it was used already. */
+  /** Shares the phone's given Premium with another device (install hash `toIh`): only when the
+   *  asking install (`giverIh`) was seen with that phone, with at most `max` devices, one silent
+   *  for SHARE_IDLE making room for a new one. A device takes it from one phone at a time.
+   *  Returns the phone's row. */
+  async share(dev, giverIh, toIh, now, max) {
+    const row = this.byDev(dev)
+    const giver = this.one("SELECT dev FROM inst WHERE ih=?", giverIh)
+    if (!row || !giver || giver.dev !== dev) throw new Error("unknown phone")
+    const known = this.one("SELECT at FROM share WHERE dev=? AND ih=?", dev, toIh)
+    if (known) {
+      // Written once a day at most (the computer asks every few hours).
+      if (now - known.at > DAY) this.sql.exec("UPDATE share SET at=? WHERE dev=? AND ih=?", now, dev, toIh)
+      return row
+    }
+    const list = this.sql.exec("SELECT ih, at FROM share WHERE dev=? ORDER BY at", dev).toArray()
+    if (list.length >= max && list[0].at > now - SHARE_IDLE) throw new Error("too many devices")
+    this.ctx.storage.transactionSync(() => {
+      if (list.length >= max) this.sql.exec("DELETE FROM share WHERE dev=? AND ih=?", dev, list[0].ih)
+      this.sql.exec("DELETE FROM share WHERE ih=?", toIh)
+      this.sql.exec("INSERT INTO share(dev, ih, at) VALUES (?,?,?)", dev, toIh, now)
+    })
+    return row
+  }
+
   async useTicket(id, exp, now) {
     this.sql.exec("DELETE FROM ticket WHERE exp < ?", now)
     if (this.one("SELECT id FROM ticket WHERE id=?", id)) return false
@@ -261,11 +317,11 @@ export class Referrals extends DurableObject {
   async credit(code, days, capDays, now) {
     const row = this.byCode(code)
     if (!row || days <= 0) return 0
-    const stock = Math.max(0, row.until - now)
+    const stock = Math.max(0, giftUntil(row, this.env, now) - now)
     const room = Math.max(0, Math.floor((capDays * DAY - stock) / DAY))
     const given = Math.min(days, room)
-    this.sql.exec("UPDATE phone SET until=?, earned=earned+?, capped=capped+? WHERE code=?",
-      Math.max(row.until, now) + given * DAY, given, days - given, code)
+    this.sql.exec("UPDATE phone SET until=?, credited_at=?, earned=earned+?, capped=capped+? WHERE code=?",
+      now + stock + given * DAY, now, given, days - given, code)
     return given
   }
 
@@ -374,10 +430,14 @@ export class Referrals extends DurableObject {
 
   /** The figures for /admin. */
   async stats(now) {
+    const { start, end, active } = christmas(this.env, now)
+    // Match giftUntil for the dashboard, including phones still offline.
+    const pausedUntil = Math.min(end, now)
     const totals = this.one(`SELECT COUNT(*) AS phones, COUNT(by) AS invited, COUNT(validated) AS validated,
       COALESCE(SUM(earned),0) AS earnedDays, COALESCE(SUM(capped),0) AS cappedDays,
-      COALESCE(SUM(until > ?),0) AS giftActive, COALESCE(SUM(ok > 0),0) AS referrers,
-      COALESCE(SUM(lic IS NOT NULL),0) AS paying FROM phone`, now)
+      COALESCE(SUM(? OR until > ? - MAX(0, ? - MAX(created, ?, COALESCE(credited_at, 0)))),0) AS giftActive, COALESCE(SUM(ok > 0),0) AS referrers,
+      COALESCE(SUM(lic IS NOT NULL),0) AS paying FROM phone`,
+      Number(active), now, pausedUntil || 0, start || now)
     const top = this.sql.exec(`SELECT code, ok, pending, earned, capped, lic IS NOT NULL AS paying FROM phone
       WHERE ok > 0 OR pending > 0 ORDER BY ok DESC, pending DESC LIMIT 25`).toArray()
     const since = now - 30 * DAY
@@ -437,7 +497,41 @@ export async function welcome(req, env, h) {
       row = await st.byDev(dev)
     }
   }
-  return h.json(await status(env, h, st, row, b.install, now, s))
+  return h.json(await status(env, h, st, row, b, now, s))
+}
+
+/**
+ * POST /welcome/share {install, device, to}: the Premium given to this phone (welcome days and
+ * rewards), for another device of its owner: the paired computer, install `to`, which asks the
+ * phone over their link (engine_link.rs, link_premium). Returns a token bound to `to`, ending
+ * with the phone's days (and renewed the same way, every few hours while they are paired), or {}
+ * when none are left. Against sharing with everyone: the asking install must be one seen with
+ * that phone, the days are shared with SHARE_MAX devices (default 2), a device silent for 30
+ * days makes room, a device takes them from one phone at a time, and SHARES_PER_IP a day per
+ * connection (default 50). The days themselves never grow.
+ */
+export async function shareGift(req, env, h) {
+  const b = await h.body(req)
+  h.checkInstall(b.install)
+  h.checkInstall(b.to)
+  if (b.to === b.install) throw new h.Problem("a device shares with another one")
+  const now = h.now(req)
+  if (!await allow(env, `share:ip:${await addressKey(env, req, now)}`, num(env.SHARES_PER_IP, 50), now)) {
+    throw new h.Problem("too many requests from this connection today, try again tomorrow", 429)
+  }
+  const dev = await devId(b.device, h)
+  let row
+  try {
+    row = await store(env).share(dev, await h.hash(`refinst:${b.install}`), await h.hash(`refinst:${b.to}`), now, Math.max(1, num(env.SHARE_MAX, 2)))
+  } catch (e) {
+    const m = String(e && e.message || e)
+    if (/too many devices/.test(m)) throw new h.Problem("this Premium is already shared with the most devices: one not used for 30 days makes room", 429)
+    if (/unknown phone/.test(m)) throw new h.Problem("unknown phone", 404)
+    throw e
+  }
+  const result = await gift(env, h, row, b.to, now, b.christmasPrivacy)
+  if (result.token) point(env, "ref_share", "", b)
+  return h.json(result)
 }
 
 /** POST /invite {install, device, code}: the code typed on the welcome screen. */
@@ -471,7 +565,7 @@ export async function invite(req, env, h) {
     throw new h.Problem(why[0], why[1])
   }
   point(env, "ref_invite", "code", b)
-  return h.json(await status(env, h, st, row, b.install, now, s))
+  return h.json(await status(env, h, st, row, b, now, s))
 }
 
 // ---- The leaderboard ----
@@ -725,11 +819,12 @@ async function onStripe(env, h, row, days, cap, now) {
 }
 
 /** What the app shows, with a token for the gift when some is left. */
-async function status(env, h, st, row, install, now, s) {
+async function status(env, h, st, row, b, now, s) {
+  const until = giftUntil(row, env, now)
   const out = {
     code: row.code,
     link: `${env.ORIGIN}/r/${row.code}`,
-    until: row.until,
+    until,
     invited: !!row.by,
     validated: !!row.validated,
     daysUsed: row.days,
@@ -737,7 +832,7 @@ async function status(env, h, st, row, install, now, s) {
     ok: row.ok,
     earned: row.earned,
     capped: row.capped,
-    stockDays: Math.max(0, Math.floor((row.until - now) / DAY)),
+    stockDays: Math.max(0, Math.floor((until - now) / DAY)),
     capDays: s.cap,
     inviteeDays: s.invitee,
     referrerDays: s.referrer,
@@ -753,12 +848,7 @@ async function status(env, h, st, row, install, now, s) {
     // Each friend invited: days of use seen (out of needDays) and whether it counted.
     friends: row.pending + row.ok > 0 ? await st.friendsOf(row.code) : [],
   }
-  if (row.until > now) {
-    const exp = Math.floor(Math.min(row.until, now + 14 * DAY) / 1000)
-    out.token = await h.sign(env, { v: 1, k: "GIFT", p: "premium_gift", d: await h.hash(install), e: exp, i: Math.floor(now / 1000) })
-    out.expires = exp
-  }
-  return out
+  return { ...out, ...await gift(env, h, row, b.install, now, b.christmasPrivacy) }
 }
 
 /** One count for the dashboard, in Analytics Engine (never KV). */

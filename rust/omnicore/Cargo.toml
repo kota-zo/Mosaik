@@ -32,6 +32,9 @@ str0m = { version = "0.26", default-features = false, features = ["rust-crypto"]
 whatsapp-rust = { path = "../../ref/whatsapp-rust", default-features = false, features = [
     "sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native",
     "voip-mlow", "voip-relay-native",
+    # The TLS of its HTTP client and WebSocket: since e194e9b a feature of its own, on only by
+    # default; without it the first request (WhatsApp's version, before the QR) panics.
+    "ring",
 ] }
 wacore = { path = "../../ref/whatsapp-rust/wacore" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
@@ -48,10 +51,12 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 thiserror = "2"
 log = "0.4"
 anyhow = "1"
-grammers-client = "0.12"
-grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
-grammers-mtsender = "0.12"
-grammers-crypto = "0.12"
+# Telegram (MIT/Apache-2.0): grammers from its Codeberg repository, past its last crates.io
+# release (0.12.0, layer 233), at layer 234 with TCP_NODELAY on its connections.
+grammers-client = { git = "https://codeberg.org/Lonami/grammers.git", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd" }
+grammers-session = { git = "https://codeberg.org/Lonami/grammers.git", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd", default-features = false, features = ["serde"] }
+grammers-mtsender = { git = "https://codeberg.org/Lonami/grammers.git", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd" }
+grammers-crypto = { git = "https://codeberg.org/Lonami/grammers.git", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd" }
 num-bigint = "0.5"
 sha1 = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -68,6 +73,8 @@ brotli = "9"
 qrcode = { version = "0.14", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 getrandom = "0.2"
+# Compressed SDPs of Meta's call server to the app's sessions (zstd; already in the tree through wreq).
+zstd = "0.14"
 tokio-websockets = { version = "0.13.3", features = ["client", "rustls-webpki-roots", "rustls-bring-your-own-connector", "ring", "rand"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rsa = "0.9"
@@ -84,7 +91,7 @@ curve25519-dalek = "4"
 sha2 = "0.10"
 hmac = "0.12"
 hkdf = "0.12"
-p256 = { version = "0.13", features = ["ecdh", "pkcs8"] }
+p256 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
 base64 = "0.22"
 zeroize = "1"
 aes = "0.9"
@@ -142,3 +149,7 @@ incremental = false
 [profile.test]
 debug = 0
 incremental = false
+
+[dev-dependencies]
+# The live video call checks encode a plain test picture (H.264), as the desktop app does.
+openh264 = "0.9"

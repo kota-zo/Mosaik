@@ -44,6 +44,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -106,6 +108,10 @@ import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Poll
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.LocationOff
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -148,6 +154,7 @@ import app.omnichat.Prefs
 import app.omnichat.Notifier
 import app.omnichat.OmniApp
 import app.omnichat.Repo
+import app.omnichat.LiveShare
 import app.omnichat.Room
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -247,6 +254,9 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
     val shown = remember(roomId) { ChatMemory.get(roomId) }
     var room by remember { mutableStateOf(shown?.room) }
     var messages by remember { mutableStateOf(shown?.messages.orEmpty()) }
+    LaunchedEffect(messages.isNotEmpty()) {
+        if (messages.isNotEmpty()) app.omnichat.Analytics.milestone("first_message_viewed")
+    }
     var limit by remember { mutableStateOf(shown?.limit ?: 50L) }
     var typing by remember { mutableStateOf<String?>(null) }
     var typingUntil by remember { mutableStateOf(0L) }
@@ -324,6 +334,8 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
     var dcStickers by remember { mutableStateOf(false) }
     val dcCommands = remember(roomId) { DiscordCommands() }
     var pollDialog by remember { mutableStateOf(false) }
+    var eventDialog by remember { mutableStateOf(false) }
+    var inviteDialog by remember { mutableStateOf(false) }
     // Instagram pinned messages (event IDs, newest pin first).
     var pinned by remember { mutableStateOf(shown?.pinned.orEmpty()) }
     // Instagram story opened from a story reply or share: (account, story item, preview image).
@@ -544,7 +556,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
             jumping = false
         }
         placed = true
-        if (room?.network == "instagram") launch { pinned = runCatching { repo.igPinned(roomId) }.getOrDefault(emptyList()) }
+        if (room?.network == "instagram" || room?.network == "whatsapp") launch { pinned = runCatching { repo.igPinned(roomId) }.getOrDefault(emptyList()) }
         // Pulled in by a swipe and not let go yet: only read once it is really open.
         navSeek?.let { seek -> androidx.compose.runtime.snapshotFlow { seek.peeking }.first { it != app.omnichat.Screen.Chat(roomId) } }
         Notifier.clear(context, roomId)
@@ -697,6 +709,16 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchCamera() else error = tr("Allow the camera to take photos.")
     }
+    // Telegram: a live location for the time chosen, its position following the phone's.
+    var liveDialog by remember { mutableStateOf(false) }
+    fun shareLive(minutes: Int) = scope.launch {
+        val here = currentLocation(context)
+        if (here == null) { error = tr("Your position is not available (is location on?)."); return@launch }
+        try {
+            val ev = repo.sendLiveLocation(roomId, here.latitude, here.longitude, minutes)
+            LiveShare.start(context.applicationContext, repo, roomId, ev, System.currentTimeMillis() + minutes * 60_000L)
+        } catch (e: Exception) { error = e.shown }
+    }
     fun shareLocation() = scope.launch {
         val here = currentLocation(context)
         if (here == null) { error = tr("Your position is not available (is location on?)."); return@launch }
@@ -810,7 +832,10 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                 }
             }
         }
-        if (room?.network == "instagram" && caps?.pin == true && live) {
+        if (msg.mine && LiveShare.active(msg.id)) {
+            out += MsgAction(tr("Stop sharing"), Icons.Outlined.LocationOff) { LiveShare.stop(context.applicationContext, repo, msg.id) }
+        }
+        if ((room?.network == "instagram" || room?.network == "whatsapp") && caps?.pin == true && live) {
             val isPinned = msg.id in pinned
             out += MsgAction(if (isPinned) tr("Unpin") else tr("Pin"), Icons.Outlined.PushPin) {
                 scope.launch {
@@ -975,17 +1000,18 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     }
                 },
             ) else TopAppBar(
-                expandedHeight = 56.dp,
+                expandedHeight = if (skin.id.isEmpty()) 64.dp else 56.dp,
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
                     containerColor = if (skin.id.isEmpty()) AppleColors.glassFill(skin.dark) else skin.surface,
                 ),
                 navigationIcon = {
-                    // Apple & Snapchat use a crisp thin back chevron.
-                    IconButton(onClick = back) {
+                    if (skin.id.isEmpty()) LiquidGlassCircleButton(back, Modifier.padding(start = 6.dp), size = 44.dp) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBackIos, tr("Back"), Modifier.size(19.dp), tint = skin.text)
+                    } else IconButton(onClick = back) {
                         Icon(
-                            if (snapchat || skin.id.isEmpty()) Icons.AutoMirrored.Filled.ArrowBackIos else Icons.AutoMirrored.Filled.ArrowBack,
+                            if (snapchat) Icons.AutoMirrored.Filled.ArrowBackIos else Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = tr("Back"),
-                            tint = if (skin.id.isEmpty()) skin.accent else skin.text,
+                            tint = skin.text,
                         )
                     }
                 },
@@ -1008,13 +1034,14 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                                 else -> Icon(Icons.Default.Tag, contentDescription = null, tint = skin.textDim, modifier = Modifier.size(22.dp))
                             }
                         } else if (r != null) {
-                            Avatar(repo, customAlias.ifEmpty { r.name }, r.avatar.ifEmpty { dmAvatar }, if (skin.chat == ChatStyle.SNAPCHAT || skin.chat == ChatStyle.DISCORD) "" else r.network, 36.dp)
+                            Avatar(repo, customAlias.ifEmpty { r.name }, r.avatar.ifEmpty { dmAvatar }, if (skin.chat == ChatStyle.SNAPCHAT || skin.chat == ChatStyle.DISCORD) "" else r.network, if (skin.id.isEmpty()) 40.dp else 36.dp)
                         }
                         Column(Modifier.padding(start = 10.dp)) {
                             Text(
                                 customAlias.ifEmpty {
                                     if (isDcServerChan) r.channel.ifEmpty { r.name.substringBefore(" · ").removePrefix("#") } else (r?.name ?: "")
                                 },
+                                style = if (skin.id.isEmpty()) MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, letterSpacing = (-0.3).sp) else androidx.compose.material3.LocalTextStyle.current,
                                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             val sub = when {
@@ -1054,7 +1081,14 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     fun VoiceBtn() = IconButton(onClick = { call(video = false) }) {
                         Icon(Icons.Outlined.Call, contentDescription = tr("Voice call"), tint = actionTint)
                     }
-                    if (skin.list == ListStyle.INSTAGRAM) { if (callable) VoiceBtn(); if (videoOk) VideoBtn() }
+                    if (skin.id.isEmpty() && (videoOk || callable)) {
+                        LiquidGlassCapsule(Modifier.padding(end = 6.dp)) {
+                            Row {
+                                if (videoOk) VideoBtn()
+                                if (callable) VoiceBtn()
+                            }
+                        }
+                    } else if (skin.list == ListStyle.INSTAGRAM) { if (callable) VoiceBtn(); if (videoOk) VideoBtn() }
                     else { if (videoOk) VideoBtn(); if (callable) VoiceBtn() }
                     // A Discord server's channel: its voice channels (who is in, joining one).
                     if (r != null && r.network == "discord" && !r.isDm) IconButton(onClick = { dcVoice = true }) {
@@ -1062,7 +1096,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     }
                 },
             )
-            if (skin.id.isEmpty() || skin.id in setOf("whatsapp", "snapchat", "discord")) {
+            if (skin.id in setOf("whatsapp", "snapchat", "discord")) {
                 Box(Modifier.fillMaxWidth().height(0.5.dp).background(AppleColors.separator(skin.dark)))
             }
             }
@@ -1215,7 +1249,9 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                                 Text(
                                     dayLabel(msg.ts), style = MaterialTheme.typography.labelMedium, color = skin.textDim,
-                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(skin.surfaceHigh).padding(horizontal = 10.dp, vertical = 3.dp),
+                                    modifier = if (skin.id.isEmpty()) Modifier.clip(CircleShape).background(AppleColors.glassFill(skin.dark))
+                                        .border(0.5.dp, AppleColors.glassBorder(skin.dark), CircleShape).padding(horizontal = 13.dp, vertical = 5.dp)
+                                    else Modifier.clip(RoundedCornerShape(8.dp)).background(skin.surfaceHigh).padding(horizontal = 10.dp, vertical = 3.dp),
                                 )
                             }
                         }
@@ -1292,8 +1328,12 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                         if (isDiscordChat) {
                             // As in Discord: a message pulled to the left is answered; pulled to the
                             // right, the whole chat slides back to the channels (discordBackModifier).
-                            SwipeLeftToReply(enabled = caps?.reply == true && canSendText == true && !msg.redacted && menuFor == null, onReply = { replyTo = msg; editing = null }) {
+                            val canReply = caps?.reply == true && canSendText == true && !msg.redacted &&
+                                msg.status != "pending" && msg.status != "failed" && menuFor == null
+                            val reply: () -> Unit = { replyTo = msg; editing = null }
+                            SwipeLeftToReply(enabled = canReply, onReply = reply) {
                                 DiscordMessageRow(
+                                    onReply = if (canReply) reply else null, latestOutgoing = msg.id == latestOutgoingId,
                                     repo = repo, msg = msg, all = messages, roomId = roomId,
                                     senderAvatar = memberAvatars[msg.sender].orEmpty().ifEmpty { if (msg.mine) "" else dmAvatar },
                                     first = first || msg.replyTo.isNotEmpty(),
@@ -1333,6 +1373,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                             val (statusLabel, statusColor) = when {
                                 msg.status == "pending" -> tr("Sending…") to skin.textDim
                                 msg.status == "failed" -> tr("Failed to send") to AppleColors.iosRed(skin.dark)
+                                network == "discord" -> tr("Sent") to skin.textDim
                                 msg.read -> tr("Seen") to skin.textDim
                                 else -> tr("Delivered") to skin.textDim
                             }
@@ -1426,7 +1467,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                 val edit = editing
                 val picks = mentionPicks.filterValues { text.contains("@$it") }
                 // Discord: "/name …" runs a bot's command when one has that name.
-                val command = if (network == "discord" && edit == null) dcCommands.typed(text) else null
+                val command = if (network == "discord" && edit == null && reply == null) dcCommands.typed(text) else null
                 setDraft(""); replyTo = null; editing = null; mentionPicks = emptyMap(); unreadFrom = ""
                 // The app's scope: leaving the chat right after tapping send (its scope ends) must
                 // not drop the message before it reaches the engine.
@@ -1502,6 +1543,14 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                             else askLocation.launch(perms)
                         })
                     }
+                    if (caps?.location == true && net == "telegram") {
+                        add(AttachOption(tr("Live location"), Icons.Outlined.MyLocation, AppleColors.iosGreen(skin.dark)) {
+                            attachMenu = false
+                            val perms = arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                            if (perms.any { androidx.core.content.ContextCompat.checkSelfPermission(context, it) == android.content.pm.PackageManager.PERMISSION_GRANTED }) liveDialog = true
+                            else askLocation.launch(perms)
+                        })
+                    }
                     if (caps?.contact == true) {
                         add(AttachOption(tr("Contact"), Icons.Outlined.Person, AppleColors.iosBlue(skin.dark)) {
                             attachMenu = false
@@ -1529,6 +1578,17 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     if (caps?.polls == true && caps?.poll?.create != false) {
                         add(AttachOption(tr("Create a poll"), Icons.Outlined.Poll, AppleColors.iosIndigo(skin.dark)) {
                             attachMenu = false; pollDialog = true
+                        })
+                    }
+                    // WhatsApp: an event, and an invite to one of the user's groups.
+                    if (caps?.events == true) {
+                        add(AttachOption(tr("Event"), Icons.Outlined.Event, AppleColors.iosRed(skin.dark)) {
+                            attachMenu = false; eventDialog = true
+                        })
+                    }
+                    if (caps?.groupInvite == true) {
+                        add(AttachOption(tr("Invite to a group"), Icons.Outlined.GroupAdd, AppleColors.iosGreen(skin.dark)) {
+                            attachMenu = false; inviteDialog = true
                         })
                     }
                 }
@@ -1833,9 +1893,9 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     }
                 }
             }
-            // Text selected: bold, italic, strike, code, quote, spoiler as markers.
-            if (!sms && !recording) FormatBar(draftState, skin)
-            if (network == "discord" && editing == null && !recording) DiscordCommandBar(repo, roomId, draft, dcCommands, skin) { setDraft(it) }
+            // Text selected: the formatting this network has, as markers.
+            if (!sms && !recording) FormatBar(draftState, skin, network)
+            if (network == "discord" && editing == null && replyTo == null && !recording) DiscordCommandBar(repo, roomId, draft, dcCommands, skin) { setDraft(it) }
             // Discord: its own composer ("+", a pill field, the send button), after the
             // mention suggestions it shares with the other apps.
             if (isDiscordChat) {
@@ -1887,13 +1947,15 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Apple A · Cupertino Liquid Glass composer: detached circular "+" button + Liquid Glass pill.
-                LiquidGlassCircleButton(onClick = { attachMenu = true }, size = 44.dp, dark = skin.dark) {
-                    Icon(Icons.Default.Add, contentDescription = tr("Attach"), tint = skin.textDim, modifier = Modifier.size(22.dp))
+                LiquidGlassCircleButton(onClick = { attachMenu = true }, size = 48.dp, dark = skin.dark) {
+                    Icon(Icons.Default.Add, contentDescription = tr("Attach"), tint = skin.text, modifier = Modifier.size(24.dp))
                 }
                 Column(
                     Modifier.weight(1f)
+                        .shadow(9.dp, RoundedCornerShape(24.dp), spotColor = Color.Black.copy(alpha = 0.18f))
                         .clip(RoundedCornerShape(24.dp))
                         .background(AppleColors.glassFill(skin.dark))
+                        .background(Brush.verticalGradient(listOf(AppleColors.glassHighlight(skin.dark), Color.Transparent)))
                         .border(0.75.dp, AppleColors.glassBorder(skin.dark), RoundedCornerShape(24.dp))
                         .animateContentSize(),
                 ) {
@@ -1902,7 +1964,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                         text = quoting.preview(),
                         close = { replyTo = null; if (editing != null) setDraft(""); editing = null },
                     )
-                    Row(Modifier.heightIn(min = 44.dp).padding(start = 6.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.heightIn(min = 48.dp).padding(start = 4.dp, end = 0.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (recording) RecordingIndicator(recordedMs, recordSlide, Modifier.weight(1f), liveLevels)
                         else {
                             EmojiButton()
@@ -1912,17 +1974,17 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                             Mic(round = false)
                         } else if (!recording) {
                             Box(
-                                Modifier.size(34.dp).clip(CircleShape).background(skin.accent).combinedClickable(
+                                Modifier.size(48.dp).clip(CircleShape).combinedClickable(
                                     onClick = { sendNow() },
                                     onLongClick = { if (editing == null && draft.isNotBlank()) Upsell.gate(Upsell.Perk.SCHEDULED) { scheduling = true } },
                                 ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    Icons.AutoMirrored.Filled.Send,
+                                    Icons.Filled.ArrowUpward,
                                     contentDescription = tr("Send (hold to send later)"),
                                     tint = skin.onAccent,
-                                    modifier = Modifier.size(17.dp),
+                                    modifier = Modifier.size(36.dp).background(skin.accent, CircleShape).padding(6.dp),
                                 )
                             }
                         }
@@ -2097,6 +2159,20 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
     if (pollDialog) PollDialog(caps?.poll ?: app.omnichat.PollLimits(), close = { pollDialog = false }) { spec ->
         scope.launch { runCatching { repo.createPoll(roomId, spec) }.onFailure { error = it.shown } }
     }
+    if (liveDialog) MosaikSheet(title = tr("Live location"), onDismiss = { liveDialog = false }) { sheet ->
+        SheetText(tr("The chat sees where you are as you move, for the time you choose."))
+        Spacer(Modifier.height(12.dp))
+        for ((label, minutes) in listOf(tr("15 minutes") to 15, tr("1 hour") to 60, tr("8 hours") to 480)) {
+            SheetButton(label, primary = minutes == 60, onClick = { sheet.close { shareLive(minutes) } })
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+    if (eventDialog) EventDialog(close = { eventDialog = false }) { e ->
+        scope.launch { runCatching { repo.waSendEvent(roomId, e.name, e.description, e.startMs, e.endMs, e.place, e.call) }.onFailure { error = it.shown } }
+    }
+    if (inviteDialog) GroupInviteDialog(repo, room?.loginId.orEmpty(), close = { inviteDialog = false }) { g ->
+        scope.launch { runCatching { repo.waSendGroupInvite(roomId, g.id) }.onFailure { error = it.shown } }
+    }
 
     // Long press on a message, as each app does it: WhatsApp selects it (actions in the top
     // bar, reactions above it); Instagram, Signal and the others dim the chat and show the
@@ -2114,7 +2190,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
         ) {
             when {
                 snapchat -> SnapMessage(repo, msg, showLabel = true, roomId = "", all = messages, onOpenImage = {}, onReact = {}) {}
-                isDiscordChat -> DiscordMessageRow(repo, msg, messages, roomId = roomId, senderAvatar = memberAvatars[msg.sender].orEmpty(), first = true, onLongPress = {}, onOpenSender = null, onOpenImage = {}, onReact = {})
+                isDiscordChat -> DiscordMessageRow(repo, msg, messages, roomId = roomId, senderAvatar = memberAvatars[msg.sender].orEmpty(), first = true, onLongPress = {}, onReply = null, latestOutgoing = false, onOpenSender = null, onOpenImage = {}, onReact = {})
                 else -> MessageBubble(repo, msg, messages, isGroup = room?.isDm == false, onLongPress = {}, roomId = roomId) {}
             }
         }
@@ -2253,7 +2329,7 @@ private fun MessageBubble(
             } else Spacer(Modifier.width(28.dp))
             Spacer(Modifier.width(6.dp))
         }
-        val r = skin.bubbleRadius
+        val r = if (skin.id.isEmpty()) 22.dp else skin.bubbleRadius
         // Bubbles of a block join: the corners between them are small. Apps with a "tail"
         // (WhatsApp, Telegram) only have it on the first bubble of a block.
         val joint = 5.dp
@@ -2288,7 +2364,10 @@ private fun MessageBubble(
             modifier = Modifier.widthIn(max = 300.dp).clip(shape)
                 .then(
                     if (mine && !bare) {
-                        if (skin.mine.size > 1) Modifier
+                        if (softTail && skin.mine.size == 1) Modifier.background(remember(skin.mineSolid) {
+                            Brush.verticalGradient(listOf(skin.mineSolid, androidx.compose.ui.graphics.lerp(skin.mineSolid, Color.Black, 0.10f)))
+                        })
+                        else if (skin.mine.size > 1) Modifier
                             .onGloballyPositioned { windowTop.floatValue = it.positionInWindow().y }
                             .drawBehind {
                                 val y = windowTop.floatValue
@@ -2311,11 +2390,11 @@ private fun MessageBubble(
                 )
                 .then(if (forMe) Modifier.drawBehind { drawRect(gold, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) } else Modifier),
         ) {
-            val side = if (bare) 0.dp else if (waTail) 10.dp else 12.dp
+            val side = if (bare) 0.dp else if (waTail) 10.dp else if (softTail) 14.dp else 12.dp
             val tailRoom = if (waTail) TailBubbleShape.TAIL_WIDTH else if (softTail && !bare) SoftTailShape.TAIL_WIDTH else 0.dp
             Column(Modifier.padding(
                 start = side + if (!mine) tailRoom else 0.dp, end = side + if (mine) tailRoom else 0.dp,
-                top = if (bare) 0.dp else if (ig) 9.dp else 6.dp, bottom = if (bare) 0.dp else if (ig) 9.dp else 6.dp,
+                top = if (bare) 0.dp else if (ig || softTail) 9.dp else 6.dp, bottom = if (bare) 0.dp else if (ig || softTail) 9.dp else 6.dp,
             )) {
                 if (isGroup && !mine && first && !ig) {
                     Text(
@@ -2326,10 +2405,10 @@ private fun MessageBubble(
                 // WhatsApp and the others: the answered message inside the bubble, with a bar.
                 if (!ig && msg.replyTo.isNotEmpty()) {
                     Row(
-                        Modifier.padding(top = 2.dp, bottom = 4.dp).clip(RoundedCornerShape(8.dp))
-                            .background(if (!mine && skin.dark) Color.White.copy(alpha = 0.1f) else Color.Black.copy(alpha = 0.18f)).height(IntrinsicSize.Min),
+                        Modifier.padding(top = 2.dp, bottom = 5.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (mine) Color.Black.copy(alpha = 0.14f) else skin.text.copy(alpha = 0.07f)).height(IntrinsicSize.Min),
                     ) {
-                        Box(Modifier.width(4.dp).fillMaxHeight().background(if (target?.mine == true) skin.accent else senderColor(target?.sender.orEmpty())))
+                        Box(Modifier.width(4.dp).fillMaxHeight().background(if (mine) skin.onMine else if (target?.mine == true) skin.accent else senderColor(target?.sender.orEmpty())))
                         Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
                             // Discord: "@name" in blue, as its reply line shows it.
                             val discord = msg.sender.startsWith("@discord_") || msg.content.has("com.omnichat.discord")
@@ -2337,7 +2416,7 @@ private fun MessageBubble(
                                 if (target == null) tr("Reply") else if (discord) "@" + (if (target.mine) tr("You") else target.senderName)
                                 else if (target.mine) tr("You") else target.senderName,
                                 style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                                color = if (discord) Color(0xFF5B8DEF) else if (target?.mine == true) skin.accent else senderColor(target?.sender.orEmpty()),
+                                color = if (mine) skin.onMine else if (discord) Color(0xFF5B8DEF) else if (target?.mine == true) skin.accent else senderColor(target?.sender.orEmpty()),
                             )
                             if (target != null) Text(
                                 target.preview(), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -2379,7 +2458,12 @@ private fun MessageBubble(
                             when {
                                 msg.status == "failed" -> if (skin.id.isNotEmpty()) Text(tr(" · failed"), style = small, color = MaterialTheme.colorScheme.error)
                                 ig -> if (msg.status == "pending") Text(tr(" · sending"), style = small, color = dim)
-                                skin.id.isEmpty() -> Unit
+                                // Mosaik's look: the ticks of the networks that tell delivered and read
+                                // (WhatsApp, Signal), in its accent once read; others keep the line under
+                                // the last message only.
+                                skin.id.isEmpty() -> LocalChatNetwork.current.takeIf { it == "whatsapp" || it == "signal" }?.let {
+                                    DeliveryMark(it, msg.status, msg.read, dim, skin.readTick, Modifier.padding(start = 3.dp))
+                                }
                                 // The mark changes in place (clock, one tick, two, blue), animated.
                                 else -> DeliveryMark(skin.id, msg.status, msg.read, dim, skin.readTick, Modifier.padding(start = 3.dp))
                             }
@@ -2485,6 +2569,7 @@ private fun DiscordMessageRow(
     repo: Repo, msg: Message, all: List<Message>, roomId: String,
     senderAvatar: String, first: Boolean,
     onLongPress: () -> Unit,
+    onReply: (() -> Unit)?, latestOutgoing: Boolean,
     onOpenSender: (() -> Unit)?,
     onOpenImage: (String) -> Unit,
     onReact: (String) -> Unit,
@@ -2608,6 +2693,9 @@ private fun DiscordMessageRow(
                         }
                     }
                 }
+                if (latestOutgoing && msg.status !in setOf("pending", "failed")) {
+                    Text(tr("Sent"), style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                }
                 if (msg.reactions.isNotEmpty()) {
                     FlowRow(
                         Modifier.padding(top = 5.dp),
@@ -2643,6 +2731,9 @@ private fun DiscordMessageRow(
                         }
                     }
                 }
+            }
+            if (onReply != null) IconButton(onClick = onReply) {
+                Icon(Icons.AutoMirrored.Filled.Reply, tr("Reply"), Modifier.size(19.dp), tint = skin.textDim)
             }
         }
     }
@@ -2692,7 +2783,7 @@ private fun QuoteInComposer(title: String, text: String, close: () -> Unit) {
     val skin = LocalSkin.current
     Row(
         Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 8.dp).clip(RoundedCornerShape(14.dp))
-            .background(Color.Black.copy(alpha = 0.18f)).height(IntrinsicSize.Min),
+            .background(skin.accent.copy(alpha = 0.09f)).height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(4.dp).fillMaxHeight().background(skin.accent))

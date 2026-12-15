@@ -124,6 +124,7 @@ export const instagramMusicSearch = (loginId: string, query: string): Promise<st
 /** Instagram's lists of songs, as its music picker shows them: [list] "for_you" (its suggestions for the account), "trending" or "saved". Same items as the search. (engine_story_post.rs) */
 export const instagramMusicSuggestions = (loginId: string, list: string): Promise<string> => call("instagram_music_suggestions", { login_id: loginId, list });
 export const instagramNotes = (loginId: string): Promise<string> => call("instagram_notes", { login_id: loginId });
+/** Pins or unpins a message for everyone (Instagram, and WhatsApp for 7 days). (engine_ig.rs) */
 export const instagramPinMessage = (roomId: string, eventId: string, pin: boolean): Promise<void> => call("instagram_pin_message", { room_id: roomId, event_id: eventId, pin });
 /** Event IDs of the chat's pinned messages, newest pin first (those the app has). (engine_ig.rs) */
 export const instagramPinned = (roomId: string): Promise<string> => call("instagram_pinned", { room_id: roomId });
@@ -205,6 +206,10 @@ export const linkPairConfirm = (ok: boolean): Promise<void> => call("link_pair_c
 export const linkPairOffer = (): Promise<string> => call("link_pair_offer", {});
 /** Phone: connects to the computer of a scanned QR code. Returns `{code, name}`: the 6-digit code ("123 456") to compare with the computer's screen, and the computer's name. Nothing is stored yet. If the computer ends it meanwhile: `{state: "rejected", why}`. (engine_link.rs) */
 export const linkPairScan = (qr: string): Promise<string> => call("link_pair_scan", { qr });
+/** Phone: its Premium for the paired computer (`install`: the computer's install ID), as JSON `{key?, gift?}`: its licence key while it works here, and a token of its given Premium (welcome days, rewards) the server made for the computer (premium::share_with). A licence the computer holds (`key`), when this phone has none, is activated here too: one bought on the computer reaches the phone. The server keeps the limits (devices per licence, devices sharing the given Premium). (engine_link.rs) */
+export const linkPremium = (install: string, key: string): Promise<string> => call("link_premium", { install, key });
+/** Whether link previews are made for what the user sends (privacy setting). (engine.rs) */
+export const linkPreviews = (): Promise<boolean> => call("link_previews", {});
 /** Phone: a hosted chat's rows for the computer's copy (see `Inbox::export_room_rows`). (engine_link.rs) */
 export const linkRoomRows = (roomId: string, beforeTs: number, limit: number, eventId: string): Promise<string> => call("link_room_rows", { room_id: roomId, before_ts: beforeTs, limit, event_id: eventId });
 /** Whether to look for the other device on the local network (off: the relay only). (engine_link.rs) */
@@ -241,6 +246,8 @@ export const mediaExport = (path: string, name: string): Promise<string> => call
 export const mediaPath = (uri: string): Promise<string> => call("media_path", { uri });
 /** A sent message's info: when each person received and read it (WhatsApp), as `{sent, receipts: [{user_id, name, kind, ts}]}`. (engine.rs) */
 export const messageInfo = (roomId: string, eventId: string): Promise<string> => call("message_info", { room_id: roomId, event_id: eventId });
+/** A newer position of a live location shared here. (engine_send.rs) */
+export const moveLiveLocation = (roomId: string, eventId: string, lat: number, lon: number): Promise<void> => call("move_live_location", { room_id: roomId, event_id: eventId, lat, lon });
 export const myProfile = (network: string, loginId: string): Promise<string> => call("my_profile", { network, login_id: loginId });
 export const networkCapabilities = (network: string): Promise<string> => call("network_capabilities", { network });
 export const networks = (): Promise<string> => call("networks", {});
@@ -338,6 +345,8 @@ export const sendContact = (roomId: string, name: string, phonesJson: string): P
 export const sendDueNow = (): Promise<void> => call("send_due_now", {});
 export const sendFile = (roomId: string, path: string, caption: string): Promise<string> => call("send_file", { room_id: roomId, path, caption });
 export const sendGif = (roomId: string, path: string, durationMs: number): Promise<string> => call("send_gif", { room_id: roomId, path, duration_ms: durationMs });
+/** Shares a live location for `minutes` (Telegram; WhatsApp shares one only from the phone it runs on, not from a linked device). Returns its event ID; [Engine::move_live_location] moves it, [Engine::stop_live_location] ends it. (engine_send.rs) */
+export const sendLiveLocation = (roomId: string, lat: number, lon: number, minutes: number): Promise<string> => call("send_live_location", { room_id: roomId, lat, lon, minutes });
 export const sendLocation = (roomId: string, lat: number, lon: number, name: string): Promise<string> => call("send_location", { room_id: roomId, lat, lon, name });
 /** A file sent by a paid feature (`broadcast`): refused without its plan, otherwise sent as `send_file` does. (engine_paid.rs) */
 export const sendPaidFile = (feature: string, roomId: string, path: string): Promise<string> => call("send_paid_file", { feature, room_id: roomId, path });
@@ -373,6 +382,8 @@ export const setDraft = (roomId: string, text: string): Promise<void> => call("s
 export const setGhost = (settingsJson: string): Promise<void> => call("set_ghost", { settings_json: settingsJson });
 /** Turns a Labs feature (`labs`) on or off. (engine.rs) */
 export const setLab = (name: string, on: boolean): Promise<void> => call("set_lab", { name, on });
+/** Link previews on or off for every network: off, none is made from this device and Telegram and Discord are asked not to make one either. (engine.rs) */
+export const setLinkPreviews = (on: boolean): Promise<void> => call("set_link_previews", { on });
 /** The phone's language (BCP 47, "fr-CH"), optionally followed by its other languages ("fr-CH,de-CH,en-US"): networks that write texts themselves (group names Instagram makes) write them in the first; the web clients' Accept-Language lists them all. (engine.rs) */
 export const setLocale = (tag: string): Promise<void> => call("set_locale", { tag });
 export const setMarkedUnread = (roomId: string, unread: boolean): Promise<void> => call("set_marked_unread", { room_id: roomId, unread });
@@ -450,6 +461,8 @@ export const statuses = (): Promise<string> => call("statuses", {});
 /** The sticker packs kept here, the user's own first, then the newest: `[{id, title, network, mine, stickers: [{url, emoji, mime}]}]`. (engine_stickers.rs) */
 export const stickerPacks = (): Promise<string> => call("sticker_packs", {});
 export const stop = (): Promise<void> => call("stop", {});
+/** Ends a live location shared here (where it last was). (engine_send.rs) */
+export const stopLiveLocation = (roomId: string, eventId: string): Promise<void> => call("stop_live_location", { room_id: roomId, event_id: eventId });
 /** Every account that is logged in, as a target of a story: `[{network, network_name, login_id, name, default, supported, photo, video, text, music, mentions, close_friends, reason}]`. `text`: a story of text alone (the others take a picture of the text). (engine_story_post.rs) */
 export const storyTargets = (): Promise<string> => call("story_targets", {});
 export const submitLogin = (sessionId: string, inputJson: string): Promise<string> => call("submit_login", { session_id: sessionId, input_json: inputJson });
@@ -497,3 +510,11 @@ export const waJoinInvite = (roomId: string, eventId: string): Promise<string> =
 export const waJoinLink = (roomId: string, link: string): Promise<string> => call("wa_join_link", { room_id: roomId, link });
 /** Waits for the login's next step (a new QR code, or done). (engine.rs) */
 export const waitLogin = (sessionId: string): Promise<string> => call("wait_login", { session_id: sessionId });
+/** Answers a WhatsApp business message with its answer number `index` (of its "com.omnichat.wa_answers"). Returns the answer's event ID. (engine_wa_more.rs) */
+export const whatsappAnswerBusiness = (roomId: string, eventId: string, index: number): Promise<string> => call("whatsapp_answer_business", { room_id: roomId, event_id: eventId, index });
+/** Answers a WhatsApp event: "going", "not_going" or "maybe". (engine_wa_more.rs) */
+export const whatsappAnswerEvent = (roomId: string, eventId: string, answer: string): Promise<void> => call("whatsapp_answer_event", { room_id: roomId, event_id: eventId, answer });
+/** Creates a WhatsApp event in a chat (times in ms, 0 for none; `as_call`: a call event). Returns the message's event ID at once; it is sent in the background. (engine_wa_more.rs) */
+export const whatsappSendEvent = (roomId: string, name: string, description: string, startMs: number, endMs: number, place: string, asCall: boolean): Promise<string> => call("whatsapp_send_event", { room_id: roomId, name, description, start_ms: startMs, end_ms: endMs, place, as_call: asCall });
+/** Sends a chat an invite card to a WhatsApp group (`group_room_id`) the user can invite to. (engine_wa_more.rs) */
+export const whatsappSendGroupInvite = (roomId: string, groupRoomId: string): Promise<string> => call("whatsapp_send_group_invite", { room_id: roomId, group_room_id: groupRoomId });

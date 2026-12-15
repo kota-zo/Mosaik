@@ -167,6 +167,17 @@ impl IgLogin {
         Self { http, jar, pending: Mutex::new(None) }
     }
 
+    /// Starts the login from the device this phone's browser already is to instagram.com
+    /// (ig/device.rs): `mid`, `ig_did` and `datr`, which the login page then keeps.
+    pub fn seed(&self, device: &[(String, String)]) {
+        let url = url::Url::parse(BASE).expect("base url");
+        for (k, v) in device {
+            if crate::ig::device::DEVICE_COOKIES.contains(&k.as_str()) && !v.contains([';', '\r', '\n']) {
+                self.jar.add(format!("{k}={v}; Domain=.instagram.com; Path=/; Secure").as_str(), url.as_str());
+            }
+        }
+    }
+
     fn cookie_header(&self) -> String {
         let url = url::Url::parse(BASE).expect("base url");
         crate::chrome_net::cookie_header(&self.jar, url.as_str())
@@ -329,6 +340,16 @@ mod tests {
         assert!(f.contains(&("verification_method", "3".to_string())));
         info.totp = false;
         assert!(two_factor_form(&info, "1").contains(&("verification_method", "1".to_string())));
+    }
+
+    #[test]
+    fn a_login_starts_from_the_kept_device() {
+        let l = IgLogin::new();
+        l.seed(&[("mid".into(), "M1".into()), ("ig_did".into(), "D1".into()), ("sessionid".into(), "never".into())]);
+        let pairs = cookie_pairs(&l.cookie_header());
+        assert!(pairs.contains(&("mid".into(), "M1".into())) && pairs.contains(&("ig_did".into(), "D1".into())));
+        // Only device cookies are seeded, never a session.
+        assert!(!pairs.iter().any(|(k, _)| k == "sessionid"));
     }
 
     #[test]

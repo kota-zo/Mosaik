@@ -476,7 +476,9 @@ pub(crate) fn caps(portal: &str, is_dm: bool) -> serde_json::Value {
     let topic = split_portal(portal).1.is_some();
     let group = !is_dm && !topic;
     json!({
-        "mute": true, "mark_unread": true, "delete": true, "leave": group, "block": is_dm, "polls": !is_dm, "view_once": true,
+        "mute": true, "mark_unread": true, "delete": true, "leave": group, "block": is_dm, "polls": !is_dm,
+        // Self-destructing media: private chats only (Telegram refuses them in groups).
+        "view_once": is_dm,
         "disappear": !topic, "rename": !is_dm, "topic": group, "avatar": group, "members": group, "invite_link": group,
     })
 }
@@ -523,5 +525,7 @@ mod tests {
         assert_eq!(c["block"], true);
         assert_eq!(c["rename"], false);
         assert_eq!(c["polls"], false);
+        assert_eq!(c["view_once"], true);
+        assert_eq!(caps("-1001", false)["view_once"], false);
     }
 }

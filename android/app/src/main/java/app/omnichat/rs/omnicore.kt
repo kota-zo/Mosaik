@@ -1424,6 +1424,26 @@ internal open class UniffiVTableCallbackInterfaceSmsSender(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1711,6 +1731,10 @@ fun uniffi_omnicore_checksum_method_engine_link_pair_offer(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_link_pair_scan(
 ): Short
+fun uniffi_omnicore_checksum_method_engine_link_premium(
+): Short
+fun uniffi_omnicore_checksum_method_engine_link_previews(
+): Short
 fun uniffi_omnicore_checksum_method_engine_link_room_rows(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_link_set_lan(
@@ -1750,6 +1774,8 @@ fun uniffi_omnicore_checksum_method_engine_media_export(
 fun uniffi_omnicore_checksum_method_engine_media_path(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_message_info(
+): Short
+fun uniffi_omnicore_checksum_method_engine_move_live_location(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_my_profile(
 ): Short
@@ -1869,6 +1895,8 @@ fun uniffi_omnicore_checksum_method_engine_send_file(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_send_gif(
 ): Short
+fun uniffi_omnicore_checksum_method_engine_send_live_location(
+): Short
 fun uniffi_omnicore_checksum_method_engine_send_location(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_send_paid_file(
@@ -1916,6 +1944,8 @@ fun uniffi_omnicore_checksum_method_engine_set_draft(
 fun uniffi_omnicore_checksum_method_engine_set_ghost(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_set_lab(
+): Short
+fun uniffi_omnicore_checksum_method_engine_set_link_previews(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_set_locale(
 ): Short
@@ -2017,6 +2047,8 @@ fun uniffi_omnicore_checksum_method_engine_sticker_packs(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_stop(
 ): Short
+fun uniffi_omnicore_checksum_method_engine_stop_live_location(
+): Short
 fun uniffi_omnicore_checksum_method_engine_story_targets(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_submit_login(
@@ -2066,6 +2098,14 @@ fun uniffi_omnicore_checksum_method_engine_wa_join_invite(
 fun uniffi_omnicore_checksum_method_engine_wa_join_link(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_wait_login(
+): Short
+fun uniffi_omnicore_checksum_method_engine_whatsapp_answer_business(
+): Short
+fun uniffi_omnicore_checksum_method_engine_whatsapp_answer_event(
+): Short
+fun uniffi_omnicore_checksum_method_engine_whatsapp_send_event(
+): Short
+fun uniffi_omnicore_checksum_method_engine_whatsapp_send_group_invite(
 ): Short
 fun uniffi_omnicore_checksum_method_smssender_send(
 ): Short
@@ -2411,6 +2451,10 @@ fun uniffi_omnicore_fn_method_engine_link_pair_offer(`ptr`: Pointer,uniffi_out_e
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_link_pair_scan(`ptr`: Pointer,`qr`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_omnicore_fn_method_engine_link_premium(`ptr`: Pointer,`install`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_omnicore_fn_method_engine_link_previews(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_omnicore_fn_method_engine_link_room_rows(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`beforeTs`: Long,`limit`: Long,`eventId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_link_set_lan(`ptr`: Pointer,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
@@ -2451,6 +2495,8 @@ fun uniffi_omnicore_fn_method_engine_media_path(`ptr`: Pointer,`uri`: RustBuffer
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_message_info(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_omnicore_fn_method_engine_move_live_location(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_omnicore_fn_method_engine_my_profile(`ptr`: Pointer,`network`: RustBuffer.ByValue,`loginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_network_capabilities(`ptr`: Pointer,`network`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2569,6 +2615,8 @@ fun uniffi_omnicore_fn_method_engine_send_file(`ptr`: Pointer,`roomId`: RustBuff
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_send_gif(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`durationMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_omnicore_fn_method_engine_send_live_location(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`minutes`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_send_location(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_send_paid_file(`ptr`: Pointer,`feature`: RustBuffer.ByValue,`roomId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2616,6 +2664,8 @@ fun uniffi_omnicore_fn_method_engine_set_draft(`ptr`: Pointer,`roomId`: RustBuff
 fun uniffi_omnicore_fn_method_engine_set_ghost(`ptr`: Pointer,`settingsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_omnicore_fn_method_engine_set_lab(`ptr`: Pointer,`name`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_omnicore_fn_method_engine_set_link_previews(`ptr`: Pointer,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_omnicore_fn_method_engine_set_locale(`ptr`: Pointer,`tag`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -2717,6 +2767,8 @@ fun uniffi_omnicore_fn_method_engine_sticker_packs(`ptr`: Pointer,uniffi_out_err
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_stop(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_omnicore_fn_method_engine_stop_live_location(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_omnicore_fn_method_engine_story_targets(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_submit_login(`ptr`: Pointer,`sessionId`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2766,6 +2818,14 @@ fun uniffi_omnicore_fn_method_engine_wa_join_invite(`ptr`: Pointer,`roomId`: Rus
 fun uniffi_omnicore_fn_method_engine_wa_join_link(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`link`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_wait_login(`ptr`: Pointer,`sessionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_omnicore_fn_method_engine_whatsapp_answer_business(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_omnicore_fn_method_engine_whatsapp_answer_event(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_omnicore_fn_method_engine_whatsapp_send_event(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`startMs`: Long,`endMs`: Long,`place`: RustBuffer.ByValue,`asCall`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_omnicore_fn_method_engine_whatsapp_send_group_invite(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`groupRoomId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_clone_smssender(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
@@ -3194,7 +3254,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_instagram_notes() != 34111.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_omnicore_checksum_method_engine_instagram_pin_message() != 65011.toShort()) {
+    if (lib.uniffi_omnicore_checksum_method_engine_instagram_pin_message() != 20244.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_instagram_pinned() != 10199.toShort()) {
@@ -3284,7 +3344,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_keeper_busy() != 32187.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_omnicore_checksum_method_engine_labs() != 62575.toShort()) {
+    if (lib.uniffi_omnicore_checksum_method_engine_labs() != 28717.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_link_accept_discord() != 42574.toShort()) {
@@ -3321,6 +3381,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_link_pair_scan() != 55519.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_link_premium() != 24881.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_link_previews() != 8376.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_link_room_rows() != 56332.toShort()) {
@@ -3381,6 +3447,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_message_info() != 43430.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_move_live_location() != 24534.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_my_profile() != 11780.toShort()) {
@@ -3494,7 +3563,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_referral_status() != 34019.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_omnicore_checksum_method_engine_refresh_poll() != 38280.toShort()) {
+    if (lib.uniffi_omnicore_checksum_method_engine_refresh_poll() != 56453.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_reminder_add() != 62185.toShort()) {
@@ -3558,6 +3627,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_send_gif() != 55504.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_send_live_location() != 35499.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_send_location() != 35486.toShort()) {
@@ -3630,6 +3702,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_set_lab() != 288.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_set_link_previews() != 14718.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_set_locale() != 45399.toShort()) {
@@ -3782,6 +3857,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_stop() != 4275.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_omnicore_checksum_method_engine_stop_live_location() != 27546.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_omnicore_checksum_method_engine_story_targets() != 4202.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3855,6 +3933,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_wait_login() != 14896.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_whatsapp_answer_business() != 17733.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_whatsapp_answer_event() != 12662.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_whatsapp_send_event() != 28285.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_whatsapp_send_group_invite() != 3915.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_smssender_send() != 31536.toShort()) {
@@ -5677,6 +5767,9 @@ public interface EngineInterface {
     
     fun `instagramNotes`(`loginId`: kotlin.String): kotlin.String
     
+    /**
+     * Pins or unpins a message for everyone (Instagram, and WhatsApp for 7 days).
+     */
     fun `instagramPinMessage`(`roomId`: kotlin.String, `eventId`: kotlin.String, `pin`: kotlin.Boolean)
     
     /**
@@ -5841,7 +5934,10 @@ public interface EngineInterface {
     /**
      * Labs: features not tested enough to be on by default, `{name: on}`. Today
      * "messenger_backup": Messenger's older encrypted chats restored from Meta's backup with
-     * the user's PIN (never tried against Meta; wrong tries may lock the backup).
+     * the user's PIN (never tried against Meta; wrong tries may lock the backup);
+     * "instagram_native": the Instagram login typed in Mosaik done as the Android app does
+     * (ig/native, its CAA login), the account then running on the app's own API (its DMs
+     * only for now: ig/native_sync.rs), instagram.com refusing the app's session.
      */
     fun `labs`(): kotlin.String
     
@@ -5922,6 +6018,21 @@ public interface EngineInterface {
      * Nothing is stored yet. If the computer ends it meanwhile: `{state: "rejected", why}`.
      */
     fun `linkPairScan`(`qr`: kotlin.String): kotlin.String
+    
+    /**
+     * Phone: its Premium for the paired computer (`install`: the computer's install ID), as JSON
+     * `{key?, gift?}`: its licence key while it works here, and a token of its given Premium
+     * (welcome days, rewards) the server made for the computer (premium::share_with). A licence
+     * the computer holds (`key`), when this phone has none, is activated here too: one bought
+     * on the computer reaches the phone. The server keeps the limits (devices per licence,
+     * devices sharing the given Premium).
+     */
+    fun `linkPremium`(`install`: kotlin.String, `key`: kotlin.String): kotlin.String
+    
+    /**
+     * Whether link previews are made for what the user sends (privacy setting).
+     */
+    fun `linkPreviews`(): kotlin.Boolean
     
     /**
      * Phone: a hosted chat's rows for the computer's copy (see `Inbox::export_room_rows`).
@@ -6019,6 +6130,11 @@ public interface EngineInterface {
      * `{sent, receipts: [{user_id, name, kind, ts}]}`.
      */
     fun `messageInfo`(`roomId`: kotlin.String, `eventId`: kotlin.String): kotlin.String
+    
+    /**
+     * A newer position of a live location shared here.
+     */
+    fun `moveLiveLocation`(`roomId`: kotlin.String, `eventId`: kotlin.String, `lat`: kotlin.Double, `lon`: kotlin.Double)
     
     fun `myProfile`(`network`: kotlin.String, `loginId`: kotlin.String): kotlin.String
     
@@ -6200,7 +6316,7 @@ public interface EngineInterface {
     
     /**
      * Asks the network for a poll's latest results, when it is shown (Telegram, Discord,
-     * Messenger); the poll changes by itself when they come. Other networks: nothing.
+     * Messenger, Instagram logged in as the app); the poll changes by itself when they come. Other networks: nothing.
      */
     fun `refreshPoll`(`roomId`: kotlin.String, `pollEventId`: kotlin.String)
     
@@ -6288,6 +6404,13 @@ public interface EngineInterface {
     fun `sendFile`(`roomId`: kotlin.String, `path`: kotlin.String, `caption`: kotlin.String): kotlin.String
     
     fun `sendGif`(`roomId`: kotlin.String, `path`: kotlin.String, `durationMs`: kotlin.Long): kotlin.String
+    
+    /**
+     * Shares a live location for `minutes` (Telegram; WhatsApp shares one only from the phone
+     * it runs on, not from a linked device). Returns its event ID; [Engine::move_live_location]
+     * moves it, [Engine::stop_live_location] ends it.
+     */
+    fun `sendLiveLocation`(`roomId`: kotlin.String, `lat`: kotlin.Double, `lon`: kotlin.Double, `minutes`: kotlin.UInt): kotlin.String
     
     fun `sendLocation`(`roomId`: kotlin.String, `lat`: kotlin.Double, `lon`: kotlin.Double, `name`: kotlin.String): kotlin.String
     
@@ -6385,6 +6508,12 @@ public interface EngineInterface {
      * Turns a Labs feature (`labs`) on or off.
      */
     fun `setLab`(`name`: kotlin.String, `on`: kotlin.Boolean)
+    
+    /**
+     * Link previews on or off for every network: off, none is made from this device and
+     * Telegram and Discord are asked not to make one either.
+     */
+    fun `setLinkPreviews`(`on`: kotlin.Boolean)
     
     /**
      * The phone's language (BCP 47, "fr-CH"), optionally followed by its other languages
@@ -6597,6 +6726,11 @@ public interface EngineInterface {
     fun `stop`()
     
     /**
+     * Ends a live location shared here (where it last was).
+     */
+    fun `stopLiveLocation`(`roomId`: kotlin.String, `eventId`: kotlin.String)
+    
+    /**
      * Every account that is logged in, as a target of a story: `[{network, network_name,
      * login_id, name, default, supported, photo, video, text, music, mentions, close_friends,
      * reason}]`. `text`: a story of text alone (the others take a picture of the text).
@@ -6732,6 +6866,28 @@ public interface EngineInterface {
      * Waits for the login's next step (a new QR code, or done).
      */
     fun `waitLogin`(`sessionId`: kotlin.String): kotlin.String
+    
+    /**
+     * Answers a WhatsApp business message with its answer number `index` (of its
+     * "com.omnichat.wa_answers"). Returns the answer's event ID.
+     */
+    fun `whatsappAnswerBusiness`(`roomId`: kotlin.String, `eventId`: kotlin.String, `index`: kotlin.UInt): kotlin.String
+    
+    /**
+     * Answers a WhatsApp event: "going", "not_going" or "maybe".
+     */
+    fun `whatsappAnswerEvent`(`roomId`: kotlin.String, `eventId`: kotlin.String, `answer`: kotlin.String)
+    
+    /**
+     * Creates a WhatsApp event in a chat (times in ms, 0 for none; `as_call`: a call event).
+     * Returns the message's event ID at once; it is sent in the background.
+     */
+    fun `whatsappSendEvent`(`roomId`: kotlin.String, `name`: kotlin.String, `description`: kotlin.String, `startMs`: kotlin.Long, `endMs`: kotlin.Long, `place`: kotlin.String, `asCall`: kotlin.Boolean): kotlin.String
+    
+    /**
+     * Sends a chat an invite card to a WhatsApp group (`group_room_id`) the user can invite to.
+     */
+    fun `whatsappSendGroupInvite`(`roomId`: kotlin.String, `groupRoomId`: kotlin.String): kotlin.String
     
     companion object
 }
@@ -7930,6 +8086,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
 
     
+    /**
+     * Pins or unpins a message for everyone (Instagram, and WhatsApp for 7 days).
+     */
     @Throws(EngineException::class)override fun `instagramPinMessage`(`roomId`: kotlin.String, `eventId`: kotlin.String, `pin`: kotlin.Boolean)
         = 
     callWithPointer {
@@ -8412,7 +8571,10 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     /**
      * Labs: features not tested enough to be on by default, `{name: on}`. Today
      * "messenger_backup": Messenger's older encrypted chats restored from Meta's backup with
-     * the user's PIN (never tried against Meta; wrong tries may lock the backup).
+     * the user's PIN (never tried against Meta; wrong tries may lock the backup);
+     * "instagram_native": the Instagram login typed in Mosaik done as the Android app does
+     * (ig/native, its CAA login), the account then running on the app's own API (its DMs
+     * only for now: ig/native_sync.rs), instagram.com refusing the app's session.
      */override fun `labs`(): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
@@ -8625,6 +8787,42 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     uniffiRustCallWithError(EngineException) { _status ->
     UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_link_pair_scan(
         it, FfiConverterString.lower(`qr`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Phone: its Premium for the paired computer (`install`: the computer's install ID), as JSON
+     * `{key?, gift?}`: its licence key while it works here, and a token of its given Premium
+     * (welcome days, rewards) the server made for the computer (premium::share_with). A licence
+     * the computer holds (`key`), when this phone has none, is activated here too: one bought
+     * on the computer reaches the phone. The server keeps the limits (devices per licence,
+     * devices sharing the given Premium).
+     */
+    @Throws(EngineException::class)override fun `linkPremium`(`install`: kotlin.String, `key`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_link_premium(
+        it, FfiConverterString.lower(`install`),FfiConverterString.lower(`key`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether link previews are made for what the user sends (privacy setting).
+     */override fun `linkPreviews`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_link_previews(
+        it, _status)
 }
     }
     )
@@ -8929,6 +9127,21 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     }
     )
     }
+    
+
+    
+    /**
+     * A newer position of a live location shared here.
+     */
+    @Throws(EngineException::class)override fun `moveLiveLocation`(`roomId`: kotlin.String, `eventId`: kotlin.String, `lat`: kotlin.Double, `lon`: kotlin.Double)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_move_live_location(
+        it, FfiConverterString.lower(`roomId`),FfiConverterString.lower(`eventId`),FfiConverterDouble.lower(`lat`),FfiConverterDouble.lower(`lon`),_status)
+}
+    }
+    
     
 
     
@@ -9501,7 +9714,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * Asks the network for a poll's latest results, when it is shown (Telegram, Discord,
-     * Messenger); the poll changes by itself when they come. Other networks: nothing.
+     * Messenger, Instagram logged in as the app); the poll changes by itself when they come. Other networks: nothing.
      */
     @Throws(EngineException::class)override fun `refreshPoll`(`roomId`: kotlin.String, `pollEventId`: kotlin.String)
         = 
@@ -9812,6 +10025,24 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     uniffiRustCallWithError(EngineException) { _status ->
     UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_send_gif(
         it, FfiConverterString.lower(`roomId`),FfiConverterString.lower(`path`),FfiConverterLong.lower(`durationMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Shares a live location for `minutes` (Telegram; WhatsApp shares one only from the phone
+     * it runs on, not from a linked device). Returns its event ID; [Engine::move_live_location]
+     * moves it, [Engine::stop_live_location] ends it.
+     */
+    @Throws(EngineException::class)override fun `sendLiveLocation`(`roomId`: kotlin.String, `lat`: kotlin.Double, `lon`: kotlin.Double, `minutes`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_send_live_location(
+        it, FfiConverterString.lower(`roomId`),FfiConverterDouble.lower(`lat`),FfiConverterDouble.lower(`lon`),FfiConverterUInt.lower(`minutes`),_status)
 }
     }
     )
@@ -10162,6 +10393,21 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     uniffiRustCallWithError(EngineException) { _status ->
     UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_set_lab(
         it, FfiConverterString.lower(`name`),FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Link previews on or off for every network: off, none is made from this device and
+     * Telegram and Discord are asked not to make one either.
+     */override fun `setLinkPreviews`(`on`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_set_link_previews(
+        it, FfiConverterBoolean.lower(`on`),_status)
 }
     }
     
@@ -10885,6 +11131,21 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Ends a live location shared here (where it last was).
+     */
+    @Throws(EngineException::class)override fun `stopLiveLocation`(`roomId`: kotlin.String, `eventId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_stop_live_location(
+        it, FfiConverterString.lower(`roomId`),FfiConverterString.lower(`eventId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Every account that is logged in, as a target of a story: `[{network, network_name,
      * login_id, name, default, supported, photo, video, text, music, mentions, close_friends,
      * reason}]`. `text`: a story of text alone (the others take a picture of the text).
@@ -11279,6 +11540,71 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     uniffiRustCallWithError(EngineException) { _status ->
     UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_wait_login(
         it, FfiConverterString.lower(`sessionId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Answers a WhatsApp business message with its answer number `index` (of its
+     * "com.omnichat.wa_answers"). Returns the answer's event ID.
+     */
+    @Throws(EngineException::class)override fun `whatsappAnswerBusiness`(`roomId`: kotlin.String, `eventId`: kotlin.String, `index`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_whatsapp_answer_business(
+        it, FfiConverterString.lower(`roomId`),FfiConverterString.lower(`eventId`),FfiConverterUInt.lower(`index`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Answers a WhatsApp event: "going", "not_going" or "maybe".
+     */
+    @Throws(EngineException::class)override fun `whatsappAnswerEvent`(`roomId`: kotlin.String, `eventId`: kotlin.String, `answer`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_whatsapp_answer_event(
+        it, FfiConverterString.lower(`roomId`),FfiConverterString.lower(`eventId`),FfiConverterString.lower(`answer`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Creates a WhatsApp event in a chat (times in ms, 0 for none; `as_call`: a call event).
+     * Returns the message's event ID at once; it is sent in the background.
+     */
+    @Throws(EngineException::class)override fun `whatsappSendEvent`(`roomId`: kotlin.String, `name`: kotlin.String, `description`: kotlin.String, `startMs`: kotlin.Long, `endMs`: kotlin.Long, `place`: kotlin.String, `asCall`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_whatsapp_send_event(
+        it, FfiConverterString.lower(`roomId`),FfiConverterString.lower(`name`),FfiConverterString.lower(`description`),FfiConverterLong.lower(`startMs`),FfiConverterLong.lower(`endMs`),FfiConverterString.lower(`place`),FfiConverterBoolean.lower(`asCall`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Sends a chat an invite card to a WhatsApp group (`group_room_id`) the user can invite to.
+     */
+    @Throws(EngineException::class)override fun `whatsappSendGroupInvite`(`roomId`: kotlin.String, `groupRoomId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_whatsapp_send_group_invite(
+        it, FfiConverterString.lower(`roomId`),FfiConverterString.lower(`groupRoomId`),_status)
 }
     }
     )

@@ -31,6 +31,16 @@ impl Signal {
         self.want_profile(aci);
     }
 
+    /// A profile key from a group's state: taken only when none is known for the person. The
+    /// group server keeps the key a member last gave the group, which can be older than the one
+    /// their own messages carry, and the older key no longer opens their profile.
+    pub(super) fn learn_profile_key_if_missing(&self, aci: &str, key: &[u8]) {
+        if self.store.contact(aci)["pk"].as_str().is_some_and(|k| !k.is_empty()) {
+            return;
+        }
+        self.learn_profile_key(aci, key);
+    }
+
     /// Reads a person's profile in the background (when their profile key is known).
     pub(super) fn want_profile(&self, aci: &str) {
         let c = self.store.contact(aci);

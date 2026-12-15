@@ -25,14 +25,27 @@ use crate::inbox::{Inbox, ME, NewMessage, now_ms};
 use crate::tg_format::{self, Ent, Kind};
 use crate::tg_session::FileSession;
 
+/// Waits between failed connections to a data centre.
+pub(crate) mod backoff;
 mod call;
 /// Groups, topics, polls, blocking, deleting chats, timers.
 pub(crate) mod groups;
 mod read_sync;
+/// Muted, pinned and archived, both ways (chat_state.rs).
+mod chat_state;
 /// Connections the server no longer knows as initialised (CONNECTION_NOT_INITED).
 mod reinit;
 /// A sticker's whole pack, for the sticker picker.
 mod stickers;
+/// Stickers, voice waveforms and photos sent as Telegram's apps send them.
+mod send_media;
+/// Why Telegram refused a message, in plain words.
+mod send_error;
+/// Service messages as the chat's system lines.
+mod service;
+/// Finding people: phone numbers, IDs, usernames, contacts, search.
+mod people;
+use send_error::send_err;
 /// Stories posted on the user's own profile.
 pub(crate) mod story;
 /// The sound of calls (tgcalls InstanceV2Impl: signalling, ICE, DTLS-SRTP, Opus).
@@ -416,11 +429,13 @@ pub struct Tg {
     /// Held while a connection starts: two callers at once must not each start one on the
     /// same session file.
     starting: Arc<Mutex<()>>,
+    /// DCs that failed to connect lately, left alone for a while (backoff.rs).
+    dials: Arc<backoff::DialBackoff>,
 }
 
 impl Tg {
     pub fn new(inbox: Arc<Inbox>, dir: PathBuf, slot: u32) -> Self {
-        Self { inbox, dir, slot, inner: Arc::new(Mutex::new(Inner::default())), starting: Arc::default() }
+        Self { inbox, dir, slot, inner: Arc::new(Mutex::new(Inner::default())), starting: Arc::default(), dials: Arc::default() }
     }
 
     /// This account's setting key ("tg.me", "tg#2.me").
@@ -875,8 +890,10 @@ impl Tg {
             if let grammers_client::tl::enums::Dialog::Dialog(ref raw) = d.raw {
                 let mentions = raw.unread_mentions_count.max(0) as i64;
                 let unread = (raw.unread_count.max(0) as i64).max(mentions);
-                // "Marked as unread" on a device, or no longer.
+                // "Marked as unread" on a device, or no longer; pinned, muted, in the main list
+                // (not archived), as Telegram has them.
                 self.inbox.marked_unread_elsewhere(&room, raw.unread_mark);
+                self.inbox.chat_state_from_network(&room, &chat_state::NetChatState { unread_mark: None, ..chat_state::dialog_state(raw) }, false);
                 let changed = if unread == 0 {
                     // Read there: read here too, up to the last message.
                     self.inbox.unread_from_network(&room, 0, Some(0));
@@ -902,6 +919,8 @@ impl Tg {
                 break;
             }
         }
+        // The archive (folder 1), listed on its own.
+        self.load_archive(client).await;
         // Forums: their topics, each a chat under the group.
         for chat in forums {
             self.load_topics(&chat, None).await;
@@ -924,7 +943,7 @@ impl Tg {
             Some(topics) => client.invoke(&tl::functions::messages::GetForumTopicsById { peer: (&peer).into(), topics }).await,
             None => {
                 client
-                    .invoke(&tl::functions::messages::GetForumTopics { peer: (&peer).into(), q: None, offset_date: 0, offset_id: 0, offset_topic: 0, limit: 100 })
+                    .invoke(&tl::functions::messages::GetForumTopics { peer: (&peer).into(), q: None, icon_emoji_id: None, closed: None, offset_date: 0, offset_id: 0, offset_topic: 0, limit: 100 })
                     .await
             }
         };
@@ -961,13 +980,13 @@ impl Tg {
 
     /// A chat's picture (a person's profile photo or a group's), downloaded when it changed.
     async fn picture(&self, client: &Client, room: &str, peer: &Peer) {
-        let photo_id = match peer {
-            Peer::User(u) => u.photo().map(|p| p.photo_id),
-            Peer::Group(g) => g.photo().map(|p| p.photo_id),
-            Peer::Channel(c) => c.photo().map(|p| p.photo_id),
+        let (photo_id, dc) = match peer {
+            Peer::User(u) => u.photo().map(|p| (p.photo_id, p.dc_id)),
+            Peer::Group(g) => g.photo().map(|p| (p.photo_id, p.dc_id)),
+            Peer::Channel(c) => c.photo().map(|p| (p.photo_id, p.dc_id)),
             _ => None,
         }
-        .map(|id| id.to_string())
+        .map(|(id, dc)| (id.to_string(), dc))
         .unwrap_or_default();
         let key = format!("tg.pic.{room}");
         if self.inbox.setting(&key).as_deref() == Some(photo_id.as_str()) {
@@ -976,11 +995,17 @@ impl Tg {
         let uid = matches!(peer, Peer::User(_)).then(|| Inbox::user_id(NET, &remote_id(peer.id())));
         let mut uri = String::new();
         if !photo_id.is_empty() {
+            // Its DC failed lately: the picture is fetched at a later sync, not dialed again now.
+            if !self.dials.delay(dc, std::time::Instant::now()).is_zero() {
+                return;
+            }
             let Ok(Some(photo)) = peer.photo(false).await else { return };
             let mut it = client.iter_download(&photo);
             let mut data = vec![];
             loop {
-                match it.next().await {
+                let next = it.next().await;
+                self.dials.outcome(dc, &next);
+                match next {
                     Ok(Some(chunk)) => data.extend(chunk),
                     Ok(None) => break,
                     Err(e) => {
@@ -1040,6 +1065,8 @@ impl Tg {
     async fn receive(&self, client: Client, updates: tokio::sync::mpsc::Receiver<grammers_client::session::updates::UpdatesLike>, session: Arc<FileSession>) {
         let Ok(mut stream) = client.stream_updates(updates, UpdatesConfiguration { catch_up: true }).await else { return };
         let mut failing = false;
+        // Errors in a row: the waits between tries grow (backoff.rs).
+        let mut fails = 0u32;
         loop {
             let next = stream.next().await;
             // Logged out (or connected again with a new session): this loop ends with its own.
@@ -1050,6 +1077,7 @@ impl Tg {
             if next.is_ok() && failing {
                 // Updates flow again after an error: connected again.
                 failing = false;
+                fails = 0;
                 {
                     let mut i = self.lock();
                     i.connected = true;
@@ -1122,15 +1150,30 @@ impl Tg {
                 }
                 Ok(Update::Raw(r)) => self.on_raw(&r.raw),
                 Ok(_) => {}
+                // The session was ended from another device (or the account deleted): every
+                // call fails the same way from now on, so the loop stops rather than asking
+                // again forever, and the account shows as logged out.
+                Err(e) if signed_out_already(&e) => {
+                    log::warn!("telegram: logged out by Telegram ({e})");
+                    {
+                        let mut i = self.lock();
+                        i.connected = false;
+                        i.error = "logged out".into();
+                    }
+                    self.inbox.set_setting(&self.skey("me"), "");
+                    self.changed();
+                    break;
+                }
                 Err(e) => {
                     failing = true;
+                    fails = fails.saturating_add(1);
                     {
                         let mut i = self.lock();
                         i.connected = false;
                         i.error = e.to_string();
                     }
                     self.changed();
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    tokio::time::sleep(backoff::updates_wait(fails)).await;
                 }
             }
         }
@@ -1145,10 +1188,23 @@ impl Tg {
             self.apply_own_read(read);
             return;
         }
+        // Muted, pinned or archived on another device: see chat_state.rs.
+        if let Some(changes) = chat_state::state_change(u) {
+            self.apply_state(changes);
+            return;
+        }
         match u {
             U::ReadHistoryOutbox(r) => {
                 let remote = remote_id(PeerId::from(r.peer.clone()));
                 if let Some(room) = self.room_of_remote(&remote) {
+                    self.inbox.receipt(NET, &room, &remote, &r.max_id.to_string(), now_ms());
+                }
+            }
+            // Supergroups and channels: read up to there by someone (Telegram doesn't say who).
+            // The message may be in one of the forum's topics.
+            U::ReadChannelOutbox(r) => {
+                let remote = format!("-100{}", r.channel_id);
+                if let Some(room) = self.room_with_message(&remote, r.max_id).or_else(|| self.room_of_remote(&remote)) {
                     self.inbox.receipt(NET, &room, &remote, &r.max_id.to_string(), now_ms());
                 }
             }
@@ -1244,6 +1300,10 @@ impl Tg {
         let text = m.text().to_string();
         let remote = remote_id(m.peer_id());
         let later = |mime: &str, name: &str| self.inbox.media_later(room, &json!({ "type": "tg", "peer": remote, "msg": m.id(), "mime": mime, "name": name }));
+        // A service message: the chat's system line (who joined, a new name, a pin…).
+        if let tl::enums::Message::Service(x) = &m.raw {
+            return service::notice(&x.action, &m.sender_id().map(remote_id).unwrap_or_default(), &self.me().unwrap_or_default());
+        }
         let raw_media = match &m.raw {
             tl::enums::Message::Message(x) => x.media.as_ref(),
             _ => None,
@@ -1329,11 +1389,45 @@ impl Tg {
         if c["msgtype"] != "m.text" && !text.is_empty() && c["msgtype"] != "m.notice" {
             c["caption"] = json!(text);
         }
+        // Forwarded: a text gets the heading the other networks' forwards have ("Forwarded
+        // from Ana:"), a file the mark (its caption stays the person's own words).
+        if let tl::enums::Message::Message(x) = &m.raw
+            && let Some(tl::enums::MessageFwdHeader::Header(f)) = &x.fwd_from {
+                if c["msgtype"] == "m.text" {
+                    let from = self.forwarded_from(f);
+                    let rest = format!("\n{text}");
+                    match from {
+                        Some(name) => crate::said::mark_then(&mut c, "Forwarded from %1$s:", &[&name], &rest),
+                        None => crate::said::mark_then(&mut c, "Forwarded:", &[], &rest),
+                    }
+                    // The heading is the engine's: the formatting was for the text alone.
+                    if let Some(o) = c.as_object_mut() {
+                        o.remove("format");
+                        o.remove("formatted_body");
+                    }
+                }
+                c["com.omnichat.forwarded"] = json!(true);
+            }
         // A photo or video that destroys itself once seen (or after its time): view once here.
         if ttl.is_some() && matches!(c["msgtype"].as_str(), Some("m.image" | "m.video")) {
             c["com.omnichat.view_once"] = json!(if m.outgoing() { "sent" } else { "viewed" });
         }
         Some(c)
+    }
+
+    /// Who a forwarded message came from, when it is known here: the name it was forwarded
+    /// under (people who hide their account), else the person's or the channel's name.
+    fn forwarded_from(&self, f: &tl::types::MessageFwdHeader) -> Option<String> {
+        if let Some(n) = f.from_name.as_ref().filter(|n| !n.is_empty()) {
+            return Some(n.clone());
+        }
+        let remote = remote_id(PeerId::from(f.from_id.clone()?));
+        let name: Option<String> = if remote.starts_with('-') {
+            self.room_of_remote(&remote).and_then(|room| self.inbox.db().query_row("SELECT name FROM room WHERE room_id=?", [room], |r| r.get(0)).ok())
+        } else {
+            self.inbox.db().query_row("SELECT displayname FROM profile WHERE user_id=?", [Inbox::user_id(NET, &remote)], |r| r.get(0)).ok()
+        };
+        name.filter(|n| !n.is_empty())
     }
 
     fn store(&self, room: &str, m: &TgMessage, live: bool) {
@@ -1365,9 +1459,10 @@ impl Tg {
             remote_sender: if m.outgoing() { "" } else { &sender },
             mine: m.outgoing(),
             ts: m.date().as_millisecond(),
+            // A system line notifies no one (the call module rings for calls).
+            live: live && content["msgtype"] != "m.notice",
             content,
             status: "sent",
-            live,
         });
         // A mention of the user, counted once (a message seen again, as after a catch-up, isn't
         // new): a community with one shows in "All" until it is read.
@@ -1601,7 +1696,7 @@ impl Tg {
             let random_id = random_id();
             let updates = client
                 .invoke(&tl::functions::messages::SendMessage {
-                    no_webpage: false, silent: false, background: false, clear_draft: false, noforwards: false, update_stickersets_order: false,
+                    no_webpage: !crate::inbox::link_previews_on(&self.inbox), silent: false, background: false, clear_draft: false, noforwards: false, update_stickersets_order: false,
                     invert_media: false, allow_paid_floodskip: false,
                     peer: (&peer).into(),
                     reply_to: Some(reply_to(reply.unwrap_or(topic), (reply.is_some_and(|r| r != topic)).then_some(topic))),
@@ -1613,13 +1708,85 @@ impl Tg {
                     allow_paid_stars: None, suggested_post: None, rich_message: None,
                 })
                 .await
-                .map_err(err)?;
+                .map_err(send_err)?;
             return sent_id(&updates, random_id).map(|id| id.to_string()).ok_or_else(|| err("sent, but Telegram gave no message ID"));
         }
-        let msg = InputMessage::new().text(plain).reply_to(reply);
+        // Link previews off (privacy): Telegram is asked not to add one either.
+        let msg = InputMessage::new().text(plain).reply_to(reply).link_preview(crate::inbox::link_previews_on(&self.inbox));
         let msg = if ents.is_empty() { msg } else { msg.fmt_entities(tl_ents(&ents)) };
-        let m = client.send_message(peer, msg).await.map_err(err)?;
+        let m = client.send_message(peer, msg).await.map_err(send_err)?;
         Ok(m.id().to_string())
+    }
+
+    /// Shares a place as Telegram's own location (a venue when it has a name), not a link.
+    pub async fn send_location(&self, remote: &str, lat: f64, lon: f64, name: &str) -> R<String> {
+        let client = self.client()?;
+        let peer = self.peer(remote).await?;
+        let point = tl::enums::InputGeoPoint::Point(tl::types::InputGeoPoint { lat, long: lon, accuracy_radius: None });
+        let media: tl::enums::InputMedia = if name.trim().is_empty() {
+            tl::types::InputMediaGeoPoint { geo_point: point }.into()
+        } else {
+            tl::types::InputMediaVenue {
+                geo_point: point,
+                title: name.trim().to_string(),
+                address: String::new(),
+                provider: String::new(),
+                venue_id: String::new(),
+                venue_type: String::new(),
+            }
+            .into()
+        };
+        let msg = InputMessage::new().text("").media(media).reply_to(split_portal(remote).1);
+        let m = client.send_message(peer, msg).await.map_err(send_err)?;
+        Ok(m.id().to_string())
+    }
+
+    /// Shares a live location for `period_s` seconds (Telegram takes 60 s to a day); its
+    /// message then moves with [Tg::move_live_location].
+    pub async fn send_live_location(&self, remote: &str, lat: f64, lon: f64, period_s: i32) -> R<String> {
+        let client = self.client()?;
+        let peer = self.peer(remote).await?;
+        let media = tl::types::InputMediaGeoLive {
+            stopped: false,
+            geo_point: tl::enums::InputGeoPoint::Point(tl::types::InputGeoPoint { lat, long: lon, accuracy_radius: None }),
+            heading: None,
+            period: Some(period_s.clamp(60, 86_400)),
+            proximity_notification_radius: None,
+        };
+        let msg = InputMessage::new().text("").media(media).reply_to(split_portal(remote).1);
+        let m = client.send_message(peer, msg).await.map_err(send_err)?;
+        Ok(m.id().to_string())
+    }
+
+    /// A newer position of a live location shared here, or its end (`stop`).
+    pub async fn move_live_location(&self, remote: &str, id: i32, lat: f64, lon: f64, stop: bool) -> R<()> {
+        let client = self.client()?;
+        let peer = self.peer(remote).await?;
+        let media = tl::types::InputMediaGeoLive {
+            stopped: stop,
+            geo_point: tl::enums::InputGeoPoint::Point(tl::types::InputGeoPoint { lat, long: lon, accuracy_radius: None }),
+            heading: None,
+            period: None,
+            proximity_notification_radius: None,
+        };
+        client
+            .invoke(&tl::functions::messages::EditMessage {
+                no_webpage: false,
+                invert_media: false,
+                peer: (&peer).into(),
+                id,
+                message: None,
+                media: Some(media.into()),
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                quick_reply_shortcut_id: None,
+                rich_message: None,
+            })
+            .await
+            .map_err(send_err)?;
+        Ok(())
     }
 
     /// Tells the chat the user is typing (or stopped).
@@ -1635,30 +1802,47 @@ impl Tg {
         }
     }
 
-    /// Sends a file: as a photo, a voice note, or a document (video, audio, file); `view_once` makes a photo or a video one that is seen once (Telegram's
-    /// self-destructing media). In a forum topic, to the topic.
-    pub async fn send_file_once(&self, remote: &str, path: &str, caption: &str, kind: &str, duration_ms: i64, view_once: bool) -> R<String> {
+    /// Sends a file: as a photo, a voice note (with its `waveform`, values 0..100), or a
+    /// document (video, audio, file); `view_once` makes a photo or a video one that is seen once
+    /// (Telegram's self-destructing media). In a forum topic, to the topic. A photo Telegram
+    /// can't take as a photo (over 10 MB, odd size or format) goes as a file.
+    pub async fn send_file_once(&self, remote: &str, path: &str, caption: &str, kind: &str, duration_ms: i64, view_once: bool, waveform: &[u8]) -> R<String> {
         let client = self.client()?;
         let peer = self.peer(remote).await?;
         let up = client.upload_file(path).await.map_err(err)?;
-        let (plain, ents) = tg_format::from_markers(caption);
-        let msg = InputMessage::new().text(plain).reply_to(split_portal(remote).1);
-        let msg = if ents.is_empty() { msg } else { msg.fmt_entities(tl_ents(&ents)) };
-        // Before the media is set (grammers reads it then).
-        let msg = if view_once && matches!(kind, "photo" | "video") { msg.media_ttl(VIEW_ONCE_TTL) } else { msg };
-        let msg = match kind {
-            "photo" => msg.photo(up),
-            "voice" => msg.document(up).mime_type("audio/ogg").attribute(Attribute::Voice { duration: Duration::from_millis(duration_ms.max(0) as u64), waveform: None }),
-            // Played in the chat (not a file to download), as Telegram's apps send them.
-            "video" | "gif" => msg.document(up).mime_type(&crate::engine_send::mime_of(path)).attribute(Attribute::Video {
-                round_message: false, supports_streaming: true, duration: Duration::from_millis(duration_ms.max(0) as u64), w: 0, h: 0,
-            }),
-            "audio" => msg.document(up).mime_type(&crate::engine_send::mime_of(path)).attribute(Attribute::Audio {
-                duration: Duration::from_millis(duration_ms.max(0) as u64), title: None, performer: None,
-            }),
-            _ => msg.document(up),
+        let big = std::fs::metadata(path).map(|m| m.len() > send_media::PHOTO_MAX).unwrap_or(false);
+        let kind = if kind == "photo" && big && !view_once { "document" } else { kind };
+        let message = |kind: &str| {
+            let (plain, ents) = tg_format::from_markers(caption);
+            let msg = InputMessage::new().text(plain).reply_to(split_portal(remote).1);
+            let msg = if ents.is_empty() { msg } else { msg.fmt_entities(tl_ents(&ents)) };
+            // Before the media is set (grammers reads it then).
+            let msg = if view_once && matches!(kind, "photo" | "video") { msg.media_ttl(VIEW_ONCE_TTL) } else { msg };
+            let up = up.clone();
+            match kind {
+                "photo" => msg.photo(up),
+                "voice" => msg.document(up).mime_type("audio/ogg").attribute(Attribute::Voice {
+                    duration: Duration::from_millis(duration_ms.max(0) as u64),
+                    waveform: (!waveform.is_empty()).then(|| send_media::pack_waveform(waveform)),
+                }),
+                // Played in the chat (not a file to download), as Telegram's apps send them.
+                "video" | "gif" => msg.document(up).mime_type(&crate::engine_send::mime_of(path)).attribute(Attribute::Video {
+                    round_message: false, supports_streaming: true, duration: Duration::from_millis(duration_ms.max(0) as u64), w: 0, h: 0,
+                }),
+                "audio" => msg.document(up).mime_type(&crate::engine_send::mime_of(path)).attribute(Attribute::Audio {
+                    duration: Duration::from_millis(duration_ms.max(0) as u64), title: None, performer: None,
+                }),
+                _ => msg.document(up),
+            }
         };
-        let m = client.send_message(peer, msg).await.map_err(err)?;
+        let m = match client.send_message(peer, message(kind)).await {
+            Ok(m) => m,
+            Err(e) if kind == "photo" && !view_once && send_media::photo_refused(&e.to_string()) => {
+                log::info!("telegram: photo refused ({e}), sending it as a file");
+                client.send_message(peer, message("document")).await.map_err(send_err)?
+            }
+            Err(e) => return Err(send_err(e)),
+        };
         Ok(m.id().to_string())
     }
 
@@ -1668,13 +1852,16 @@ impl Tg {
         let (plain, ents) = tg_format::from_markers(text);
         let msg = InputMessage::new().text(plain);
         let msg = if ents.is_empty() { msg } else { msg.fmt_entities(tl_ents(&ents)) };
-        client.edit_message(peer, id.parse().map_err(err)?, msg).await.map_err(err)
+        match client.edit_message(peer, id.parse().map_err(err)?, msg).await {
+            Err(e) if send_error::not_modified(&e.to_string()) => Ok(()),
+            r => r.map_err(send_err),
+        }
     }
 
     pub async fn delete(&self, remote: &str, id: &str) -> R<()> {
         let client = self.client()?;
         let peer = self.peer(remote).await?;
-        client.delete_messages(peer, &[id.parse().map_err(err)?]).await.map(|_| ()).map_err(err)
+        client.delete_messages(peer, &[id.parse().map_err(err)?]).await.map(|_| ()).map_err(send_err)
     }
 
     pub async fn react(&self, remote: &str, id: &str, emoji: &str) -> R<()> {
@@ -1682,14 +1869,23 @@ impl Tg {
         let peer = self.peer(remote).await?;
         let id: i32 = id.parse().map_err(err)?;
         if emoji.is_empty() {
-            client.send_reactions(peer, id, grammers_client::message::InputReactions::remove()).await.map_err(err)
+            client.send_reactions(peer, id, grammers_client::message::InputReactions::remove()).await.map_err(send_err)
         } else {
-            client.send_reactions(peer, id, emoji).await.map_err(err)
+            client.send_reactions(peer, id, emoji).await.map_err(send_err)
         }
     }
 
     pub async fn mark_read(&self, remote: &str) {
         let (Ok(client), Ok(peer)) = (self.client(), self.peer(remote).await) else { return };
+        // The mentions and reactions of the chat (or topic) are read too, so Telegram's apps
+        // drop their "@" and heart badges, as the bridge does with its read receipts.
+        let top_msg_id = split_portal(remote).1;
+        if let Err(e) = client.invoke(&tl::functions::messages::ReadMentions { peer: (&peer).into(), top_msg_id }).await {
+            log::debug!("telegram read mentions: {e}");
+        }
+        if let Err(e) = client.invoke(&tl::functions::messages::ReadReactions { peer: (&peer).into(), top_msg_id, saved_peer_id: None }).await {
+            log::debug!("telegram read reactions: {e}");
+        }
         // A forum topic is read on its own (the group's other topics stay unread).
         if let (_, Some(topic)) = split_portal(remote) {
             let latest: i64 = self
@@ -1719,25 +1915,57 @@ impl Tg {
     /// A received file, fetched from Telegram into a temporary file (written part by part,
     /// never held whole in memory); the caller moves it into place.
     pub async fn download(&self, source: &Value) -> R<PathBuf> {
-        let client = self.client()?;
+        let client = self.ready_client()?;
         let peer = self.peer(source["peer"].as_str().unwrap_or_default()).await?;
         let id = source["msg"].as_i64().unwrap_or(0) as i32;
         let found = client.get_messages_by_id(peer, &[id]).await.map_err(err)?;
         let m = found.into_iter().flatten().next().ok_or_else(|| err("message not found"))?;
         let media = m.media().ok_or_else(|| err("no file in this message"))?;
         let tmp = self.dir.join(format!("tg-dl-{}-{}", id, now_ms()));
-        if let Err(e) = client.download_media(&media, &tmp).await {
+        // The user waits for this one: its DC's wait is waited out, not skipped.
+        let dc = media_dc(&media);
+        if let Some(dc) = dc {
+            self.dials.wait(dc).await;
+        }
+        let res = client.download_media(&media, &tmp).await;
+        if let Some(dc) = dc {
+            self.dials.outcome(dc, &res);
+        }
+        if let Err(e) = res {
             let _ = std::fs::remove_file(&tmp);
             return Err(err(e));
         }
         Ok(tmp)
     }
 
-    /// Opens a chat with a @username or a phone contact already known.
-    pub async fn resolve(&self, username: &str) -> R<String> {
-        let client = self.client()?;
-        let peer = client.resolve_username(username.trim_start_matches('@')).await.map_err(err)?.ok_or_else(|| err("no Telegram account with this username"))?;
-        Ok(self.room(&peer))
+    /// The client for a call the user waits for: when the account is logged in but its
+    /// connection isn't started yet (the app just opened), it is started and the call waits
+    /// for it, rather than failing with "not connected" (as the bridge's direct downloads wait
+    /// for the login while the client connects).
+    fn ready_client(&self) -> R<Client> {
+        match self.client() {
+            Ok(c) => Ok(c),
+            Err(_) if self.me().is_some() => self.start(),
+            Err(e) => Err(e),
+        }
+    }
+
+}
+
+/// The DC a message's file is kept on.
+fn media_dc(media: &Media) -> Option<i32> {
+    let doc_dc = |d: &grammers_client::media::Document| match &d.raw.document {
+        Some(tl::enums::Document::Document(x)) => Some(x.dc_id),
+        _ => None,
+    };
+    match media {
+        Media::Photo(p) => match &p.raw.photo {
+            Some(tl::enums::Photo::Photo(x)) => Some(x.dc_id),
+            _ => None,
+        },
+        Media::Document(d) => doc_dc(d),
+        Media::Sticker(s) => doc_dc(&s.document),
+        _ => None,
     }
 }
 
@@ -1787,6 +2015,42 @@ mod login_err_tests {
         assert_eq!(m("request error: rpc error 400: PHONE_NUMBER_INVALID caused by auth.sendCode"), "Enter the full number, with its country code.");
         assert_eq!(m("rpc error 420: FLOOD_WAIT (value: 60)"), "Too many tries. Wait a while, then try again.");
         assert_eq!(m("something else"), "something else");
+    }
+
+    #[test]
+    fn a_revoked_session_stops_the_update_loop() {
+        let rpc = |code: i32, name: &str| grammers_client::InvocationError::Rpc(grammers_mtsender::RpcError { code, name: name.into(), value: None, caused_by: None });
+        assert!(super::signed_out_already(&rpc(401, "AUTH_KEY_UNREGISTERED")));
+        assert!(super::signed_out_already(&rpc(401, "SESSION_REVOKED")));
+        assert!(!super::signed_out_already(&rpc(420, "FLOOD_WAIT")));
+        assert!(!super::signed_out_already(&grammers_client::InvocationError::Dropped("cut")));
+    }
+}
+
+#[cfg(test)]
+mod ready_tests {
+    use super::*;
+
+    struct Quiet;
+    impl crate::inbox::ChangeListener for Quiet {
+        fn on_change(&self, _: String) {}
+    }
+
+    #[tokio::test]
+    async fn a_download_waits_for_a_starting_connection_only_when_logged_in() {
+        let dir = std::env::temp_dir().join(format!("omni-tg-ready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let inbox = Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap());
+        let tg = Tg::new(inbox.clone(), dir.clone(), 0);
+        // Not logged in: nothing is started.
+        assert!(tg.ready_client().is_err());
+        assert!(!tg.has_client());
+        // Logged in but turned off in Mosaik: still nothing started behind the user's back.
+        inbox.set_setting(&tg.skey("me"), "42");
+        inbox.set_setting("paused", "[\"telegram\"]");
+        assert!(tg.ready_client().is_err());
+        assert!(!tg.has_client());
     }
 }
 

@@ -182,13 +182,17 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
         Column(Modifier.fillMaxWidth()) {
             // A free trial from a beta code: Premium until its end, no subscription to manage.
             // The welcome Premium and the days earned by inviting friends: no subscription either.
-            val gift = state.active && state.plan == "premium_gift"
+            val gift = state.active && (state.plan.endsWith("_gift") || state.christmas)
             val trial = state.active && (state.plan.endsWith("_trial") || gift)
-            val paying = state.active && !trial
+            val paying = state.subscription.isNotEmpty()
+            val billedTier = state.subscription.substringBefore('_').let {
+                if (it == "plus" || it == "privacy") it else "premium"
+            }
             val referral by app.omnichat.Referral.state.collectAsState()
             if (state.dev || state.active) Text(
                 when {
                     state.dev -> tr("Development build: everything is unlocked.")
+                    state.christmas -> tr("Christmas gift · Extra Privacy until %1\$s. Your analytics setting stays the same.", dateOf(state.expires))
                     gift -> tr("Free Premium until %1\$s (welcome and invitations). Nothing is charged afterwards: it simply ends.",
                         dateOf(if (referral.until > 0) referral.until / 1000 else state.expires))
                     trial -> tr("Free trial of %1\$s until %2\$s. Nothing is charged afterwards: it simply ends.", planName(state.plan), dateOf(state.expires))
@@ -273,11 +277,11 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
                     tr("Quick replies with a shortcut"),
                     tr("Follow-ups: who waits for you, who never answered"),
                 ),
-                current = paying && !state.dev && state.tier == "plus",
+                current = paying && !state.dev && billedTier == "plus",
                 action = when {
                     state.dev -> null
                     !paying -> ({ buy("plus_$period") })
-                    state.tier != "plus" && state.plan.endsWith(period) -> ({ change("plus_$period") })
+                    billedTier != "plus" && state.subscription.endsWith(period) -> ({ change("plus_$period") })
                     else -> null
                 },
                 actionLabel = if (paying) tr("Switch to Plus") else null,
@@ -303,15 +307,15 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
                     tr("Save photos, videos and stories"),
                     tr("Voice messages to text, on your phone"),
                 ),
-                current = paying && !state.dev && state.tier == "premium",
+                current = paying && !state.dev && billedTier == "premium",
                 action = when {
                     state.dev -> null
                     !paying -> ({ buy("premium_$period") })
-                    state.tier == "plus" -> ({ change("premium_$period") })
-                    state.tier == "privacy" && state.plan.endsWith(period) -> ({ change("premium_$period") })
+                    billedTier == "plus" -> ({ change("premium_$period") })
+                    billedTier == "privacy" && state.subscription.endsWith(period) -> ({ change("premium_$period") })
                     else -> null
                 },
-                actionLabel = if (!paying) null else if (state.tier == "privacy") tr("Switch to Premium") else tr("Upgrade to Premium"),
+                actionLabel = if (!paying) null else if (billedTier == "privacy") tr("Switch to Premium") else tr("Upgrade to Premium"),
                 busy = busy != null,
                 highlight = Upsell.focus != "plus" && Upsell.focus != "privacy",
             )
@@ -330,12 +334,12 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
                     tr("Scheduled clean-up of what stays on the phone"),
                     tr("Nothing collected; what was is deleted from our server"),
                 ),
-                current = paying && !state.dev && state.tier == "privacy",
+                current = paying && !state.dev && billedTier == "privacy",
                 action = when {
                     // Offered once the licence server sells it.
                     state.dev || privacy == null -> null
                     !paying -> ({ buy("privacy_$period") })
-                    state.tier != "privacy" -> ({ change("privacy_$period") })
+                    billedTier != "privacy" -> ({ change("privacy_$period") })
                     else -> null
                 },
                 actionLabel = if (paying) tr("Upgrade to Extra Privacy") else null,

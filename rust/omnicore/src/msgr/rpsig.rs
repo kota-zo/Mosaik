@@ -209,6 +209,106 @@ async fn io_loop(mut ws: dgw::Ws, mut rx: mpsc::UnboundedReceiver<Vec<u8>>, even
     }
 }
 
+/// Opens the signalling as the Android app does: an HTTP/2 POST to `url` whose request body
+/// carries our DGW frames and whose answer carries the server's (the app's DGW streams, seen in
+/// mautrix-meta, AGPL, facts only). Same messages and frames as the WebSocket; the server's data
+/// frames may be extended ones (`dgw::T_XDATA`) and may arrive cut between pieces.
+pub async fn open_http(client: &wreq::Client, url: &str, headers: &[(&'static str, String)], name: &'static str) -> Result<(Signaling, mpsc::UnboundedReceiver<Message>), String> {
+    let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    // An empty piece is `close`: the request body ends.
+    let body = futures_util::stream::unfold(rx, |mut rx| async move {
+        match rx.recv().await {
+            Some(b) if !b.is_empty() => Some((Ok::<_, std::io::Error>(b), rx)),
+            _ => None,
+        }
+    });
+    // The client's request timeout would cut a stream that lives for hours.
+    let mut rb = client.post(url).timeout(Duration::from_secs(24 * 3600)).body(wreq::Body::wrap_stream(body));
+    for (k, v) in headers {
+        rb = rb.header(*k, v.as_str());
+    }
+    tx.send(dgw::frame(dgw::T_OPEN, 0, b"{}")).map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(Duration::from_secs(20), rb.send()).await.map_err(|_| "no answer from the gateway".to_string())?.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("the gateway refused the stream (HTTP {})", resp.status().as_u16()));
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    // The stream's answer comes first: "200".
+    let opened = tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(chunk) = stream.next().await {
+            buf.extend_from_slice(&chunk.map_err(|e| e.to_string())?);
+            let (frames, used) = dgw::complete_frames(&buf);
+            let answer = frames.iter().find(|f| f.kind == dgw::T_OPEN).map(|f| f.body.to_vec());
+            buf.drain(..used);
+            if let Some(a) = answer {
+                let code = String::from_utf8_lossy(&a).trim_matches(|c| c == '"' || c == '{' || c == '}').to_string();
+                return if code.contains("200") { Ok(()) } else { Err(format!("stream refused ({code})")) };
+            }
+        }
+        Err("the gateway closed".to_string())
+    })
+    .await
+    .map_err(|_| "no answer to the stream request".to_string())?;
+    opened?;
+    let (events, events_rx) = mpsc::unbounded_channel();
+    let sig = Signaling { tx: tx.clone(), seq: Arc::new(AtomicU16::new(1)), unified: false, name, mqtt: false };
+    tokio::spawn(async move {
+        let mut ping = tokio::time::interval(Duration::from_secs(10));
+        ping.tick().await;
+        let mut last_rx = tokio::time::Instant::now();
+        let end: Result<(), String> = loop {
+            tokio::select! {
+                _ = ping.tick() => {
+                    if last_rx.elapsed() > SILENCE {
+                        break Err("no answer from the gateway".into());
+                    }
+                    if tx.send(vec![dgw::T_PING]).is_err() {
+                        break Ok(());
+                    }
+                }
+                chunk = stream.next() => {
+                    last_rx = tokio::time::Instant::now();
+                    let chunk = match chunk {
+                        Some(Ok(c)) => c,
+                        Some(Err(e)) => break Err(e.to_string()),
+                        None => break Ok(()),
+                    };
+                    buf.extend_from_slice(&chunk);
+                    let (frames, used) = dgw::complete_frames(&buf);
+                    for f in &frames {
+                        match f.kind {
+                            dgw::T_PING => { let _ = tx.send(vec![dgw::T_PONG]); }
+                            dgw::T_DATA | dgw::T_XDATA => {
+                                let Some((seq, want_ack, body)) = f.data() else { continue };
+                                if want_ack {
+                                    let _ = tx.send(dgw::ack(f.stream, seq));
+                                }
+                                match mw::unwrap(body) {
+                                    Ok(m) => {
+                                        log::info!("{name} call: ← {}", m.summary());
+                                        let _ = events.send(m);
+                                    }
+                                    Err(e) => log::info!("{name} call: data frame of {} bytes not read: {e}", body.len()),
+                                }
+                            }
+                            dgw::T_DRAIN | dgw::T_DEAUTH | dgw::T_END => log::info!("{name} call: the gateway ends the stream (frame {})", f.kind),
+                            _ => {}
+                        }
+                    }
+                    buf.drain(..used);
+                }
+            }
+        };
+        let _ = tx.send(Vec::new());
+        match end {
+            Ok(()) => log::info!("{name} call: signalling stream closed"),
+            Err(e) => log::warn!("{name} call: signalling stream ended: {e}"),
+        }
+    });
+    Ok((sig, events_rx))
+}
+
 /// An MQTT packet: its type and flags, the remaining length (varint), the body.
 pub fn mqtt_packet(type_flags: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![type_flags];

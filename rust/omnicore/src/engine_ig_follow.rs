@@ -40,11 +40,16 @@ pub(crate) fn statuses_out(v: &Value) -> serde_json::Map<String, Value> {
 /// Follows or unfollows someone as the profile's button does; `{following, requested,
 /// followed_by}` as Instagram has it after.
 pub(crate) async fn set_follow(ig: &crate::ig::Ig, user_id: &str, follow: bool) -> R<Value> {
-    let (doc, root) = if follow { (DOC_FOLLOW, "xdt_create_friendship") } else { (DOC_UNFOLLOW, "xdt_destroy_friendship") };
-    let vars = json!({ "target_user_id": user_id, "container_module": "profile", "nav_chain": NAV_CHAIN });
-    let v = ig.graphql(doc, vars).await?;
-    let f = v.pointer(&format!("/{root}/friendship_status")).ok_or_else(|| EngineError::msg("Instagram did not answer"))?;
-    let out = status_out(f);
+    let f = if let Some(n) = ig.native_api() {
+        // As the app: `friendships/create|destroy/{pk}/` (ig/native/profile.rs).
+        n.set_follow(user_id, follow).await?
+    } else {
+        let (doc, root) = if follow { (DOC_FOLLOW, "xdt_create_friendship") } else { (DOC_UNFOLLOW, "xdt_destroy_friendship") };
+        let vars = json!({ "target_user_id": user_id, "container_module": "profile", "nav_chain": NAV_CHAIN });
+        let v = ig.graphql(doc, vars).await?;
+        v.pointer(&format!("/{root}/friendship_status")).cloned().ok_or_else(|| EngineError::msg("Instagram did not answer"))?
+    };
+    let out = status_out(&f);
     let done = if follow { out["following"] == true || out["requested"] == true } else { out["following"] != true && out["requested"] != true };
     if !done {
         return Err(EngineError::msg(if follow { "Instagram did not follow this account" } else { "Instagram did not unfollow this account" }));

@@ -16,11 +16,11 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 /** Whether a message's plain text is read for markers: WhatsApp's, and one's own where the
  *  network turns them into its formatting when sending (shown so before the echo). */
 function markersIn(network: string, msg: Message): boolean {
-  return network === "whatsapp" || (msg.mine && (network === "telegram" || network === "discord"));
+  return network === "whatsapp" || (msg.mine && (network === "telegram" || network === "discord" || network === "signal"));
 }
 
 export function markersToHtml(text: string): string | null {
-  if (!/[*_~`|>]/.test(text)) return null;
+  if (!/[*_~`|>[\-.]/.test(text)) return null;
   let out = "";
   let rest = text;
   let any = false;
@@ -47,6 +47,20 @@ function lines(s: string): string {
   let out = "";
   let i = 0;
   while (i < ls.length) {
+    // "- x" and "1. x" lines: a list (the same rules as the engine's markers).
+    const first = listItem(ls[i]);
+    if (first) {
+      const numbered = first[0] !== null;
+      out += numbered ? (first[0] === 1 ? "<ol>" : `<ol start="${first[0]}">`) : "<ul>";
+      while (i < ls.length) {
+        const it = listItem(ls[i]);
+        if (!it || (it[0] !== null) !== numbered) break;
+        out += "<li>" + inline(it[1]) + "</li>";
+        i++;
+      }
+      out += numbered ? "</ol>" : "</ul>";
+      continue;
+    }
     if (ls[i].startsWith("> ") || ls[i] === ">") {
       out += "<blockquote>";
       let first = true;
@@ -68,12 +82,39 @@ function lines(s: string): string {
 
 const word = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
 
+/** "- x" or "3. x" at a line's start: [its number or null, the item]. */
+function listItem(line: string): [number | null, string] | null {
+  if (line.startsWith("- ") && line.slice(2).trim()) return [null, line.slice(2)];
+  const m = /^(\d{1,9})\. (.+)$/.exec(line);
+  return m && m[2].trim() ? [parseInt(m[1], 10), m[2]] : null;
+}
+
+/** "[label](https://…)" at `k`: the label, the address and where it ends. */
+function linkAt(s: string, k: number): [string, string, number] | null {
+  if (s[k] !== "[") return null;
+  const close = s.indexOf("](", k);
+  if (close < 0) return null;
+  const label = s.slice(k + 1, close);
+  if (!label.trim() || /[\[\]\n]/.test(label)) return null;
+  const end = s.indexOf(")", close + 2);
+  if (end < 0) return null;
+  const url = s.slice(close + 2, end);
+  if (!/^https?:\/\//i.test(url) || url.length <= 8 || /[ (]/.test(url)) return null;
+  return [label, url, end + 1];
+}
+
 function inline(s: string): string {
   let out = "";
   let k = 0;
   while (k < s.length) {
     const c = s[k];
     const prev = k > 0 ? s[k - 1] : undefined;
+    const ln = linkAt(s, k);
+    if (ln) {
+      out += `<a href="${esc(ln[1])}">` + inline(ln[0]) + "</a>";
+      k = ln[2];
+      continue;
+    }
     if (c === "`") {
       const e = s.indexOf("`", k + 1);
       if (e > k + 1) {

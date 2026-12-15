@@ -70,7 +70,7 @@ impl Msgr {
                 match rpsig::open(&rpsig::MESSENGER, &cookies, &me.ua(), &fbid, &device, region.as_deref()).await {
                     Ok((sig, mut rx)) => {
                         log::info!("messenger call: signalling connected");
-                        wait = Duration::from_secs(5);
+                        let opened = std::time::Instant::now();
                         me.lock().sig = Some(sig.clone());
                         loop {
                             tokio::select! {
@@ -87,6 +87,11 @@ impl Msgr {
                             }
                         }
                         me.lock().sig = None;
+                        // Only a connection that lasted starts the waits again: one that the
+                        // server drops right after opening must not be reopened every 5 s.
+                        if opened.elapsed() >= crate::messenger::LASTED {
+                            wait = Duration::from_secs(5);
+                        }
                     }
                     Err(e) => log::warn!("messenger call: signalling not connected: {e}"),
                 }

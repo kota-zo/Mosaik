@@ -95,8 +95,38 @@ pub enum Event {
     Undecryptable { id: String, chat: ChatId, sender_fbid: String, error: String },
     /// Delivery / read receipts from others (`kind`: "" = delivered, "read", "played"…).
     Receipt { chat: ChatId, sender_fbid: String, ids: Vec<String>, kind: String, timestamp_ms: i64 },
+    /// Someone is typing (or recording a voice message, `audio`) in a chat, or stopped.
+    Typing { chat: ChatId, sender_fbid: String, typing: bool, audio: bool },
     /// The server ended the session for good (device removed, CAT refused…).
     LoggedOut { reason: String },
+}
+
+/// A `<chatstate>` node (whatsmeow `handleChatState`): the chat, who, and whether they are
+/// typing (`composing`, `media="audio"` when recording) or stopped (`paused`). In a group the
+/// chat is `from` and the person `participant`.
+pub(super) fn chat_state(n: &NodeRef<'_>) -> Option<(ChatId, String, bool, bool)> {
+    let from = jid_attr(n, "from")?;
+    let is_group = from.server == Server::Group;
+    let sender = if is_group { jid_attr(n, "participant")? } else { from.clone() };
+    let [state] = children(n) else { return None };
+    let typing = match state.tag() {
+        "composing" => true,
+        "paused" => false,
+        _ => return None,
+    };
+    let audio = attr(state, "media").as_deref() == Some("audio");
+    Some((ChatId { jid: from.to_non_ad().to_string(), is_group }, sender.user.to_string(), typing, audio))
+}
+
+/// The `<chatstate>` node that says we type (or record, `audio`) in a chat, or stopped
+/// (whatsmeow `SendChatPresence`, MPL-2.0: the same node).
+pub(super) fn chat_state_node(chat: &ChatId, typing: bool, audio: bool) -> Node {
+    let state = if typing {
+        node("composing", if audio { vec![("media", "audio".into())] } else { vec![] }, None)
+    } else {
+        node("paused", vec![], None)
+    };
+    node("chatstate", vec![("to", chat.jid.clone())], kids(vec![state]))
 }
 
 /// What `fetch_page` reads from messenger.com.
@@ -330,6 +360,12 @@ impl E2ee {
     /// Opens (or creates) the encrypted-chat state of `fbid` under `dir`. A new device is
     /// generated, not yet registered, when none is stored.
     pub fn open(dir: &Path, fbid: &str) -> Result<Self> {
+        Self::open_as(dir, fbid, crate::client_id::Browser::current(crate::client_id::Platform::Linux))
+    }
+
+    /// [`Self::open`], its requests made as the account's browser (the one its page, its
+    /// Lightspeed socket and its ClientPayload name: one browser for the whole account).
+    pub fn open_as(dir: &Path, fbid: &str, browser: crate::client_id::Browser) -> Result<Self> {
         let db = Db::open(dir, fbid)?;
         let dev = match db.device() {
             Some(d) if d.fbid == fbid => d,
@@ -341,7 +377,7 @@ impl E2ee {
         };
         let signal = SignalStore::new(db.clone(), &dev);
         // Each request names the account's browser (its User-Agent and client hints).
-        let http = crate::chrome_net::client(crate::client_id::Browser::current(crate::client_id::Platform::Linux)).timeout(Duration::from_secs(40)).build()?;
+        let http = crate::chrome_net::client(browser).timeout(Duration::from_secs(40)).build()?;
         let mut r = [0u8; 4];
         let _ = getrandom::getrandom(&mut r);
         Ok(E2ee {
@@ -668,8 +704,11 @@ impl E2ee {
                 tokio::time::sleep(KEEPALIVE).await;
                 let ping = node("ping", vec![], None);
                 if me.iq("w:p", "get", None, kids(vec![ping])).await.is_err() {
-                    log::warn!("messenger e2ee: keepalive got no answer");
+                    // The socket is dead: it ends now (the caller opens a new one) rather than
+                    // after 90 s more of silence, during which nothing could come.
+                    log::warn!("messenger e2ee: keepalive got no answer, reconnecting");
                     *me.inner.out.lock().unwrap() = None;
+                    me.restart();
                     break;
                 }
             }
@@ -803,6 +842,13 @@ impl E2ee {
                 }
             }
             "call" => self.ack(n.get()),
+            "chatstate" => {
+                if let Some((chat, sender_fbid, typing, audio)) = chat_state(n.get())
+                    && sender_fbid != self.fbid()
+                {
+                    self.emit(Event::Typing { chat, sender_fbid, typing, audio });
+                }
+            }
             "xmlstreamend" => return Some(Err(anyhow!("the server ended the stream"))),
             _ => {}
         }
@@ -957,6 +1003,11 @@ impl E2ee {
             .then(|| kids(vec![node("list", vec![], kids(rest.iter().map(|i| node("item", vec![("id", i.clone())], None)).collect()))]))
             .flatten();
         self.send_node(&node("receipt", a, content))
+    }
+
+    /// Says we type (or record a voice message) in a chat, or stopped.
+    pub fn chat_presence(&self, chat: &ChatId, typing: bool, audio: bool) -> Result<()> {
+        self.send_node(&chat_state_node(chat, typing, audio))
     }
 
     /// Removes this device from the account (whatsmeow Logout, Messenger branch) and wipes
@@ -1240,6 +1291,31 @@ mod tests {
         assert_eq!(p.app_version, "302.0.1056273360");
         assert_eq!(parse_page(html, "").unwrap().fbid, "42");
         assert!(parse_page("<html>", "").is_err());
+    }
+
+    #[test]
+    fn chat_states_both_ways() {
+        use super::super::wire::marshal_node;
+        use whatsapp_rust::wacore_binary::marshal::unmarshal_packed_ref;
+        let state = |attrs: Vec<(&'static str, String)>, kid: Node| {
+            let b = marshal_node(&node("chatstate", attrs, kids(vec![kid])));
+            chat_state(&unmarshal_packed_ref(&b).unwrap())
+        };
+        let dm = state(vec![("from", "100@msgr".into())], node("composing", vec![], None)).unwrap();
+        assert_eq!(dm, (ChatId { jid: "100@msgr".into(), is_group: false }, "100".into(), true, false));
+        let group = state(vec![("from", "555@g.us".into()), ("participant", "300.0:2@msgr".into())], node("composing", vec![("media", "audio".into())], None)).unwrap();
+        assert_eq!(group, (ChatId { jid: "555@g.us".into(), is_group: true }, "300".into(), true, true));
+        let paused = state(vec![("from", "100.0:3@msgr".into())], node("paused", vec![], None)).unwrap();
+        assert_eq!((paused.0.jid.as_str(), paused.2), ("100@msgr", false));
+        assert!(state(vec![("from", "100@msgr".into())], node("gone", vec![], None)).is_none());
+
+        let sent = marshal_node(&chat_state_node(&ChatId { jid: "100@msgr".into(), is_group: false }, true, true));
+        let r = unmarshal_packed_ref(&sent).unwrap();
+        assert_eq!((r.tag(), attr(&r, "to").as_deref()), ("chatstate", Some("100@msgr")));
+        let kid = &children(&r)[0];
+        assert_eq!((kid.tag(), attr(kid, "media").as_deref()), ("composing", Some("audio")));
+        let sent = marshal_node(&chat_state_node(&ChatId { jid: "555@g.us".into(), is_group: true }, false, false));
+        assert_eq!(children(&unmarshal_packed_ref(&sent).unwrap())[0].tag(), "paused");
     }
 
     #[test]

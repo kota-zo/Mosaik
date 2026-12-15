@@ -135,20 +135,28 @@ pub async fn upload(http: &reqwest::Client, form: &serde_json::Value, blob: Vec<
     match cdn {
         3 => {
             use base64::Engine as _;
-            let meta = format!("filename {}", base64::engine::general_purpose::STANDARD.encode(&key));
+            // The form gives its own Upload-Metadata now: a second one made the CDN refuse
+            // the upload ("upload-metadata entries must have keys"). Ours only without it.
+            if !headers.contains_key("upload-metadata") {
+                let meta = format!("filename {}", base64::engine::general_purpose::STANDARD.encode(&key));
+                if let Ok(v) = reqwest::header::HeaderValue::from_str(&meta) {
+                    headers.insert("upload-metadata", v);
+                }
+            }
             let r = http
                 .post(location)
                 .headers(headers)
                 .header("Tus-Resumable", "1.0.0")
                 .header("Upload-Length", blob.len().to_string())
-                .header("Upload-Metadata", meta)
                 .header("Content-Type", "application/offset+octet-stream")
                 .body(blob)
                 .send()
                 .await
                 .map_err(|e| fail("tus", e.to_string()))?;
             if !r.status().is_success() {
-                return Err(fail("tus", format!("HTTP {}", r.status())));
+                let status = r.status();
+                let why: String = r.text().await.unwrap_or_default().chars().take(160).collect();
+                return Err(fail("tus", format!("HTTP {status} {why}")));
             }
         }
         _ => {

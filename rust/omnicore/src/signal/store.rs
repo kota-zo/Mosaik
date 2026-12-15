@@ -255,6 +255,15 @@ impl Store {
         self.get(&format!("contact.{aci}")).and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or(serde_json::Value::Null)
     }
 
+    /// Every person known here: (service ID, what is kept about them).
+    pub fn contacts(&self) -> Vec<(String, serde_json::Value)> {
+        let db = self.db();
+        let Ok(mut st) = db.prepare("SELECT substr(k, 9), v FROM kv WHERE k LIKE 'contact.%'") else { return vec![] };
+        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))
+            .map(|rows| rows.flatten().filter_map(|(id, v)| Some((id, serde_json::from_slice(&v).ok()?))).collect())
+            .unwrap_or_default()
+    }
+
     pub fn set_contact(&self, aci: &str, c: &serde_json::Value) {
         self.put(&format!("contact.{aci}"), c.to_string().as_bytes());
     }

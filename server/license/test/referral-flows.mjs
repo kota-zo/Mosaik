@@ -111,7 +111,9 @@ const stop = () => {
   rmSync(dir, { recursive: true, force: true })
 }
 process.on("exit", stop)
-await startWorker("main", PORT, `BOARD_PER_IP = "25"
+await startWorker("main", PORT, `CHRISTMAS = "on"
+CHRISTMAS_START = "2026-12-10T23:00:00Z"
+BOARD_PER_IP = "25"
 ORIGINS = "http://localhost:${PORT}"
 `)
 
@@ -127,12 +129,12 @@ async function call(path, body, now = T0, base = origin) {
 }
 function phone() { return { install: hex(16), device: hex(32) } }
 const welcome = (p, now = T0, extra = {}) => call("/welcome", { ...p, ...extra }, now)
-async function verifyToken(token, install) {
+async function verifyToken(token, install, plan = "premium_gift") {
   const [body, sig] = token.split(".")
   const ok = await crypto.subtle.verify({ name: "Ed25519" }, kp.publicKey, Buffer.from(sig, "base64url"), new TextEncoder().encode(body))
   assert.ok(ok, "token signature")
   const c = JSON.parse(Buffer.from(body, "base64url").toString())
-  assert.equal(c.p, "premium_gift")
+  assert.equal(c.p, plan)
   assert.equal(c.d, await deviceHash(install))
   return c
 }
@@ -148,6 +150,47 @@ async function check(name, fn) {
 }
 
 // ---- Journeys ----
+await check("Christmas reaches expired installs and protects offline phones without renewing spent days", async () => {
+  const end = Date.parse("2026-12-24T23:00:00Z")
+  const start = end - 14 * DAY
+  const spent = phone(), offline = phone()
+  await welcome(spent, start - 4 * DAY)
+  await welcome(offline, start - DAY / 2)
+  const r = await welcome(spent, start, { christmasPrivacy: true })
+  assert.equal((await verifyToken(r.body.token, spent.install, "privacy_christmas")).e, end / 1000)
+  assert.equal((await welcome(spent, end)).body.token, undefined)
+  assert.equal((await welcome(offline, end + DAY)).body.until, end + 2.5 * DAY)
+})
+
+await check("Christmas preserves welcome and referral days and shares the exact signed deadline", async () => {
+  const end = Date.parse("2026-12-24T23:00:00Z")
+  const start = end - 14 * DAY
+  const old = phone(), payer = phone(), friend = phone(), desktop = phone()
+  const modern = { christmasPrivacy: true }
+  const key = "PAYER-XXXXX-YYYYY-ZZZZZ"
+  await call("/__test/kv", { key: `lic:${key}`, value: { plan: "privacy_monthly", subscription: "sub_test", status: "active", periodEnd: T0 / 1000, devices: [{ id: await deviceHash(payer.install), seen: start }] } })
+  await welcome(old, start - DAY)
+  const legacy = await welcome(old, start)
+  assert.equal((await verifyToken(legacy.body.token, old.install)).e, end / 1000)
+  const code = legacy.body.code
+  for (const p of [old, friend, { ...payer, key }]) {
+    const r = await welcome(p, start + DAY, modern)
+    assert.equal((await verifyToken(r.body.token, p.install, "privacy_christmas")).e, end / 1000)
+  }
+  const invite = await call("/invite", { ...friend, ...modern, code }, start + DAY)
+  await verifyToken(invite.body.token, friend.install, "privacy_christmas")
+  await useThreeDays(friend, start + DAY)
+  const shared = await call("/welcome/share", { ...old, ...modern, to: desktop.install }, end - 1)
+  assert.equal((await verifyToken(shared.body.token, desktop.install, "privacy_christmas")).e, end / 1000)
+  for (const [p, days] of [[old, 7], [friend, 10], [payer, 3]]) {
+    const last = await welcome(p, end - 1, modern)
+    await verifyToken(last.body.token, p.install, "privacy_christmas")
+    const r = await welcome(p, end, modern)
+    assert.equal(r.body.stockDays, days)
+    assert.equal((await verifyToken(r.body.token, p.install)).e, (end + days * DAY) / 1000)
+  }
+})
+
 const A = phone()
 let codeA
 await check("a new phone gets 3 days of Premium, with a signed token", async () => {
@@ -532,6 +575,29 @@ await check("Turnstile on: a ticket works once, for its own code, before it expi
   const forged = t.replace(/.$/, c => (c === "A" ? "B" : "A"))
   assert.equal((await call2("/invite", { ...H, code, ticket: forged })).status, 428, "forged")
   assert.equal((await call2("/welcome", R)).body.pending, 1)
+})
+
+await check("the given Premium shared with the owner's other devices: a token for each, two devices at most, a silent one makes room", async () => {
+  const TS = Date.UTC(2027, 8, 1, 12)
+  const P = phone()
+  assert.equal((await welcome(P, TS)).status, 200)
+  const pc1 = hex(16), pc2 = hex(16), pc3 = hex(16)
+  const share = (to, now = TS, p = P) => call("/welcome/share", { install: p.install, device: p.device, to }, now)
+  const a = await share(pc1)
+  assert.equal(a.status, 200, JSON.stringify(a.body))
+  const c = await verifyToken(a.body.token, pc1)
+  assert.equal(c.e, Math.floor((TS + 3 * DAY) / 1000), "the phone's own days, no more")
+  assert.equal((await share(pc1)).status, 200, "asked again: the same device")
+  assert.equal((await share(pc2)).status, 200)
+  assert.equal((await share(pc3)).status, 429, "a third device")
+  // Only an install seen with that phone can share its days (a device hash alone is not enough).
+  assert.equal((await call("/welcome/share", { install: hex(16), device: P.device, to: pc3 }, TS)).status, 404)
+  assert.equal((await share(P.install)).status, 400, "with itself")
+  // pc2 keeps asking, pc1 goes silent for a month: pc3 takes pc1's place.
+  assert.equal((await share(pc2, TS + 20 * DAY)).status, 200)
+  assert.equal((await share(pc3, TS + 31 * DAY)).status, 200)
+  // No days left: no token.
+  assert.deepEqual((await share(pc2, TS + 40 * DAY)).body, {})
 })
 
 if (process.exitCode) console.log("\n--- wrangler log (end) ---\n" + log.slice(-4000))

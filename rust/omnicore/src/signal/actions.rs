@@ -195,6 +195,35 @@ impl Signal {
         Ok(())
     }
 
+    /// Opens (making it if needed) the one-to-one chat with someone: by their Signal ID (the
+    /// app's "@signal_<id>:…", "PNI:<uuid>" or the bare UUID), or by the phone number of a
+    /// person known here (contacts synced from the phone, people written with). Numbers of
+    /// people not known here would need Signal's contact discovery service, not done yet.
+    pub fn start_chat(&self, who: &str) -> Res<String> {
+        let who = who.trim();
+        let id = who.strip_prefix("@signal_").and_then(|r| r.split(':').next()).unwrap_or(who);
+        let id = match id.strip_prefix("PNI_") {
+            Some(u) => format!("PNI:{u}"),
+            None => id.to_string(),
+        };
+        let peer = if let Some(sid) = super::zkgroup::ServiceId::parse(&id) {
+            sid.text()
+        } else {
+            let digits: String = who.trim_start_matches("tel:").chars().filter(char::is_ascii_digit).collect();
+            if digits.len() < 5 {
+                return Err("This isn't a Signal user.".into());
+            }
+            self.store
+                .contacts()
+                .into_iter()
+                .find(|(_, c)| c["number"].as_str().is_some_and(|n| n.chars().filter(char::is_ascii_digit).collect::<String>() == digits))
+                .map(|(aci, _)| aci)
+                .ok_or("This number isn't one of your Signal contacts.")?
+        };
+        // Our own ID opens Note to Self, as on the phone.
+        self.dm_room(&peer).ok_or_else(|| "Signal isn't connected right now.".to_string())
+    }
+
     /// A chat's newest messages (author, sent time), as a deletion of it points at them.
     pub fn newest_of(&self, room: &str) -> Vec<(String, u64)> {
         let db = self.inbox.db();

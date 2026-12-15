@@ -255,7 +255,7 @@ object Shield {
 
     /** With the plan, nothing is collected, and what was is deleted from Mosaik's server (once; again until it worked). */
     suspend fun eraseCollected(context: Context, repo: Repo) {
-        if (!unlocked) return
+        if (!Premium.state.value.privateAnalytics) return
         Analytics.drop()
         // A development build has no plan on the server.
         if (Premium.state.value.dev) return

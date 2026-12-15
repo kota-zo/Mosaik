@@ -105,6 +105,71 @@ struct Checkpoint {
     versions: BTreeMap<String, i64>,
     #[serde(default)]
     pending: BTreeMap<String, PendingRoom>,
+    /// The feed's older chats were asked for, page by page, down to the oldest. Snapchat's
+    /// sync only gives the newest chats; its own client asks for the older ones
+    /// (`QueryConversations`) as the list scrolls, so without this walk the chats past the
+    /// first page were never listed. A checkpoint saved before it has `false`: its feed is
+    /// read again from the start once (see [Checkpoint::resume]).
+    #[serde(default)]
+    walked: bool,
+}
+
+impl Checkpoint {
+    /// A saved checkpoint as the sync goes on from it: one whose feed was never walked down to
+    /// its oldest chat (saved by an earlier version) starts the feed again, so the walk begins
+    /// from its first page. The chats' versions stay, so their messages aren't read again.
+    fn resume(mut self) -> Self {
+        if !self.walked && self.oldest.is_none() && self.cursor.is_some() {
+            log::info!("snapchat feed: older chats never asked for; the feed is read again from its first page");
+            self.cursor = None;
+        }
+        self
+    }
+
+    /// The chats' versions sent with the feed request: none for a first page (as at login).
+    fn feed_versions(&self) -> Vec<(&str, i64)> {
+        if self.cursor.is_none() {
+            return Vec::new();
+        }
+        self.versions.iter().map(|(k, v)| (k.as_str(), *v)).collect()
+    }
+}
+
+/// Where the feed goes after a page: the marker of the older page to ask for next (`None`:
+/// nothing more to ask), and whether the walk down to the oldest chat is done. `asked_older`
+/// is the marker the page was asked with (a `QueryConversations` page), `None` for a sync page.
+///
+/// A sync page asks for older chats while Snapchat says it is incomplete, and once after the
+/// feed's first page (or a reset) even when it doesn't: that page holds only the newest chats.
+/// An older page goes on until Snapchat says there are no more, the page is empty, or its
+/// marker doesn't move back (never asked again in a loop: the walk ends there).
+pub(crate) fn feed_next(asked_older: Option<&(i64, String)>, walked: bool, page: &SyncPage) -> (Option<(i64, String)>, bool) {
+    let marker = page.last_conversation.clone().or_else(|| wire::oldest_entry(&page.conversations));
+    match asked_older {
+        Some(prev) => {
+            if !page.incomplete {
+                return (None, true);
+            }
+            match marker {
+                Some(m) if m != *prev && m.0 <= prev.0 => (Some(m), walked),
+                _ => {
+                    log::warn!("snapchat feed: an older page without a marker further back; the walk ends there");
+                    (None, true)
+                }
+            }
+        }
+        None => {
+            let walked = walked && !page.reset_feed;
+            if !page.incomplete && walked {
+                return (None, true);
+            }
+            match marker {
+                Some(m) => (Some(m), walked),
+                // Nothing to start from: an empty feed has nothing older either.
+                None => (None, walked || !page.incomplete),
+            }
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -149,6 +214,36 @@ const REENCRYPT_AGAIN_MS: i64 = 10 * 60 * 1000;
 /// Whether a message may be asked for again, from when and how often it was asked before.
 pub(crate) fn reencrypt_due(asked: Option<(i64, u32)>, now_ms: i64) -> bool {
     asked.is_none_or(|(at, tries)| tries < REENCRYPT_TRIES && now_ms - at >= REENCRYPT_AGAIN_MS)
+}
+
+/// The re-encryption requests to send: per chat, the conversation version to send them at
+/// (from `version`, which must be the one the sync just read: a write at an older version is
+/// refused by Snapchat) and its message IDs in order, ten at most per request. Each message is
+/// asked for only when due (see [reencrypt_due]), and noted as asked.
+pub(crate) fn reencrypt_plan(
+    pending: Vec<(String, i64)>,
+    asked: &mut HashMap<(String, i64), (i64, u32)>,
+    now_ms: i64,
+    version: impl Fn(&str) -> i64,
+) -> Vec<(String, i64, Vec<Vec<i64>>)> {
+    let mut by_portal: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for (portal, msg_id) in pending {
+        let key = (portal.clone(), msg_id);
+        let before = asked.get(&key).copied();
+        if reencrypt_due(before, now_ms) {
+            asked.insert(key, (now_ms, before.map_or(1, |(_, n)| n + 1)));
+            by_portal.entry(portal).or_default().push(msg_id);
+        }
+    }
+    by_portal
+        .into_iter()
+        .map(|(portal, mut ids)| {
+            ids.sort_unstable();
+            ids.dedup();
+            let v = version(&portal);
+            (portal, v, ids.chunks(10).map(<[i64]>::to_vec).collect())
+        })
+        .collect()
 }
 
 /// A message sent well after our key was registered (half an hour, for the senders' devices to
@@ -312,42 +407,37 @@ impl Snap {
     /// encrypted before our key was registered. Groups up to 10 messages per conversation per RPC
     /// so the user's phone or sender adds an `OverrideEncryptorInfo` entry for our 5-byte
     /// uncompressed key ID.
-    async fn request_reencrypt(&self, http: &wreq::Client, access: &Access, pending: Vec<(String, i64)>) {
+    async fn request_reencrypt(&self, http: &wreq::Client, access: &Access, pending: Vec<(String, i64)>, fresh: &BTreeMap<String, i64>) {
         let Some(id) = self.fidelius_snapshot() else { return };
         if id.registered_at_ms <= 0 || pending.is_empty() || self.key_elsewhere() {
             return;
         }
         let key_id = *id.primary_key_id();
         let now = crate::inbox::now_ms();
-        let mut by_portal: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-        {
+        let plan = {
             let mut asked = self.reencrypt_requested.lock().unwrap();
-            for (portal, msg_id) in pending {
-                let key = (portal.clone(), msg_id);
-                let before = asked.get(&key).copied();
-                if reencrypt_due(before, now) {
-                    asked.insert(key, (now, before.map_or(1, |(_, n)| n + 1)));
-                    by_portal.entry(portal).or_default().push(msg_id);
-                }
-            }
-        }
-        for (portal, mut msg_ids) in by_portal {
-            msg_ids.sort_unstable();
-            msg_ids.dedup();
-            let mut version = self.version_of(&access.me, &portal);
-            for chunk in msg_ids.chunks(10) {
-                if let Ok(body) = fidelius::batch_reencryption_init_request(&key_id, &portal, version, chunk) {
+            reencrypt_plan(pending, &mut asked, now, |portal| {
+                self.version_of(&access.me, portal).max(fresh.get(portal).copied().unwrap_or(0))
+            })
+        };
+        for (portal, mut version, chunks) in plan {
+            for chunk in chunks {
+                if let Ok(body) = fidelius::batch_reencryption_init_request(&key_id, &portal, version, &chunk) {
                     match transport::rpc(http, access, Endpoint::BatchUpdateMessages, body).await {
                         Ok(r) => {
-                            if let Some(new_ver) = fidelius::batch_reencryption_new_version(&r) {
+                            let back = fidelius::batch_reencryption_new_version(&r);
+                            // The version sent and the one back (numbers only), to tell from
+                            // the log whether Snapchat took the request at the version sent.
+                            log::info!(
+                                "snapchat fidelius: batch re-encryption asked for {} messages at version {version} ({} B back, version back {})",
+                                chunk.len(),
+                                r.len(),
+                                back.map_or_else(|| "none".to_string(), |v| v.to_string()),
+                            );
+                            if let Some(new_ver) = back {
                                 version = new_ver;
                                 self.write_versions.lock().unwrap().insert(portal.clone(), new_ver);
                             }
-                            log::info!(
-                                "snapchat fidelius: batch re-encryption asked for {} messages ({} B back)",
-                                chunk.len(),
-                                r.len(),
-                            );
                         }
                         Err(e) => {
                             log::warn!("snapchat fidelius: batch re-encryption request refused: {e}");
@@ -478,9 +568,10 @@ impl Snap {
             before.saturating_sub(after),
             after,
         );
+        fidelius::log_misses("stored");
         self.watch_key(&unreadable);
         if !reencrypt_all.is_empty() {
-            self.request_reencrypt(http, access, reencrypt_all).await;
+            self.request_reencrypt(http, access, reencrypt_all, &BTreeMap::new()).await;
         }
     }
 
@@ -958,8 +1049,9 @@ impl Snap {
         let reencrypt: Vec<(String, i64)> = unreadable.iter().map(|(c, m, _)| (c.clone(), *m)).collect();
         let count = page.messages.len();
         self.apply(&access.me, page, false).map_err(|e| e.to_string())?;
+        fidelius::log_misses("chat window");
         if !reencrypt.is_empty() {
-            self.request_reencrypt(&http, &access, reencrypt).await;
+            self.request_reencrypt(&http, &access, reencrypt, &BTreeMap::new()).await;
         }
         Ok(count)
     }
@@ -1032,8 +1124,10 @@ impl Snap {
         // A freshly verified login fetched a baseline, irrespective of the saved cursor.
         if first.is_some() {
             checkpoint = Checkpoint::default();
+        } else {
+            checkpoint = checkpoint.resume();
         }
-        let mut delay = 5;
+        let mut backoff = crate::client_id::Backoff::new(Duration::from_secs(5), Duration::from_secs(300));
         let mut renewed_after_denial = false;
         let mut recovered_encrypted = false;
         loop {
@@ -1064,9 +1158,9 @@ impl Snap {
             let wait = match step {
                 Ok(more) => {
                     self.state(epoch, "CONNECTED");
-                    delay = 5;
+                    backoff.ok();
                     renewed_after_denial = false;
-                    if more { 1 } else { 4 }
+                    crate::client_id::jitter(Duration::from_secs(if more { 1 } else { 4 }), 0.2)
                 }
                 Err(Error::Auth) if auth.is_some() && !renewed_after_denial => {
                     auth = None;
@@ -1079,16 +1173,14 @@ impl Snap {
                 }
                 Err(err) => {
                     self.state(epoch, "TRANSIENT_DISCONNECT");
-                    let sleep = if let Error::Limited(s) = err {
-                        s.max(delay)
-                    } else {
-                        delay
-                    };
-                    delay = (delay * 2).min(300);
-                    sleep
+                    // Jitter the local delay only. Retry-After is a minimum.
+                    match err {
+                        Error::Limited(seconds) => backoff.fail_after(Some(Duration::from_secs(seconds))),
+                        _ => backoff.fail(),
+                    }
                 }
             };
-            tokio::time::sleep(crate::client_id::jitter(Duration::from_secs(wait.min(86400)), 0.2)).await;
+            tokio::time::sleep(wait).await;
         }
     }
 
@@ -1206,10 +1298,6 @@ impl Snap {
             }
             deltas.push(delta);
         }
-        self.watch_key(&unreadable);
-        if !reencrypt_needed.is_empty() {
-            self.request_reencrypt(http, access, reencrypt_needed).await;
-        }
         // Profile lookup is optional; a missing display name must not discard a message.
         // Our own username too, once: the account's name in the app's settings.
         let my_key = format!("snap.username.{me}");
@@ -1228,34 +1316,42 @@ impl Snap {
                 Err(_) => break,
             }
         }
-        let more = page.incomplete;
+        if page.failed_entries > 0 {
+            log::warn!("snapchat feed: {} chat(s) of the feed could not be read; skipped", page.failed_entries);
+        }
+        // An older page may come without a token of its own: the sync's stays.
         let cursor = page
             .sync_token
             .as_ref()
             .filter(|v| !v.is_empty())
             .cloned()
+            .or_else(|| checkpoint.cursor.clone())
             .ok_or(Error::Protocol("Missing Snapchat sync cursor."))?;
-        let oldest = if more {
-            let marker = page
-                .last_conversation
-                .clone()
-                .ok_or(Error::Protocol("Missing Snapchat page marker."))?;
-            if checkpoint
-                .oldest
-                .as_ref()
-                .is_some_and(|prev| prev == &marker || prev.0 < marker.0)
-            {
-                return Err(Error::Protocol("Snapchat pagination made no progress."));
-            }
-            Some(marker)
-        } else {
-            None
-        };
+        let asked_older = checkpoint.oldest.as_ref();
+        let (oldest, walked) = feed_next(asked_older, checkpoint.walked, &page);
+        // Counts only, and only while the walk goes on (each sync would repeat it otherwise).
+        if asked_older.is_some() || oldest.is_some() || walked != checkpoint.walked {
+            log::info!(
+                "snapchat feed: {} page, {} chat(s), {} skipped, incomplete {}, marker given {}, {}",
+                if asked_older.is_some() { "older" } else { "sync" },
+                page.conversations.len(),
+                page.failed_entries,
+                page.incomplete,
+                page.last_conversation.is_some(),
+                match (&oldest, walked) {
+                    (Some(_), _) => "older chats asked for next",
+                    (None, true) => "walked down to the oldest chat",
+                    (None, false) => "older chats not asked for yet",
+                },
+            );
+        }
+        let more = oldest.is_some();
         let next = Checkpoint {
             cursor: Some(cursor),
             versions,
             oldest,
             pending: retry,
+            walked,
         };
         {
             // Do not apply an old response after a pause, logout or switch of account.
@@ -1285,6 +1381,14 @@ impl Snap {
                 .map_err(database_error)?;
         }
         *checkpoint = next;
+        fidelius::log_misses("sync");
+        self.watch_key(&unreadable);
+        // Asked for once the chats' versions are those this sync just read (and saved): before,
+        // each request went at the version of the sync before, older than the new messages
+        // themselves, and Snapchat refuses a write at an older version.
+        if !reencrypt_needed.is_empty() {
+            self.request_reencrypt(http, access, reencrypt_needed, &checkpoint.versions).await;
+        }
         Ok(more)
     }
 
@@ -1913,7 +2017,7 @@ async fn feed(http: &wreq::Client, access: &Access, checkpoint: &Checkpoint) -> 
         return wire::decode_response_full(Method::QueryConversations, &raw, chat_text::decode_envelope)
             .map_err(Error::Protocol);
     }
-    let versions: Vec<_> = checkpoint.versions.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    let versions = checkpoint.feed_versions();
     let body =
         wire::conversations_request(&access.me, checkpoint.cursor.as_deref(), &versions).map_err(Error::Protocol)?;
     let raw = transport::rpc(http, access, Endpoint::Feed, body).await?;
@@ -1952,6 +2056,86 @@ impl crate::accounts::Account for Arc<Snap> {
 
 #[cfg(test)]
 mod tests {
+    fn feed_page(chats: &[(&str, i64)], incomplete: bool, marker: Option<(i64, &str)>) -> super::wire::SyncPage {
+        let mut page = super::wire::SyncPage::default();
+        for (id, ts) in chats {
+            page.conversations.push(super::wire::Conversation { id: (*id).into(), last_event_ms: Some(*ts), ..Default::default() });
+        }
+        page.incomplete = incomplete;
+        page.last_conversation = marker.map(|(t, id)| (t, id.to_string()));
+        page
+    }
+
+    /// Snapchat's sync gives the newest chats only, "complete" as a sync: the older ones must
+    /// still be asked for, from the oldest of that first page, down to the last older page.
+    #[test]
+    fn the_feed_is_walked_down_to_its_oldest_chat_after_a_complete_first_page() {
+        use super::feed_next;
+        let a = "aaaaaaaa-0000-4000-8000-000000000001";
+        let b = "aaaaaaaa-0000-4000-8000-000000000002";
+        let c = "aaaaaaaa-0000-4000-8000-000000000003";
+        // First page, complete, no marker given: the walk starts from its oldest chat.
+        let first = feed_page(&[(a, 300), (b, 100), (c, 200)], false, None);
+        assert_eq!(feed_next(None, false, &first), (Some((100, b.into())), false));
+        // The marker Snapchat gives wins over the one worked out.
+        let given = feed_page(&[(a, 300)], false, Some((250, c)));
+        assert_eq!(feed_next(None, false, &given), (Some((250, c.into())), false));
+        // An older page with more after it: on from its marker, or its oldest chat.
+        let prev = (100, b.to_string());
+        assert_eq!(feed_next(Some(&prev), false, &feed_page(&[(c, 90), (a, 50)], true, None)), (Some((50, a.into())), false));
+        // Snapchat says there are no more: done.
+        assert_eq!(feed_next(Some(&prev), false, &feed_page(&[(c, 90)], false, None)), (None, true));
+        // An empty page or a marker that doesn't move back ends the walk instead of asking the
+        // same page again forever (which stopped the whole sync before).
+        assert_eq!(feed_next(Some(&prev), false, &feed_page(&[], true, None)), (None, true));
+        assert_eq!(feed_next(Some(&prev), false, &feed_page(&[], true, Some((100, b)))), (None, true));
+        assert_eq!(feed_next(Some(&prev), false, &feed_page(&[], true, Some((150, c)))), (None, true));
+        // Walked already: a complete sync asks nothing more; a reset walks again.
+        assert_eq!(feed_next(None, true, &first), (None, true));
+        let mut reset = first;
+        reset.reset_feed = true;
+        assert_eq!(feed_next(None, true, &reset), (Some((100, b.into())), false));
+        // An empty feed has nothing older.
+        assert_eq!(feed_next(None, false, &feed_page(&[], false, None)), (None, true));
+        // An incomplete sync page is paged on as before, walked or not.
+        assert_eq!(feed_next(None, true, &feed_page(&[(a, 300)], true, Some((300, a)))), (Some((300, a.into())), true));
+    }
+
+    /// A checkpoint saved by an earlier version (no `walked`) reads the feed again from its first
+    /// page, as at login (no versions sent), keeping the chats' versions for their deltas.
+    #[test]
+    fn an_earlier_checkpoint_reads_the_feed_again_once() {
+        let room = "aaaaaaaa-0000-4000-8000-000000000001";
+        let saved = format!(r#"{{"cursor":[1,2,3],"versions":{{"{room}":7}}}}"#);
+        let old: super::Checkpoint = serde_json::from_str(&saved).unwrap();
+        assert!(!old.walked);
+        assert_eq!(old.feed_versions(), [(room, 7)]);
+        let resumed = old.resume();
+        assert!(resumed.cursor.is_none());
+        assert_eq!(resumed.versions.get(room), Some(&7));
+        assert!(resumed.feed_versions().is_empty());
+        // Walked, or in the middle of the walk: left as it is.
+        let walked = super::Checkpoint { cursor: Some(vec![1]), walked: true, ..Default::default() }.resume();
+        assert!(walked.cursor.is_some());
+        let paging = super::Checkpoint { cursor: Some(vec![1]), oldest: Some((5, room.into())), ..Default::default() }.resume();
+        assert!(paging.cursor.is_some());
+    }
+
+    /// Re-encryption goes at the version given (the one the sync just read), per chat, ten
+    /// messages at most per request, each message only when due.
+    #[test]
+    fn re_encryption_is_asked_at_the_version_given() {
+        let mut asked = std::collections::HashMap::new();
+        let pending: Vec<(String, i64)> = (1..=12).rev().map(|n| ("a".to_string(), n)).chain([("b".to_string(), 4), ("a".to_string(), 3)]).collect();
+        let plan = super::reencrypt_plan(pending, &mut asked, 0, |p| if p == "a" { 41 } else { 9 });
+        assert_eq!(plan.len(), 2);
+        assert_eq!((plan[0].0.as_str(), plan[0].1), ("a", 41));
+        assert_eq!(plan[0].2, [(1..=10).collect::<Vec<i64>>(), vec![11, 12]]);
+        assert_eq!((plan[1].0.as_str(), plan[1].1, plan[1].2.clone()), ("b", 9, vec![vec![4]]));
+        // Asked a moment ago: not again yet.
+        assert!(super::reencrypt_plan(vec![("b".into(), 4)], &mut asked, 1000, |_| 1).is_empty());
+    }
+
     #[test]
     fn a_message_is_asked_for_again_three_times_at_most_ten_minutes_apart() {
         use super::reencrypt_due;

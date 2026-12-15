@@ -97,6 +97,25 @@ impl Wa {
     /// with none left, the chat leaves the list until a new message. Without a range, nothing
     /// is deleted (it can't be told which messages it meant).
     pub(crate) fn on_delete_chat(&self, jid: &str, upto: Option<i64>) {
+        self.remove_upto(jid, upto, false);
+    }
+
+    /// Cleared on the phone ("Clear chat"): the messages it covers go, the chat stays in the
+    /// list where it was.
+    pub(crate) fn on_clear_chat(&self, jid: &str, upto: Option<i64>) {
+        self.remove_upto(jid, upto, true);
+    }
+
+    /// Deleted for me on the phone: that message is no longer shown here.
+    pub(crate) fn on_delete_for_me(&self, jid: &str, id: &str) {
+        let Some(room) = self.chat_room(jid) else { return };
+        if let Some(event) = self.inbox.event_of(&room, id) {
+            self.inbox.hide_events(&[event]);
+            self.inbox.emit("room", &room, "", NET, None);
+        }
+    }
+
+    fn remove_upto(&self, jid: &str, upto: Option<i64>, keep_place: bool) {
         let Some(upto) = upto.map(Self::ms) else { return };
         let Some(room) = self.chat_room(jid) else { return };
         let mut db = self.inbox.db();
@@ -110,11 +129,11 @@ impl Wa {
             tx.execute(
                 "UPDATE room SET
                      last_event=COALESCE((SELECT event_id FROM event WHERE room_id=?1 AND state_key IS NULL ORDER BY ts DESC LIMIT 1), ''),
-                     last_ts=COALESCE((SELECT MAX(ts) FROM event WHERE room_id=?1 AND state_key IS NULL), 0),
+                     last_ts=CASE WHEN ?2 THEN last_ts ELSE COALESCE((SELECT MAX(ts) FROM event WHERE room_id=?1 AND state_key IS NULL), 0) END,
                      unread=MIN(unread, (SELECT COUNT(*) FROM event WHERE room_id=?1 AND state_key IS NULL)),
                      marked_unread=0
                    WHERE room_id=?1",
-                [&room],
+                rusqlite::params![room, keep_place],
             )?;
             tx.commit()
         });

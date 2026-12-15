@@ -107,15 +107,20 @@ impl Wa {
         Ok(())
     }
 
-    /// membership: "invite" adds, "kick"/"ban" removes, "leave" (own) leaves the group.
+    /// membership: "invite" adds, "kick"/"ban" removes, "leave" (own) leaves the group,
+    /// "promote"/"demote" make a member an admin or no longer one.
     pub async fn set_member(&self, chat: &str, user: &str, membership: &str) -> R<()> {
         let groups = self.client()?;
         let groups = groups.groups();
         let group = Self::jid(chat)?;
         match membership {
             "leave" => groups.leave(group).await.map_err(err),
-            "invite" | "join" => groups.add_participants(group, &[Self::jid(user)?]).await.map(|_| ()).map_err(err),
-            "kick" | "ban" => groups.remove_participants(group, &[Self::jid(user)?]).await.map(|_| ()).map_err(err),
+            // Each person's answer is read: one whose settings refuse being added gets an
+            // invitation instead, and a refusal is no longer taken for success.
+            "invite" | "join" => self.add_member(chat, user).await,
+            "promote" => self.set_group_admin(chat, user, true).await,
+            "demote" => self.set_group_admin(chat, user, false).await,
+            "kick" | "ban" => super::group_admin::first_failure(&groups.remove_participants(group, &[Self::jid(user)?]).await.map_err(err)?),
             other => Err(err(format!("unknown membership {other}"))),
         }
     }
@@ -431,7 +436,7 @@ impl Wa {
 
     /// A person's address in every form a vote may be sealed with: as given, without the
     /// device ("123:4@…" → "123@…"), and the other form (phone number ↔ LID) when known.
-    async fn address_forms(client: &whatsapp_rust::Client, jid: &str) -> Vec<Jid> {
+    pub(super) async fn address_forms(client: &whatsapp_rust::Client, jid: &str) -> Vec<Jid> {
         let mut out: Vec<String> = vec![jid.to_string()];
         let bare = match jid.split_once('@') {
             Some((user, server)) => format!("{}@{server}", user.split(':').next().unwrap_or(user)),

@@ -33,7 +33,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.RadioButton
+import app.omnichat.Networks
+import app.omnichat.NetworkInfo
+import kotlinx.coroutines.flow.conflate
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -108,57 +112,143 @@ private sealed interface Page {
     data object List : Page
     data class Chat(val id: String) : Page
     data object Add : Page
+    data object Accounts : Page
+    data class Login(val network: String, val flow: String) : Page
     data object Settings : Page
 }
 
 @Composable
 private fun PrivateSpaceScreens(repo: Repo) {
     var page by remember { mutableStateOf<Page>(Page.List) }
-    BackHandler { if (page == Page.List) PrivateSpace.close() else page = Page.List }
+    BackHandler {
+        when (page) {
+            Page.List -> PrivateSpace.close()
+            is Page.Login -> page = Page.Accounts
+            else -> page = Page.List
+        }
+    }
     when (val p = page) {
-        Page.List -> PrivateList(repo, open = { PrivateSpace.saw(it); page = Page.Chat(it) }, add = { page = Page.Add }, settings = { page = Page.Settings })
-        is Page.Chat -> ChatScreen(repo, p.id, back = { page = Page.List })
+        Page.List -> PrivateList(repo, open = { PrivateSpace.saw(it); page = Page.Chat(it) }, add = { page = Page.Add }, settings = { page = Page.Settings }, accounts = { page = Page.Accounts })
+        Page.Accounts -> PrivateAccounts(repo, back = { page = Page.List }) { net, flow -> page = Page.Login(net, flow) }
+        is Page.Login -> LoginScreen(repo, p.network, "private:" + p.flow) { page = Page.List }
+        is Page.Chat -> ChatLockGate(p.id, back = { page = Page.List }) {
+            ChatScreen(repo, p.id, back = { page = Page.List })
+        }
         Page.Add -> PrivateAdd(repo) { page = Page.List }
         Page.Settings -> PrivateSettings { page = Page.List }
     }
 }
 
 @Composable
-private fun PrivateList(repo: Repo, open: (String) -> Unit, add: () -> Unit, settings: () -> Unit) {
+private fun PrivateAccounts(repo: Repo, back: () -> Unit, login: (String, String) -> Unit) {
+    val skin = LocalSkin.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var networks by remember { mutableStateOf<List<NetworkInfo>?>(null) }
+    var choose by remember { mutableStateOf<NetworkInfo?>(null) }
+    var remove by remember { mutableStateOf<Pair<String, app.omnichat.Login>?>(null) }
+    suspend fun load() {
+        networks = runCatching { repo.privateNetworks() }.getOrElse { Banner.error(tr("Error")); emptyList() }
+    }
+    LaunchedEffect(Unit) { load() }
+    Column(Modifier.fillMaxSize().background(AppleColors.groupedBg(skin.dark))) {
+        IosNavHeader(title = tr("Accounts"), backLabel = tr("Back"), onBack = back)
+        if (networks == null) SkeletonRows(rows = 4, avatar = 40.dp)
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
+            item {
+                Text(tr("New accounts and their chats stay in this inbox, including future messages.") + " " + tr("When Extra Privacy ends, this inbox stays locked until you renew."),
+                    color = skin.textDim, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 14.dp))
+            }
+            items(networks.orEmpty().filter { it.id != "sms" && (it.id in Networks.core || app.omnichat.Prefs.experimentalNetworks(context)) }, key = { it.id }) { n ->
+                IosGroupedCard {
+                    for (account in n.logins) {
+                        IosSettingsRow(title = account.name.ifEmpty { Networks.name(n.id) }, subtitle = accountStateLabel(account.state),
+                            leading = { NetworkIcon(n.id, 32.dp) }, trailing = {
+                                TextButton(onClick = { remove = n.id to account }) { Text(tr("Log out")) }
+                            })
+                        IosInsetDivider()
+                    }
+                    IosSettingsRow(title = Networks.name(n.id), leading = { NetworkIcon(n.id, 32.dp) },
+                        subtitle = if (n.flows.isEmpty()) tr("Unavailable") else tr("Connect an account"),
+                        onClick = if (n.flows.isEmpty()) null else ({
+                            if (n.flows.size == 1) login(n.id, n.flows.first().id) else choose = n
+                        }))
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+    choose?.let { n ->
+        MosaikSheet(title = Networks.name(n.id), onDismiss = { choose = null }) { sheet ->
+            n.flows.forEach { f -> SheetButton(tr(f.name), primary = f.recommended, onClick = { sheet.close { login(n.id, f.id) } }) }
+        }
+    }
+    remove?.let { (net, account) ->
+        ConfirmSheet(title = tr("Log out"), message = account.name.ifEmpty { Networks.name(net) }, confirm = tr("Log out"),
+            onDismiss = { remove = null }, onConfirm = {
+                remove = null
+                scope.launch {
+                    runCatching { repo.logout(net, account.id) }.onFailure { Banner.error(tr("Error")) }
+                    load()
+                }
+            })
+    }
+}
+
+@Composable
+private fun PrivateList(repo: Repo, open: (String) -> Unit, add: () -> Unit, settings: () -> Unit, accounts: () -> Unit) {
     val skin = LocalSkin.current
     val scope = rememberCoroutineScope()
     var rooms by remember { mutableStateOf<List<Room>?>(null) }
     var moving by remember { mutableStateOf<Room?>(null) }
-    suspend fun load() { rooms = runCatching { repo.privateRooms() }.getOrElse { PrivateSpace.close(); emptyList() } }
+    suspend fun load() {
+        try {
+            rooms = repo.privateRooms()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            PrivateSpace.close()
+        }
+    }
     LaunchedEffect(Unit) {
         load()
-        PrivateSpace.changes.filter { it.kind in setOf("room", "event", "event_update", "message_status") }.collect { load() }
+        PrivateSpace.changes.filter { it.kind in setOf("room", "event", "event_update", "message_status") }.conflate().collect { load() }
     }
     Column(Modifier.fillMaxSize().background(AppleColors.groupedBg(skin.dark))) {
-        IosNavHeader(
-            title = tr("Private space"),
-            trailing = {
-                Row {
-                    IconButton(onClick = add) { Icon(Icons.Default.Add, tr("Add chats"), tint = skin.accent) }
-                    IconButton(onClick = settings) { Icon(Icons.Default.Settings, tr("Settings"), tint = skin.accent) }
-                    IconButton(onClick = { PrivateSpace.close() }) { Icon(Icons.Default.Lock, tr("Close"), tint = skin.accent) }
-                }
-            },
-        )
+        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Lock, null, tint = skin.accent, modifier = Modifier.padding(start = 6.dp).size(24.dp))
+            Text(tr("Private inbox"), color = skin.text, style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 10.dp))
+            IconButton(onClick = settings) { Icon(Icons.Default.Settings, tr("Settings"), tint = skin.textDim) }
+            TextButton(onClick = PrivateSpace::close) { Text(tr("Leave"), color = skin.accent) }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = add, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = skin.accent, contentColor = skin.onAccent)) {
+                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                Text(tr("Add chats"), modifier = Modifier.padding(start = 4.dp))
+            }
+            Button(onClick = accounts, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.card(skin.dark), contentColor = skin.accent)) {
+                Text(tr("Accounts"))
+            }
+        }
         val list = rooms
         // Still loading: the grey outline of the rows.
         if (list == null) SkeletonRows(rows = 4, avatar = 46.dp)
         if (list != null && list.isEmpty()) EmptyState(
             icon = Icons.Default.Lock,
             text = tr("No chats here yet. Add the ones nobody must see: they leave your inbox, search, notifications and your computer."),
-            action = tr("Add chats"),
-            onAction = add,
+            action = tr("Connect an account"),
+            onAction = accounts,
         )
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
             items(list.orEmpty(), key = { it.id }) { r ->
                 Row(
                     Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(AppleColors.card(skin.dark))
-                        .combinedClickable(onClick = { open(r.id) }, onLongClick = { moving = r }).padding(12.dp),
+                        .combinedClickable(onClick = { open(r.id) }, onLongClick = if (r.privateAccount) null else ({ moving = r })).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Avatar(repo, r.name, r.avatar, r.network, 46.dp)
@@ -166,6 +256,7 @@ private fun PrivateList(repo: Repo, open: (String) -> Unit, add: () -> Unit, set
                         Text(r.name, color = skin.text, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text((if (r.previewMine) tr("You: ") else "") + tr(r.preview), color = skin.textDim, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    NetworkIcon(r.network, 20.dp)
                     if (r.unread > 0) Text(
                         r.unread.toString(), color = skin.onAccent, style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(10.dp)).background(skin.accent).padding(horizontal = 7.dp, vertical = 2.dp),
@@ -182,7 +273,8 @@ private fun PrivateList(repo: Repo, open: (String) -> Unit, add: () -> Unit, set
             destructive = false,
             onConfirm = {
                 scope.launch {
-                    withContext(Dispatchers.IO) { runCatching { PaidStore.engine()!!.privateMove(r.id, false) } }
+                    val ok = withContext(Dispatchers.IO) { runCatching { PaidStore.engine()!!.privateMove(r.id, false) }.isSuccess }
+                    if (!ok) Banner.error(tr("Couldn't save"))
                     load()
                 }
             },
@@ -221,7 +313,7 @@ private fun PrivateAdd(repo: Repo, back: () -> Unit) {
                 scope.launch {
                     for (id in ids) {
                         val ok = withContext(Dispatchers.IO) { runCatching { PaidStore.engine()!!.privateMove(id, true) }.isSuccess }
-                        if (ok) PrivateSpace.movedIn(context, id)
+                        if (ok) PrivateSpace.movedIn(context, id) else Banner.error(tr("Couldn't save"))
                     }
                     back()
                 }
@@ -240,11 +332,18 @@ private fun PrivateSettings(back: () -> Unit) {
     val skin = LocalSkin.current
     val scope = rememberCoroutineScope()
     var conf by remember { mutableStateOf<JSONObject?>(null) }
+    val context = LocalContext.current
+    val hidden by PrivateSpace.setupHidden.collectAsState()
+    LaunchedEffect(Unit) { PrivateSpace.readVisibility(context) }
     var changingWay by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     suspend fun load() { conf = withContext(Dispatchers.IO) { runCatching { JSONObject(PaidStore.engine()!!.privateSettings()) }.getOrNull() } }
     fun set(o: JSONObject) = scope.launch {
-        withContext(Dispatchers.IO) { runCatching { PaidStore.engine()!!.setPrivateSettings(o.toString()) } }
+        val ok = withContext(Dispatchers.IO) { runCatching { PaidStore.engine()!!.setPrivateSettings(o.toString()) }.isSuccess }
+        if (!ok) {
+            Banner.error(tr("Couldn't save"))
+            return@launch
+        }
         o.optLong("idle_secs", 0).takeIf { it > 0 }?.let { PrivateSpace.setIdle(it) }
         load()
     }
@@ -261,6 +360,12 @@ private fun PrivateSettings(back: () -> Unit) {
             item {
                 IosGroupedCard {
                     IosSettingsRow(title = Gesture.describe(c.optString("gesture")), subtitle = tr("Then your fingerprint, face or screen lock"), onClick = { changingWay = true })
+                }
+            }
+            item {
+                IosGroupedCard {
+                    IosSettingsRow(title = tr("Hide this setting in Extra Privacy"), showChevron = false,
+                        trailing = { IosSwitch(checked = hidden == true, onCheckedChange = { PrivateSpace.hideSetup(context, it) }) })
                 }
             }
             item { IosSectionHeader(tr("Notifications")) }
@@ -287,7 +392,7 @@ private fun PrivateSettings(back: () -> Unit) {
             item { IosSectionHeader("") }
             item {
                 IosGroupedCard {
-                    IosSettingsRow(title = tr("Remove the private space"), subtitle = tr("Its chats go back to your inbox"), showChevron = false, onClick = { removing = true })
+                    IosSettingsRow(title = tr("Remove the private space"), showChevron = false, onClick = { removing = true })
                 }
                 Spacer(Modifier.height(24.dp))
             }
@@ -295,12 +400,15 @@ private fun PrivateSettings(back: () -> Unit) {
     }
     if (removing) ConfirmSheet(
         title = tr("Remove the private space?"),
-        message = tr("Its chats go back to your inbox, and the way in stops working."),
+        message = tr("All private accounts and chats will appear in the regular inbox. The secret gesture will stop working."),
         confirm = tr("Remove"),
         onConfirm = {
             scope.launch {
-                withContext(Dispatchers.IO) { runCatching { PaidStore.engine()!!.privateRemove() } }
-                PrivateSpace.close()
+                val ok = withContext(Dispatchers.IO) { runCatching { PaidStore.engine()!!.privateRemove() }.isSuccess }
+                if (ok) {
+                    PrivateSpace.hideSetup(context, false)
+                    PrivateSpace.close()
+                } else Banner.error(tr("Couldn't save"))
             }
         },
         onDismiss = { removing = false },
@@ -405,6 +513,7 @@ private fun PrivateEnded() {
  */
 @Composable
 fun PrivateSpaceSetupRow(has: Boolean) {
+    val scope = rememberCoroutineScope()
     var step by remember { mutableStateOf(0) }
     // The way in just chosen, for the last step only (never kept).
     var chosen by remember { mutableStateOf("") }
@@ -423,7 +532,7 @@ fun PrivateSpaceSetupRow(has: Boolean) {
         1 -> MosaikSheet(title = tr("Private space"), onDismiss = { step = 0 }) { sheet ->
             SheetText(
                 tr("Chats you move there leave your inbox, search, notifications, counters and your computer. It opens only with a secret move you choose, then your fingerprint or screen lock, and closes as soon as you leave Mosaik.") +
-                    if (has) "" else "\n\n" + tr("Part of Extra Privacy."),
+                    if (has) "\n\n" + tr("When Extra Privacy ends, this inbox stays locked until you renew.") else "\n\n" + tr("Part of Extra Privacy."),
             )
             SheetButton(tr("Set up"), enabled = has, onClick = {
                 if (!AppLock.available(context)) {
@@ -440,15 +549,30 @@ fun PrivateSpaceSetupRow(has: Boolean) {
         ) {
             WayInChooser(initial = "", done = tr("Done")) { g ->
                 if (g == null) { step = 0; return@WayInChooser }
-                // Whatever was there before, the same answer: nothing says a space already exists.
-                runCatching { PaidStore.engine()?.privateSetup(g) }
-                chosen = g
-                step = 3
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val engine = checkNotNull(PaidStore.engine())
+                            engine.privateSetup(g)
+                            engine.privateKnock(g)
+                        }.getOrDefault(false)
+                    }
+                    if (saved) {
+                        chosen = g
+                        step = 3
+                    } else {
+                        step = 0
+                        Banner.error(tr("Couldn't save"))
+                    }
+                }
             }
         }
         3 -> MosaikSheet(title = tr("Ready"), onDismiss = { step = 0; chosen = "" }) { sheet ->
             SheetText(tr("To open your private space: %1\$s, then your fingerprint or screen lock. Remember it: Mosaik never shows it outside the space.", Gesture.describe(chosen)))
-            SheetButton(tr("OK"), onClick = { sheet.close() })
+            SheetButton(tr("Private inbox"), onClick = {
+                val gesture = chosen
+                sheet.close { PrivateSpace.knock(context, gesture) }
+            })
         }
     }
 }

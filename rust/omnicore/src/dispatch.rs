@@ -7,7 +7,7 @@ use crate::Engine;
 use crate::dispatch_args::*;
 
 /// Every method the apps can call, by name.
-pub const METHODS: [&str; 289] = [
+pub const METHODS: [&str; 300] = [
     "accept_request",
     "activity_stats",
     "add_my_sticker",
@@ -121,6 +121,8 @@ pub const METHODS: [&str; 289] = [
     "link_pair_confirm",
     "link_pair_offer",
     "link_pair_scan",
+    "link_premium",
+    "link_previews",
     "link_room_rows",
     "link_set_lan",
     "link_set_name",
@@ -141,6 +143,7 @@ pub const METHODS: [&str; 289] = [
     "media_export",
     "media_path",
     "message_info",
+    "move_live_location",
     "my_profile",
     "network_capabilities",
     "networks",
@@ -200,6 +203,7 @@ pub const METHODS: [&str; 289] = [
     "send_due_now",
     "send_file",
     "send_gif",
+    "send_live_location",
     "send_location",
     "send_paid_file",
     "send_paid_text",
@@ -223,6 +227,7 @@ pub const METHODS: [&str; 289] = [
     "set_draft",
     "set_ghost",
     "set_lab",
+    "set_link_previews",
     "set_locale",
     "set_marked_unread",
     "set_membership",
@@ -272,6 +277,7 @@ pub const METHODS: [&str; 289] = [
     "statuses",
     "sticker_packs",
     "stop",
+    "stop_live_location",
     "story_targets",
     "submit_login",
     "suggest",
@@ -297,6 +303,11 @@ pub const METHODS: [&str; 289] = [
     "wa_join_invite",
     "wa_join_link",
     "wait_login",
+    "whatsapp_answer_business",
+    "whatsapp_answer_event",
+    "whatsapp_group_admin",
+    "whatsapp_send_event",
+    "whatsapp_send_group_invite",
 ];
 
 #[allow(clippy::unit_arg)]
@@ -419,6 +430,8 @@ pub fn dispatch(engine: &Engine, method: &str, args: &Value) -> Result<Value, St
         "link_pair_confirm" => Ok(json!(engine.link_pair_confirm(bool_arg(args, "ok")?).map_err(|e| e.to_string())?)),
         "link_pair_offer" => Ok(json!(engine.link_pair_offer().map_err(|e| e.to_string())?)),
         "link_pair_scan" => Ok(json!(engine.link_pair_scan(str_arg(args, "qr")?).map_err(|e| e.to_string())?)),
+        "link_premium" => Ok(json!(engine.link_premium(str_arg(args, "install")?, str_arg(args, "key")?).map_err(|e| e.to_string())?)),
+        "link_previews" => Ok(json!(engine.link_previews())),
         "link_room_rows" => Ok(json!(engine.link_room_rows(str_arg(args, "room_id")?, i64_arg(args, "before_ts")?, i64_arg(args, "limit")?, str_arg(args, "event_id")?).map_err(|e| e.to_string())?)),
         "link_set_lan" => Ok(json!(engine.link_set_lan(bool_arg(args, "on")?))),
         "link_set_name" => Ok(json!(engine.link_set_name(str_arg(args, "name")?))),
@@ -439,6 +452,7 @@ pub fn dispatch(engine: &Engine, method: &str, args: &Value) -> Result<Value, St
         "media_export" => Ok(json!(engine.media_export(str_arg(args, "path")?, str_arg(args, "name")?).map_err(|e| e.to_string())?)),
         "media_path" => Ok(json!(engine.media_path(str_arg(args, "uri")?).map_err(|e| e.to_string())?)),
         "message_info" => Ok(json!(engine.message_info(str_arg(args, "room_id")?, str_arg(args, "event_id")?).map_err(|e| e.to_string())?)),
+        "move_live_location" => Ok(json!(engine.move_live_location(str_arg(args, "room_id")?, str_arg(args, "event_id")?, f64_arg(args, "lat")?, f64_arg(args, "lon")?).map_err(|e| e.to_string())?)),
         "my_profile" => Ok(json!(engine.my_profile(str_arg(args, "network")?, str_arg(args, "login_id")?).map_err(|e| e.to_string())?)),
         "network_capabilities" => Ok(json!(engine.network_capabilities(str_arg(args, "network")?).map_err(|e| e.to_string())?)),
         "networks" => Ok(json!(engine.networks().map_err(|e| e.to_string())?)),
@@ -498,6 +512,7 @@ pub fn dispatch(engine: &Engine, method: &str, args: &Value) -> Result<Value, St
         "send_due_now" => Ok(json!(engine.send_due_now())),
         "send_file" => Ok(json!(engine.send_file(str_arg(args, "room_id")?, str_arg(args, "path")?, str_arg(args, "caption")?).map_err(|e| e.to_string())?)),
         "send_gif" => Ok(json!(engine.send_gif(str_arg(args, "room_id")?, str_arg(args, "path")?, i64_arg(args, "duration_ms")?).map_err(|e| e.to_string())?)),
+        "send_live_location" => Ok(json!(engine.send_live_location(str_arg(args, "room_id")?, f64_arg(args, "lat")?, f64_arg(args, "lon")?, u32_arg(args, "minutes")?).map_err(|e| e.to_string())?)),
         "send_location" => Ok(json!(engine.send_location(str_arg(args, "room_id")?, f64_arg(args, "lat")?, f64_arg(args, "lon")?, str_arg(args, "name")?).map_err(|e| e.to_string())?)),
         "send_paid_file" => Ok(json!(engine.send_paid_file(str_arg(args, "feature")?, str_arg(args, "room_id")?, str_arg(args, "path")?).map_err(|e| e.to_string())?)),
         "send_paid_text" => Ok(json!(engine.send_paid_text(str_arg(args, "feature")?, str_arg(args, "room_id")?, str_arg(args, "text")?).map_err(|e| e.to_string())?)),
@@ -521,6 +536,7 @@ pub fn dispatch(engine: &Engine, method: &str, args: &Value) -> Result<Value, St
         "set_draft" => Ok(json!(engine.set_draft(str_arg(args, "room_id")?, str_arg(args, "text")?).map_err(|e| e.to_string())?)),
         "set_ghost" => Ok(json!(engine.set_ghost(str_arg(args, "settings_json")?).map_err(|e| e.to_string())?)),
         "set_lab" => Ok(json!(engine.set_lab(str_arg(args, "name")?, bool_arg(args, "on")?).map_err(|e| e.to_string())?)),
+        "set_link_previews" => Ok(json!(engine.set_link_previews(bool_arg(args, "on")?))),
         "set_locale" => Ok(json!(engine.set_locale(str_arg(args, "tag")?))),
         "set_marked_unread" => Ok(json!(engine.set_marked_unread(str_arg(args, "room_id")?, bool_arg(args, "unread")?).map_err(|e| e.to_string())?)),
         "set_membership" => Ok(json!(engine.set_membership(str_arg(args, "room_id")?, str_arg(args, "user_id")?, str_arg(args, "membership")?).map_err(|e| e.to_string())?)),
@@ -570,6 +586,7 @@ pub fn dispatch(engine: &Engine, method: &str, args: &Value) -> Result<Value, St
         "statuses" => Ok(json!(engine.statuses().map_err(|e| e.to_string())?)),
         "sticker_packs" => Ok(json!(engine.sticker_packs().map_err(|e| e.to_string())?)),
         "stop" => Ok(json!(engine.stop())),
+        "stop_live_location" => Ok(json!(engine.stop_live_location(str_arg(args, "room_id")?, str_arg(args, "event_id")?).map_err(|e| e.to_string())?)),
         "story_targets" => Ok(json!(engine.story_targets().map_err(|e| e.to_string())?)),
         "submit_login" => Ok(json!(engine.submit_login(str_arg(args, "session_id")?, str_arg(args, "input_json")?).map_err(|e| e.to_string())?)),
         "suggest" => Ok(json!(engine.suggest(str_arg(args, "kind")?, str_arg(args, "text")?, str_arg(args, "note")?).map_err(|e| e.to_string())?)),
@@ -595,6 +612,11 @@ pub fn dispatch(engine: &Engine, method: &str, args: &Value) -> Result<Value, St
         "wa_join_invite" => Ok(json!(engine.wa_join_invite(str_arg(args, "room_id")?, str_arg(args, "event_id")?).map_err(|e| e.to_string())?)),
         "wa_join_link" => Ok(json!(engine.wa_join_link(str_arg(args, "room_id")?, str_arg(args, "link")?).map_err(|e| e.to_string())?)),
         "wait_login" => Ok(json!(engine.wait_login(str_arg(args, "session_id")?).map_err(|e| e.to_string())?)),
+        "whatsapp_answer_business" => Ok(json!(engine.whatsapp_answer_business(str_arg(args, "room_id")?, str_arg(args, "event_id")?, u32_arg(args, "index")?).map_err(|e| e.to_string())?)),
+        "whatsapp_answer_event" => Ok(json!(engine.whatsapp_answer_event(str_arg(args, "room_id")?, str_arg(args, "event_id")?, str_arg(args, "answer")?).map_err(|e| e.to_string())?)),
+        "whatsapp_send_event" => Ok(json!(engine.whatsapp_send_event(str_arg(args, "room_id")?, str_arg(args, "name")?, str_arg(args, "description")?, i64_arg(args, "start_ms")?, i64_arg(args, "end_ms")?, str_arg(args, "place")?, bool_arg(args, "as_call")?).map_err(|e| e.to_string())?)),
+        "whatsapp_group_admin" => Ok(json!(engine.whatsapp_group_admin(&str_arg(args, "room_id")?, &str_arg(args, "action")?, &str_arg(args, "user_id").unwrap_or_default(), args.get("on").and_then(|v| v.as_bool()).unwrap_or(false)).map_err(|e| e.to_string())?)),
+        "whatsapp_send_group_invite" => Ok(json!(engine.whatsapp_send_group_invite(str_arg(args, "room_id")?, str_arg(args, "group_room_id")?).map_err(|e| e.to_string())?)),
         _ => Err(format!("unknown engine method: {method}")),
     }
 }

@@ -112,6 +112,7 @@ private fun officialDomainOf(network: String): String = when (network) {
     "discord" -> "discord.com"
     "telegram" -> "telegram.org"
     "signal" -> "signal.org"
+    "rcs" -> "messages.google.com"
     "messenger", "facebook" -> "messenger.com"
     else -> Networks.name(network)
 }
@@ -175,6 +176,7 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
             step = res.getJSONObject("step")
             inputError = null
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             val m = e.message ?: e.toString()
             // Where logins stop, by network, step and kind of error (the error's text stays
             // here, in the log a report can carry).
@@ -209,6 +211,7 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
             "display_and_wait" -> run { repo.waitLogin(session) }
             "complete" -> {
                 hideKeyboard()
+                app.omnichat.Analytics.milestone("first_account_connected")
                 app.omnichat.OmniApp.instance.accountsChanged()
                 delay(350)
                 // Snapchat's own choices, once, now that it means something.

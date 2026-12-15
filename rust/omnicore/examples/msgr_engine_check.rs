@@ -45,6 +45,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dir = args.get(1).expect("dir").clone();
     let engine = omnicore::Engine::open(dir, Arc::new(Quiet)).expect("engine");
+    // MSGR_LAB=1: the Labs restore of encrypted history on (off by default in the app).
+    if std::env::var("MSGR_LAB").as_deref() == Ok("1") {
+        engine.set_lab("messenger_backup".into(), true).expect("labs");
+    }
     let nets: Value = serde_json::from_str(&engine.networks().unwrap()).unwrap();
     let state = |nets: &Value| {
         nets.as_array().and_then(|a| a.iter().find(|n| n["id"] == "messenger")).map(|n| n["logins"].clone()).unwrap_or(Value::Null)
@@ -71,7 +75,13 @@ fn main() {
                     // test one (the engine stops before Meta's HSM, so no attempt is used), then skip.
                     let field = &step["step"]["user_input"]["fields"][0];
                     println!("pin step: field type {}, id {}", field["type"], field["id"]);
-                    for test in ["12", "000000", ""] {
+                    // MSGR_PIN: the lab account's own PIN, tried once (its history then comes back).
+                    let real = std::env::var("MSGR_PIN").ok();
+                    let tests: Vec<&str> = match real.as_deref() {
+                        Some(p) => vec![p],
+                        None => vec!["12", "000000", ""],
+                    };
+                    for test in tests {
                         let r = engine.submit_login(sid.clone(), serde_json::json!({ "pin": test }).to_string());
                         match r {
                             Ok(s) => println!("pin {:?} digits: {}", test.len(), if s.contains("complete") { "complete" } else { "other step" }),

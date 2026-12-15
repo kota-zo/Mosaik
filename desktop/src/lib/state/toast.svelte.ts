@@ -9,8 +9,8 @@ export interface Toast {
 let next = 1;
 export const toasts = $state<{ list: Toast[] }>({ list: [] });
 
-export function toast(text: string, kind: "info" | "error" = "info") {
+export function toast(text: string, kind: "info" | "error" = "info", duration = kind === "error" ? 5000 : 2200) {
   const id = next++;
   toasts.list = [...toasts.list, { id, text, kind }];
-  setTimeout(() => (toasts.list = toasts.list.filter((x) => x.id !== id)), kind === "error" ? 5000 : 2200);
+  setTimeout(() => (toasts.list = toasts.list.filter((x) => x.id !== id)), duration);
 }

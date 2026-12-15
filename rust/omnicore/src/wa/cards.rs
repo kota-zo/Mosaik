@@ -28,7 +28,78 @@ pub(super) fn content(base: &wa::Message, save: SaveThumb) -> Option<Value> {
     if let Some(g) = base.group_invite_message.as_option() {
         return Some(group_invite(g, save));
     }
+    // The invitation to an event sent to one person: the same card as the event itself.
+    if let Some(i) = base.event_invite_message.as_option() {
+        return Some(event(&event_of_invite(i)));
+    }
+    if let Some(c) = other(base) {
+        return Some(c);
+    }
     business(base)
+}
+
+/// The text of a message WhatsApp only shows as a line (statuses mentioning the chat, Meta
+/// AI's answers, payments, one-time codes the phone keeps for itself, shared history).
+fn other(base: &wa::Message) -> Option<Value> {
+    // A status of the sender's that mentions this chat: the status itself goes to the stories.
+    if base.status_mention_message.is_set() || base.group_status_mention_message.is_set() {
+        return Some(json!({ "msgtype": "m.notice", "body": "Mentioned this chat in a status" }));
+    }
+    // Meta AI's answers: their text comes in parts (paragraphs, code, tables as text).
+    if let Some(r) = base.rich_response_message.as_option() {
+        let text: Vec<&str> = r.submessages.iter().filter_map(|s| s.message_text.as_deref()).filter(|t| !t.is_empty()).collect();
+        if !text.is_empty() {
+            return Some(json!({ "msgtype": "m.text", "body": text.join("\n") }));
+        }
+    }
+    // Payments are only shown on the phone (they need WhatsApp Pay); the note sent with one
+    // follows its line.
+    let payment = if let Some(p) = base.send_payment_message.as_option() {
+        Some(("Sent a payment (open WhatsApp on your phone to see it)", p.note_message.as_option()))
+    } else {
+        base.request_payment_message.as_option().map(|p| ("Requested a payment (open WhatsApp on your phone to see it)", p.note_message.as_option()))
+    };
+    if let Some((line, note)) = payment {
+        let note = note.and_then(|n| n.conversation.clone().or_else(|| n.extended_text_message.as_option().and_then(|e| e.text.clone()))).unwrap_or_default();
+        let mut c = json!({ "msgtype": "m.notice", "com.omnichat.unsupported": true });
+        crate::said::mark_then(&mut c, line, &[], &if note.is_empty() { note } else { format!("\n\n{note}") });
+        return Some(c);
+    }
+    if base.decline_payment_request_message.is_set() || base.cancel_payment_request_message.is_set() || base.payment_invite_message.is_set() {
+        return Some(json!({ "msgtype": "m.notice", "body": "Message not supported here yet: open WhatsApp to see it.", "com.omnichat.unsupported": true }));
+    }
+    // A one-time code: WhatsApp masks it on linked devices, the phone alone shows it.
+    if base.placeholder_message.as_option().is_some_and(|p| p.r#type.is_none_or(|t| t == wa::message::placeholder_message::PlaceholderType::MASK_LINKED_DEVICES)) {
+        return Some(json!({ "msgtype": "m.notice", "body": "You received a one-time code. For your security, only WhatsApp on your phone shows it.", "com.omnichat.unsupported": true }));
+    }
+    // An admin shared the group's recent messages with people who joined.
+    if base.message_history_notice.is_set() {
+        return Some(json!({ "msgtype": "m.notice", "body": "Shared the recent messages with new members" }));
+    }
+    // A comment on a channel post: encrypted for the channel's app only.
+    if base.enc_comment_message.is_set() {
+        return Some(json!({ "msgtype": "m.notice", "body": "Message not supported here yet: open WhatsApp to see it.", "com.omnichat.unsupported": true }));
+    }
+    None
+}
+
+/// An event invitation read as the event it invites to (its status says when it was canceled).
+fn event_of_invite(i: &wa::message::EventInviteMessage) -> wa::message::EventMessage {
+    use wa::message::event_invite_message::EventStatus;
+    let mut e = wa::message::EventMessage::default();
+    e.context_info = i.context_info.clone();
+    e.is_canceled = Some(i.is_canceled.unwrap_or(false) || i.status == Some(EventStatus::CANCELED));
+    e.name = i.event_title.clone();
+    e.description = i.caption.clone();
+    if let Some(place) = i.location_name.clone().filter(|p| !p.is_empty()) {
+        let mut l = wa::message::LocationMessage::default();
+        l.name = Some(place);
+        e.location = l.into();
+    }
+    e.join_link = i.call_link.clone();
+    e.start_time = i.start_time;
+    e.end_time = i.end_time;
+    e
 }
 
 /// The readable text of those kinds of messages (contacts, events, invites, business
@@ -197,6 +268,22 @@ fn ms(t: i64) -> i64 {
     if t > 0 && t < 100_000_000_000 { t * 1000 } else { t }
 }
 
+/// An event as the app shows it, from what is sent (name, description, times in ms, place).
+pub(crate) fn event_content(name: &str, description: &str, start_ms: i64, end_ms: i64, place: &str, call: bool) -> Value {
+    let mut e = wa::message::EventMessage::default();
+    e.name = Some(name.trim().to_string());
+    e.description = (!description.trim().is_empty()).then(|| description.trim().to_string());
+    e.start_time = (start_ms > 0).then_some(start_ms / 1000);
+    e.end_time = (end_ms > 0).then_some(end_ms / 1000);
+    if !place.trim().is_empty() {
+        let mut l = wa::message::LocationMessage::default();
+        l.name = Some(place.trim().to_string());
+        e.location = l.into();
+    }
+    e.is_schedule_call = Some(call);
+    event(&e)
+}
+
 fn event(e: &wa::message::EventMessage) -> Value {
     let name = e.name.clone().unwrap_or_default();
     let description = e.description.clone().unwrap_or_default();
@@ -291,7 +378,7 @@ fn business(base: &wa::Message) -> Option<Value> {
     } else if let Some(i) = base.interactive_message.as_option() {
         interactive(i)
     } else if let Some(r) = base.buttons_response_message.as_option() {
-        use wa::__buffa::oneof::message::buttons_response_message::Response;
+        use wa::message::buttons_response_message::Response;
         match &r.response {
             Some(Response::SelectedDisplayText(t)) => Some(t.clone()),
             _ => r.selected_button_id.clone(),
@@ -309,13 +396,21 @@ fn business(base: &wa::Message) -> Option<Value> {
         return None;
     };
     Some(match text.filter(|t| !t.trim().is_empty()) {
-        Some(t) => json!({ "msgtype": "m.text", "body": t, "com.omnichat.wa_business": true }),
+        Some(t) => {
+            let mut c = json!({ "msgtype": "m.text", "body": t, "com.omnichat.wa_business": true });
+            // What can be answered from here (answers.rs).
+            let answers = super::answers::answers(base);
+            if !answers.is_empty() {
+                c["com.omnichat.wa_answers"] = json!(answers);
+            }
+            c
+        }
         None => json!({ "msgtype": "m.notice", "body": "Message not supported here yet: open WhatsApp to see it.", "com.omnichat.unsupported": true }),
     })
 }
 
 fn buttons(b: &wa::message::ButtonsMessage) -> Option<String> {
-    use wa::__buffa::oneof::message::buttons_message::Header;
+    use wa::message::buttons_message::Header;
     let mut l = Lines::default();
     match &b.header {
         Some(Header::Text(t)) => l.add(Some(t)),
@@ -355,7 +450,7 @@ fn list(m: &wa::message::ListMessage) -> Option<String> {
 }
 
 fn template(t: &wa::message::TemplateMessage) -> Option<String> {
-    use wa::__buffa::oneof::message::template_message::Format;
+    use wa::message::template_message::Format;
     match &t.format {
         Some(Format::HydratedFourRowTemplate(h)) => hydrated(h),
         Some(Format::InteractiveMessageTemplate(i)) => interactive(i),
@@ -364,7 +459,7 @@ fn template(t: &wa::message::TemplateMessage) -> Option<String> {
             l.add(f.content.as_option().and_then(hsm_text).as_deref());
             l.add(f.footer.as_option().and_then(hsm_text).as_deref());
             for b in &f.buttons {
-                use wa::__buffa::oneof::template_button::Button;
+                use wa::template_button::Button;
                 let (label, target) = match &b.button {
                     Some(Button::QuickReplyButton(q)) => (q.display_text.as_option().and_then(hsm_text), None),
                     Some(Button::UrlButton(u)) => (u.display_text.as_option().and_then(hsm_text), u.url.as_option().and_then(hsm_text)),
@@ -390,8 +485,8 @@ fn hsm_text(h: &wa::message::HighlyStructuredMessage) -> Option<String> {
 }
 
 fn hydrated(h: &wa::message::template_message::HydratedFourRowTemplate) -> Option<String> {
-    use wa::__buffa::oneof::hydrated_template_button::HydratedButton;
-    use wa::__buffa::oneof::message::template_message::hydrated_four_row_template::Title;
+    use wa::hydrated_template_button::HydratedButton;
+    use wa::message::template_message::hydrated_four_row_template::Title;
     let mut l = Lines::default();
     match &h.title {
         Some(Title::HydratedTitleText(t)) => l.add(Some(t)),
@@ -415,7 +510,7 @@ fn hydrated(h: &wa::message::template_message::HydratedFourRowTemplate) -> Optio
 }
 
 fn interactive(i: &wa::message::InteractiveMessage) -> Option<String> {
-    use wa::__buffa::oneof::message::interactive_message::InteractiveMessage as Kind;
+    use wa::message::interactive_message::InteractiveMessage as Kind;
     let mut l = Lines::default();
     if let Some(h) = i.header.as_option() {
         l.add(h.title.as_deref());
@@ -484,6 +579,49 @@ mod tests {
 
     fn no_save(_: &[u8]) -> Option<String> {
         None
+    }
+
+    /// Event invitations, status mentions, Meta AI answers, payments, one-time codes.
+    #[test]
+    fn other_kinds_read_as_lines() {
+        let mut i = wa::message::EventInviteMessage::default();
+        i.event_title = Some("Apéro".into());
+        i.caption = Some("Chez moi".into());
+        i.location_name = Some("Lausanne".into());
+        i.start_time = Some(1_700_000_000);
+        i.status = Some(wa::message::event_invite_message::EventStatus::CANCELED);
+        let mut m = wa::Message::default();
+        m.event_invite_message = i.into();
+        let c = content(&m, &no_save).unwrap();
+        assert_eq!(c["com.omnichat.event"]["name"], "Apéro");
+        assert_eq!(c["com.omnichat.event"]["place"], "Lausanne");
+        assert_eq!(c["com.omnichat.event"]["canceled"], true);
+        assert!(c["body"].as_str().unwrap().starts_with("Event: Apéro (canceled)"));
+        let mut m = wa::Message::default();
+        m.status_mention_message = wa::message::FutureProofMessage::default().into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "Mentioned this chat in a status");
+        let mut r = wa::AIRichResponseMessage::default();
+        for t in ["Bonjour", "", "Voici la réponse"] {
+            let mut sub = wa::AIRichResponseSubMessage::default();
+            sub.message_text = Some(t.into());
+            r.submessages.push(sub);
+        }
+        let mut m = wa::Message::default();
+        m.rich_response_message = r.into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "Bonjour\nVoici la réponse");
+        let mut note = wa::Message::default();
+        note.conversation = Some("pizza".into());
+        let mut p = wa::message::SendPaymentMessage::default();
+        p.note_message = note.into();
+        let mut m = wa::Message::default();
+        m.send_payment_message = p.into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "Sent a payment (open WhatsApp on your phone to see it)\n\npizza");
+        let mut m = wa::Message::default();
+        m.placeholder_message = wa::message::PlaceholderMessage::default().into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "You received a one-time code. For your security, only WhatsApp on your phone shows it.");
+        let mut m = wa::Message::default();
+        m.message_history_notice = wa::message::MessageHistoryNotice::default().into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "Shared the recent messages with new members");
     }
 
     fn contact(name: &str, vcard: &str) -> wa::message::ContactMessage {
@@ -600,7 +738,7 @@ mod tests {
     fn buttons_and_lists_read_as_text() {
         use wa::message::buttons_message::{Button, button::ButtonText, button::NativeFlowInfo};
         let mut b = wa::message::ButtonsMessage::default();
-        b.header = Some(wa::__buffa::oneof::message::buttons_message::Header::Text("Order #12".into()));
+        b.header = Some(wa::message::buttons_message::Header::Text("Order #12".into()));
         b.content_text = Some("Your order is ready".into());
         b.footer_text = Some("Shop".into());
         let mut yes = Button::default();
@@ -645,10 +783,10 @@ mod tests {
 
     #[test]
     fn templates_and_interactive_read_as_text() {
-        use wa::__buffa::oneof::hydrated_template_button::HydratedButton;
+        use wa::hydrated_template_button::HydratedButton;
         use wa::hydrated_template_button::{HydratedCallButton, HydratedURLButton};
         let mut h = wa::message::template_message::HydratedFourRowTemplate::default();
-        h.title = Some(wa::__buffa::oneof::message::template_message::hydrated_four_row_template::Title::HydratedTitleText("Hello".into()));
+        h.title = Some(wa::message::template_message::hydrated_four_row_template::Title::HydratedTitleText("Hello".into()));
         h.hydrated_content_text = Some("Your code is 1234".into());
         let mut url = HydratedURLButton::default();
         url.display_text = Some("Open".into());
@@ -662,7 +800,7 @@ mod tests {
         b2.hydrated_button = Some(HydratedButton::CallButton(Box::new(call)));
         h.hydrated_buttons = vec![b1, b2];
         let mut t = wa::message::TemplateMessage::default();
-        t.format = Some(wa::__buffa::oneof::message::template_message::Format::HydratedFourRowTemplate(Box::new(h)));
+        t.format = Some(wa::message::template_message::Format::HydratedFourRowTemplate(Box::new(h)));
         let mut m = wa::Message::default();
         m.template_message = t.into();
         assert_eq!(content(&m, &no_save).unwrap()["body"], "Hello\nYour code is 1234\n▸ Open: https://example.org\n▸ Call us: +41000000000");
@@ -677,7 +815,7 @@ mod tests {
         nb.button_params_json = Some(r#"{"display_text":"Copy code","copy_code":"XY12"}"#.into());
         let mut nf = NativeFlowMessage::default();
         nf.buttons = vec![nb];
-        i.interactive_message = Some(wa::__buffa::oneof::message::interactive_message::InteractiveMessage::NativeFlowMessage(Box::new(nf)));
+        i.interactive_message = Some(wa::message::interactive_message::InteractiveMessage::NativeFlowMessage(Box::new(nf)));
         let mut m = wa::Message::default();
         m.interactive_message = i.into();
         assert_eq!(content(&m, &no_save).unwrap()["body"], "Pay your bill\n▸ Copy code: XY12");

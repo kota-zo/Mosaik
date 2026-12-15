@@ -66,6 +66,36 @@ fn group_jid(thread_key: i64) -> String {
     format!("{thread_key}@g.us")
 }
 
+/// A page read is used for new sockets (reconnections, network changes) for this long; an
+/// older one is read again (the web client keeps its page for as long as the tab is open,
+/// the form tokens of one-off calls are read fresh anyway).
+const PAGE_MAX_AGE: Duration = Duration::from_secs(12 * 3600);
+/// A connection that lasted this long was a good one: the next reconnection starts with the
+/// shortest wait again. One that drops sooner counts as a failure and the waits grow.
+pub(crate) const LASTED: Duration = Duration::from_secs(120);
+/// The waits before reconnecting, in seconds, after the 1st, 2nd… failure in a row; then
+/// every 10 minutes.
+const RECONNECT_WAITS: [u64; 6] = [3, 10, 30, 60, 120, 300];
+
+fn reconnect_wait(failures: u32) -> Duration {
+    Duration::from_secs(RECONNECT_WAITS.get(failures.saturating_sub(1) as usize).copied().unwrap_or(600))
+}
+
+/// After an older page was asked for a plain chat: whether the start of the chat was
+/// reached, and the empty answers in a row so far. `range` is what Lightspeed said of the
+/// page (`insertNewMessageRange`'s "has more before", or None for "nothing new",
+/// `updateExistingMessageRange`), None when it said nothing; `grew` whether messages came.
+/// An answer that is slow or lost no longer marks the chat as complete for good: only the
+/// server saying so does, or three pages in a row that brought nothing and said nothing.
+fn older_page_ends(range: Option<Option<bool>>, grew: bool, misses: u32) -> (bool, u32) {
+    match range {
+        Some(Some(has_more_before)) => (!has_more_before, 0),
+        Some(None) => (!grew, 0),
+        None if grew => (false, 0),
+        None => (misses + 1 >= 3, misses + 1),
+    }
+}
+
 fn err(e: impl std::fmt::Display) -> EngineError {
     EngineError::msg(e.to_string())
 }
@@ -86,6 +116,14 @@ struct Inner {
     /// Non-encrypted chats whose older page was asked, with the time it goes back from:
     /// messages before it are history (no notification), not new ones.
     older_anchor: HashMap<i64, i64>,
+    /// What Lightspeed said of the older page asked for a chat (see [`older_page_ends`]).
+    older_range: HashMap<i64, Option<bool>>,
+    /// Older pages asked in a row for a chat that brought nothing and said nothing.
+    older_misses: HashMap<i64, u32>,
+    /// The last Lightspeed connection, kept after it dropped: the next one resumes from it.
+    last_ls: Option<Messenger>,
+    /// The backup's chats looked at in this run (at the first connection of the encrypted chats).
+    backfilled: bool,
 }
 
 #[derive(Clone)]
@@ -416,17 +454,40 @@ impl Msgr {
             let oldest = crate::older::oldest_here(&me.inbox, &room);
             let before = crate::older::count(&me.inbox, &room);
             let (ts, mid) = oldest.map(|(id, _, ts)| (ts, id)).unwrap_or((crate::inbox::now_ms() + 60_000, String::new()));
-            me.lock().older_anchor.insert(thread_key, ts);
+            {
+                let mut i = me.lock();
+                i.older_anchor.insert(thread_key, ts);
+                i.older_range.remove(&thread_key);
+            }
             if let Err(e) = ls.fetch_messages_before(thread_key, ts, &mid).await {
                 me.lock().older_anchor.remove(&thread_key);
                 log::warn!("messenger: older messages not asked: {e}");
                 return;
             }
-            // The page comes back as messages on the socket: nothing new after a while means
-            // the start of the chat.
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            me.lock().older_anchor.remove(&thread_key);
-            if crate::older::count(&me.inbox, &room) <= before {
+            // The page comes back on the socket: its messages and a range saying whether
+            // older ones exist.
+            let mut range = None;
+            for _ in 0..30 {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if let Some(r) = me.lock().older_range.remove(&thread_key) {
+                    range = Some(r);
+                    break;
+                }
+            }
+            if range.is_some() {
+                // The page's messages come in the same answer: a moment for them to be stored.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let grew = crate::older::count(&me.inbox, &room) > before;
+            let end = {
+                let mut i = me.lock();
+                i.older_anchor.remove(&thread_key);
+                let misses = i.older_misses.get(&thread_key).copied().unwrap_or(0);
+                let (end, misses) = older_page_ends(range, grew, misses);
+                i.older_misses.insert(thread_key, misses);
+                end
+            };
+            if end {
                 me.inbox.set_setting(&key, "");
             }
         });
@@ -503,13 +564,29 @@ impl Msgr {
     /// Opens the Lightspeed connection from a page read and applies what it knows; the client
     /// and its events to follow (None when a newer connect took over).
     async fn open_ls(&self, generation: u64, session: msgr::Session) -> R<Option<(Messenger, mpsc::UnboundedReceiver<msgr::Event>)>> {
-        let (tx, rx) = mpsc::unbounded_channel::<msgr::Event>();
-        let on_event: Arc<dyn Fn(msgr::Event) + Send + Sync> = Arc::new(move |e| {
-            let _ = tx.send(e);
-        });
+        let (on_event, rx) = event_channel();
         let mut config = msgr::Config::new(self.device_id());
         config.user_agent = self.ua();
-        let ls = match Messenger::connect_with(session, config, on_event).await {
+        let r = Messenger::connect_with(session, config, on_event).await;
+        self.adopt_ls(generation, r, rx)
+    }
+
+    /// A new Lightspeed socket resuming from an earlier connection (no page read): see
+    /// [`Messenger::resume`].
+    async fn resume_ls(&self, generation: u64, old: &Messenger) -> R<Option<(Messenger, mpsc::UnboundedReceiver<msgr::Event>)>> {
+        let (on_event, rx) = event_channel();
+        let r = old.resume(on_event).await;
+        self.adopt_ls(generation, r, rx)
+    }
+
+    /// Takes a new Lightspeed connection unless a newer connect took over meanwhile.
+    fn adopt_ls(
+        &self,
+        generation: u64,
+        r: msgr::R<Messenger>,
+        rx: mpsc::UnboundedReceiver<msgr::Event>,
+    ) -> R<Option<(Messenger, mpsc::UnboundedReceiver<msgr::Event>)>> {
+        let ls = match r {
             Ok(ls) => ls,
             Err(e) => {
                 self.lock().error = e.to_string();
@@ -524,6 +601,7 @@ impl Msgr {
                 return Ok(None);
             }
             i.ls = Some(ls.clone());
+            i.last_ls = Some(ls.clone());
             i.error.clear();
         }
         self.apply_all(&ls);
@@ -531,19 +609,43 @@ impl Msgr {
         Ok(Some((ls, rx)))
     }
 
-    /// Applies Lightspeed's changes; when the connection drops, connects again (a fresh page
-    /// gives fresh cursors), less often each time, then every 10 minutes for as long as the
-    /// account stays logged in (it never stays offline for good after a long outage).
+    /// Applies Lightspeed's changes; when the connection drops, opens a new socket that
+    /// resumes from where this one was (the page read again only when it is old, or after
+    /// resuming failed twice), less often each time, then every 10 minutes for as long as
+    /// the account stays logged in (it never stays offline for good after a long outage).
+    /// Only a connection that lasted starts the waits again: one that drops right after
+    /// opening must not be reopened every few seconds.
     async fn follow_ls(&self, generation: u64, first: (Messenger, mpsc::UnboundedReceiver<msgr::Event>)) {
         let mut current = Some(first);
+        let mut failures = 0u32;
         while let Some((ls, rx)) = current.take() {
+            let opened = std::time::Instant::now();
             if !self.follow_ls_once(generation, &ls, rx).await {
                 return;
             }
-            for wait in [3u64, 10, 30, 60, 120, 300].into_iter().chain(std::iter::repeat(600)) {
-                tokio::time::sleep(crate::client_id::jitter(Duration::from_secs(wait), 0.2)).await;
+            if opened.elapsed() >= LASTED {
+                failures = 0;
+            }
+            let mut resumes = 0u32;
+            loop {
+                failures = failures.saturating_add(1);
+                tokio::time::sleep(crate::client_id::jitter(reconnect_wait(failures), 0.2)).await;
                 if self.generation() != generation || !self.paired() {
                     return;
+                }
+                if resumes < 2 && ls.session().age() < PAGE_MAX_AGE {
+                    resumes += 1;
+                    match self.resume_ls(generation, &ls).await {
+                        Ok(None) => return,
+                        Ok(next) => {
+                            current = next;
+                            break;
+                        }
+                        Err(e) => {
+                            log::warn!("messenger reconnect: {e}");
+                            continue;
+                        }
+                    }
                 }
                 let Some(cookies) = self.get("cookies") else { return };
                 match msgr::session::fetch(&self.http, &cookies, &self.ua()).await {
@@ -563,6 +665,41 @@ impl Msgr {
                 }
             }
         }
+    }
+
+    /// The phone changed networks: new sockets, the Lightspeed one resuming from where the
+    /// last one was (what came meanwhile is synced). messenger.com is read again only when no
+    /// connection was made yet, its page is old, or resuming fails: a browser tab doesn't
+    /// reload its page when the network changes, and a page read at each change (a train,
+    /// Wi-Fi coming and going) is not what a browser does.
+    pub async fn network_changed(&self) -> R<()> {
+        let old = self.lock().last_ls.clone().filter(|ls| ls.session().age() < PAGE_MAX_AGE);
+        let Some(old) = old else { return self.connect(None).await };
+        let generation = {
+            let mut i = self.lock();
+            i.generation += 1;
+            if let Some(ls) = i.ls.take() {
+                ls.close();
+            }
+            if let Some(e) = &i.e2ee {
+                e.restart();
+            }
+            i.generation
+        };
+        match self.resume_ls(generation, &old).await {
+            Ok(Some(first)) => {
+                let me = self.clone();
+                tokio::spawn(async move { me.follow_ls(generation, first).await });
+            }
+            Ok(None) => return Ok(()),
+            Err(e) => {
+                log::warn!("messenger: socket not resumed ({e}), reading the page again");
+                return self.connect(None).await;
+            }
+        }
+        self.start_e2ee(generation);
+        self.start_calls(generation);
+        Ok(())
     }
 
     /// Follows one connection; true when it was lost (rather than replaced or closed here).
@@ -599,7 +736,7 @@ impl Msgr {
                 let existing = me.lock().e2ee.clone().filter(|e| e.fbid() == fbid);
                 match existing {
                     Some(e) => e,
-                    None => match E2ee::open(&me.dir, &fbid) {
+                    None => match E2ee::open_as(&me.dir, &fbid, me.browser()) {
                         Ok(e) => {
                             me.lock().e2ee = Some(e.clone());
                             e
@@ -656,7 +793,14 @@ impl Msgr {
                 return false;
             }
             match ev {
-                e2ee::Event::Connected { wa_device_id } => log::info!("messenger e2ee: connected as device {wa_device_id}"),
+                e2ee::Event::Connected { wa_device_id } => {
+                    log::info!("messenger e2ee: connected as device {wa_device_id}");
+                    // In the backup already: the chats whose history wasn't read yet (one that
+                    // failed last time, a new one), once per run.
+                    if self.history_device().is_some() && !std::mem::replace(&mut self.lock().backfilled, true) {
+                        self.spawn_history_backfill();
+                    }
+                }
                 e2ee::Event::Message(m) => self.apply_e2ee_message(m),
                 e2ee::Event::Undecryptable { id, chat, sender_fbid, .. } => {
                     let room = self.room_of_chat(&chat);
@@ -681,6 +825,12 @@ impl Msgr {
                         "" | "delivery" => ids.iter().for_each(|id| self.inbox.set_status(&room, id, "delivered")),
                         _ => {}
                     }
+                }
+                e2ee::Event::Typing { chat, sender_fbid, typing, audio } => {
+                    let room = self.room_of_chat(&chat);
+                    let timeout = if typing { 10_000 } else { 0 };
+                    let kind = if audio { "recording_media" } else { "text" };
+                    self.inbox.emit("typing", &room, "", NET, Some(json!({ "user_id": Inbox::user_id(NET, &sender_fbid), "timeout_ms": timeout, "type": kind })));
                 }
                 e2ee::Event::LoggedOut { reason } => {
                     log::warn!("messenger e2ee: logged out: {reason}");
@@ -715,13 +865,14 @@ impl Msgr {
             if let Some(ls) = i.ls.take() {
                 ls.close();
             }
+            i.last_ls = None;
             i.e2ee.take()
         };
         self.end_all_calls();
         let fbid = self.me();
         let e2ee = match (e2ee, &fbid) {
             (Some(e), _) => Some(e),
-            (None, Some(f)) => E2ee::open(&self.dir, f).ok(),
+            (None, Some(f)) => E2ee::open_as(&self.dir, f, self.browser()).ok(),
             _ => None,
         };
         if let Some(e) = e2ee.filter(E2ee::is_registered) {
@@ -776,6 +927,7 @@ impl Msgr {
             if let Some(ls) = i.ls.take() {
                 ls.close();
             }
+            i.last_ls = None;
             i.error = "Messenger asked to log in again".into();
         }
         self.end_all_calls();
@@ -955,7 +1107,7 @@ impl Msgr {
         let my_id: i64 = me.parse().unwrap_or(0);
         let members = ls.participants(t.thread_key);
         let peer = members.iter().find(|p| p.contact_id != my_id && p.contact_id != 0).map(|p| p.contact_id.to_string()).unwrap_or_default();
-        let meta = json!({ "t": t.thread_type, "peer": peer }).to_string();
+        let meta = json!({ "t": t.thread_type, "peer": peer, "g": t.sync_group }).to_string();
         self.set(&format!("thread.{}", t.thread_key), &meta);
         let dm = !t.is_group();
         let name = ls.display_name(t.thread_key).unwrap_or_default();
@@ -997,6 +1149,9 @@ impl Msgr {
         if live {
             self.live_thread_read(&room, t);
         }
+        // Muted on another device, or no longer (its end, or -1 for good).
+        // (As a list: a thread row that says the same again changes nothing set here.)
+        self.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { muted_until: Some(t.mute_until_ms), ..Default::default() }, false);
         if t.unread() && !live {
             let _ = self.inbox.db().execute(
                 "UPDATE room SET unread=MAX(unread, 1) WHERE room_id=?1 AND read_upto_ts < ?2",
@@ -1052,7 +1207,7 @@ impl Msgr {
                     self.inbox.redact(&room, &message_id);
                 }
             }
-            msgr::Event::MessageEdited { message_id, text } => {
+            msgr::Event::MessageEdited { message_id, text, .. } => {
                 // This account's copy: a group message another account here got has the same ID.
                 let room: Option<String> = self
                     .inbox
@@ -1064,7 +1219,7 @@ impl Msgr {
                     )
                     .ok();
                 if let (Some(room), Some(text)) = (room, text) {
-                    self.inbox.edit(&room, &message_id, json!({ "msgtype": "m.text", "body": text }), crate::inbox::now_ms());
+                    self.apply_edit(&room, &message_id, &text, crate::inbox::now_ms());
                 }
             }
             msgr::Event::Reaction { thread_key, message_id, actor_id, reaction } => {
@@ -1095,6 +1250,14 @@ impl Msgr {
                     self.inbox.emit("room", &room, "", NET, None);
                 }
             }
+            msgr::Event::MessageRange { thread_key, has_more_before, .. } => {
+                // Only for a page asked by want_older_plain (the page's own ranges say nothing
+                // of a scroll).
+                let mut i = self.lock();
+                if i.older_anchor.contains_key(&thread_key) {
+                    i.older_range.insert(thread_key, has_more_before);
+                }
+            }
             msgr::Event::ThreadDeleted { .. } | msgr::Event::Synced | msgr::Event::Disconnected(_) => {}
         }
     }
@@ -1110,7 +1273,7 @@ impl Msgr {
         if let Some(ev) = self.inbox.event_of(room, &m.message_id) {
             if m.edit_count > 0
                 && let Some(t) = &m.text {
-                    self.inbox.edit(room, &m.message_id, json!({ "msgtype": "m.text", "body": t }), m.timestamp_ms);
+                    self.apply_edit(room, &m.message_id, t, m.timestamp_ms);
                 }
             // Its attachments came after it: shown now, in place of the "not supported" note.
             if !m.attachments.is_empty() && self.shown_as_unsupported(&ev) {
@@ -1144,6 +1307,20 @@ impl Msgr {
         self.add_extra_attachments(room, m);
     }
 
+    /// A message's new text from its sender. A photo's, video's or file's caption changes and
+    /// the media stays (Messenger edits a caption as the message's text); the same text again
+    /// (an edit Messenger sends twice, or a resync) changes nothing.
+    fn apply_edit(&self, room: &str, remote_id: &str, text: &str, ts: i64) {
+        let Some(event) = self.inbox.event_of(room, remote_id) else { return };
+        let content: String = self.inbox.db().query_row("SELECT content FROM event WHERE event_id=?", [&event], |r| r.get(0)).unwrap_or_default();
+        let c: Value = serde_json::from_str(&content).unwrap_or(Value::Null);
+        match edit_kind(&c, text) {
+            EditKind::Same => {}
+            EditKind::Caption => self.inbox.edit_caption(room, remote_id, text, ts),
+            EditKind::Text => self.inbox.edit(room, remote_id, json!({ "msgtype": "m.text", "body": text }), ts),
+        }
+    }
+
     fn shown_as_unsupported(&self, event: &str) -> bool {
         let content: String = self.inbox.db().query_row("SELECT content FROM event WHERE event_id=?", [event], |r| r.get(0)).unwrap_or_default();
         serde_json::from_str::<Value>(&content).is_ok_and(|c| c["com.omnichat.unsupported"] == true)
@@ -1163,7 +1340,11 @@ impl Msgr {
             return card_content(card, &text);
         }
         if !text.is_empty() {
-            return json!({ "msgtype": "m.text", "body": text });
+            let mut c = json!({ "msgtype": "m.text", "body": text });
+            if let Some(map) = ls_mention_map(&text, &m.mentions) {
+                c["com.omnichat.mentions"] = map;
+            }
+            return c;
         }
         if m.sticker_id.is_some() {
             return unsupported("Sticker");
@@ -1249,7 +1430,7 @@ impl Msgr {
                     log::warn!("messenger e2ee: an edit of someone else's message, ignored");
                     return;
                 }
-                self.inbox.edit(&room, &key.id, json!({ "msgtype": "m.text", "body": text.text }), ts);
+                self.apply_edit(&room, &key.id, &text.text, ts);
                 return;
             }
             Consumer::Revoke { key } => {
@@ -1461,16 +1642,21 @@ impl Msgr {
 
     /// Sends a text; the message's ID on Messenger (`pending-<otid>` until Lightspeed echoes it).
     /// `reply` = (remote ID, remote sender) of the message answered.
-    pub async fn send_text(&self, portal: &str, text: &str, reply: Option<(String, String)>) -> R<String> {
+    /// Its "@Name" parts mention people (`mentions`: name, app user ID; none for a plain text).
+    /// Non-encrypted chats take the mentions by place in the text (`mention_data`); encrypted
+    /// ones as Meta's apps write them, "@<fbid>@msgr" in the text with the JID in
+    /// `mentionedJID` (the receiving app shows the name).
+    pub async fn send_text_mentioning(&self, portal: &str, text: &str, reply: Option<(String, String)>, mentions: &[(String, String)]) -> R<String> {
+        let picks: Vec<(String, i64)> = mentions.iter().filter_map(|(name, uid)| Some((name.clone(), fbid_of_user(uid)?))).collect();
         match self.target_of(portal)? {
             Target::Thread(key) => {
                 let reply_to = reply.as_ref().map(|r| r.0.as_str()).filter(|r| !r.starts_with("pending-"));
-                let otid = self.ls()?.send(key, text, reply_to, &[]).await.map_err(err)?;
+                let otid = self.ls()?.send_mentioning(key, text, reply_to, &[], &ls_mentions_in(text, &picks)).await.map_err(err)?;
                 Ok(format!("pending-{otid}"))
             }
             Target::Encrypted(chat) => {
                 let quoted = reply.map(|(id, sender)| Quoted { stanza_id: id, remote_jid: chat.jid.clone(), participant: self.jid_of_sender(&sender) });
-                self.e2ee()?.send(&chat, Consumer::Text(crate::msgr::e2ee_proto::MessageText::plain(text)), quoted).await.map_err(err)
+                self.e2ee()?.send(&chat, Consumer::Text(e2ee_mention_text(text, &picks)), quoted).await.map_err(err)
             }
         }
     }
@@ -1694,6 +1880,25 @@ impl Msgr {
 
     /// Marks a chat read on Messenger: the encrypted messages received since the last time,
     /// and the thread's read mark.
+    /// Muted, archived or marked unread here: in Messenger too (its chat list's tasks).
+    pub async fn push_state(&self, portal: &str, s: crate::inbox::NetChatState) {
+        let Ok(key) = portal.parse::<i64>() else { return };
+        let Ok(ls) = self.ls() else { return };
+        if let Some(until) = s.muted_until
+            && let Err(e) = ls.mute_thread(key, until).await {
+                log::info!("messenger mute: {e}");
+            }
+        let known_group = self.get(&format!("thread.{key}")).and_then(|m| serde_json::from_str::<Value>(&m).ok()).and_then(|m| m["g"].as_i64());
+        if let Some(on) = s.archived
+            && let Err(e) = ls.archive_thread(key, on, known_group).await {
+                log::info!("messenger archive: {e}");
+            }
+        if s.unread_mark == Some(true)
+            && let Err(e) = ls.mark_unread(key).await {
+                log::info!("messenger unread mark: {e}");
+            }
+    }
+
     pub async fn mark_read(&self, room: &str, portal: &str) {
         let since: i64 = self.get(&format!("readts.{room}")).and_then(|s| s.parse().ok()).unwrap_or(0);
         let rows: Vec<(String, String, i64)> = {
@@ -1743,10 +1948,21 @@ impl Msgr {
         }
     }
 
-    /// Typing in a non-encrypted chat (the encrypted half doesn't send it yet).
+    /// Typing: a Lightspeed task in non-encrypted chats, a `chatstate` on the encrypted socket
+    /// in the others.
     pub async fn typing(&self, portal: &str, typing: bool) {
-        if let (Ok(Target::Thread(key)), Ok(ls)) = (self.target_of(portal), self.ls()) {
-            let _ = ls.typing(key, typing).await;
+        match self.target_of(portal) {
+            Ok(Target::Thread(key)) => {
+                if let Ok(ls) = self.ls() {
+                    let _ = ls.typing(key, typing).await;
+                }
+            }
+            Ok(Target::Encrypted(chat)) => {
+                if let Ok(e) = self.e2ee() {
+                    let _ = e.chat_presence(&chat, typing, false);
+                }
+            }
+            Err(_) => {}
         }
     }
 
@@ -1788,6 +2004,15 @@ fn author_may_change(author: Option<Option<String>>, sender: &str, from_me: bool
         Some(Some(a)) => !from_me && a == sender,
         None => false,
     }
+}
+
+/// A Lightspeed client's event callback and the channel its events come out of.
+fn event_channel() -> (Arc<dyn Fn(msgr::Event) + Send + Sync>, mpsc::UnboundedReceiver<msgr::Event>) {
+    let (tx, rx) = mpsc::unbounded_channel::<msgr::Event>();
+    let on_event: Arc<dyn Fn(msgr::Event) + Send + Sync> = Arc::new(move |e| {
+        let _ = tx.send(e);
+    });
+    (on_event, rx)
 }
 
 fn logged_out(e: &str) -> bool {
@@ -1837,6 +2062,120 @@ fn attachment_mime(a: &msgr::Attachment) -> String {
         }
         .to_string()
     })
+}
+
+/// How a sender's edit changes a message shown here.
+#[derive(Debug, PartialEq)]
+enum EditKind {
+    /// It says that already.
+    Same,
+    /// A photo, video, voice message or file: its caption.
+    Caption,
+    Text,
+}
+
+fn edit_kind(content: &Value, text: &str) -> EditKind {
+    let media = matches!(content["msgtype"].as_str(), Some("m.image" | "m.video" | "m.audio" | "m.file"));
+    if content["body"].as_str() == Some(text) {
+        EditKind::Same
+    } else if media {
+        EditKind::Caption
+    } else {
+        EditKind::Text
+    }
+}
+
+/// The fbid of an app user ID of Messenger (`@messenger_<fbid>:…`).
+fn fbid_of_user(user_id: &str) -> Option<i64> {
+    match crate::names::split_user(user_id) {
+        Some((net, remote)) if net == NET => remote.parse().ok(),
+        _ => None,
+    }
+}
+
+/// The text between two UTF-16 positions (Messenger counts mentions in UTF-16 code units).
+fn utf16_slice(text: &str, offset: usize, length: usize) -> Option<String> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let end = offset.checked_add(length)?.min(units.len());
+    (offset < end).then(|| String::from_utf16_lossy(&units[offset..end]))
+}
+
+/// The mentions of a non-encrypted chat's message as the app keeps them: the name as written
+/// (without its "@") → the person. "@everyone" and other mentions of the whole chat are left
+/// as text.
+fn ls_mention_map(text: &str, mentions: &[msgr::Mention]) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    for m in mentions.iter().filter(|m| matches!(m.kind.as_str(), "p" | "s" | "")) {
+        let Some(shown) = utf16_slice(text, m.offset, m.length) else { continue };
+        let name = shown.trim().trim_start_matches('@').trim().to_string();
+        if !name.is_empty() {
+            map.insert(name, json!(Inbox::user_id(NET, &m.id.to_string())));
+        }
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
+}
+
+/// Where each "@Name" picked is in the text, as Messenger's send task takes mentions: UTF-16
+/// offset and length of "@Name", type "p" (a person). Overlaps keep the first (the longer
+/// name when two start at the same place).
+fn ls_mentions_in(text: &str, picks: &[(String, i64)]) -> Vec<msgr::Mention> {
+    let mut found: Vec<msgr::Mention> = Vec::new();
+    for (name, id) in picks {
+        if name.is_empty() {
+            continue;
+        }
+        let at = format!("@{name}");
+        for (i, _) in text.match_indices(&at) {
+            found.push(msgr::Mention { id: *id, offset: text[..i].encode_utf16().count(), length: at.encode_utf16().count(), kind: "p".into() });
+        }
+    }
+    found.sort_by_key(|m| (m.offset, std::cmp::Reverse(m.length)));
+    let mut out: Vec<msgr::Mention> = Vec::new();
+    for m in found {
+        if out.last().is_none_or(|p| m.offset >= p.offset + p.length) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// A text of an encrypted chat with its mentions written as Meta's apps write them: "@Name"
+/// becomes "@<fbid>@msgr", whose JID goes in `mentionedJID`.
+fn e2ee_mention_text(text: &str, picks: &[(String, i64)]) -> crate::msgr::e2ee_proto::MessageText {
+    let mut picks: Vec<&(String, i64)> = picks.iter().filter(|(n, _)| !n.is_empty() && text.contains(&format!("@{n}"))).collect();
+    // Longest first: "@Ann Lee" must not lose its end to "@Ann".
+    picks.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+    let mut out = text.to_string();
+    let mut jids: Vec<String> = Vec::new();
+    for (name, id) in picks {
+        let jid = format!("{id}@msgr");
+        if out.contains(&format!("@{name}")) {
+            out = out.replace(&format!("@{name}"), &format!("@{jid}"));
+            if !jids.contains(&jid) {
+                jids.push(jid);
+            }
+        }
+    }
+    crate::msgr::e2ee_proto::MessageText { text: out, mentioned_jids: jids }
+}
+
+/// A text of an encrypted chat: its mentions ("@<fbid>@msgr", or "@<fbid>") written "@<fbid>"
+/// with the person in `com.omnichat.mentions`, so the app shows their current name there.
+fn e2ee_text(t: &crate::msgr::e2ee_proto::MessageText) -> Value {
+    let mut body = t.text.clone();
+    let mut map = serde_json::Map::new();
+    for jid in &t.mentioned_jids {
+        let Some(fbid) = jid.split('@').next().filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_digit())) else { continue };
+        body = body.replace(&format!("@{fbid}@msgr"), &format!("@{fbid}"));
+        if body.contains(&format!("@{fbid}")) {
+            map.insert(fbid.to_string(), json!(Inbox::user_id(NET, fbid)));
+        }
+    }
+    let mut c = json!({ "msgtype": "m.text", "body": body });
+    if !map.is_empty() {
+        c["com.omnichat.mentions"] = Value::Object(map);
+    }
+    c
 }
 
 /// A shared link or post (an "XMA" card): the text, with the card as a link preview.
@@ -1914,9 +2253,9 @@ fn decode_application(buf: &[u8]) -> Option<(Consumer, Option<Quoted>)> {
 /// What an encrypted message shows; None for kinds handled elsewhere (reactions, edits).
 fn e2ee_content(c: &Consumer) -> Option<Value> {
     Some(match c {
-        Consumer::Text(t) => json!({ "msgtype": "m.text", "body": t.text }),
+        Consumer::Text(t) => e2ee_text(t),
         Consumer::ExtendedText { text, url, title, description } => {
-            let mut out = json!({ "msgtype": "m.text", "body": text.text });
+            let mut out = e2ee_text(text);
             if !url.is_empty() {
                 let mut p = json!({ "matched_url": url, "og:url": url });
                 if !title.is_empty() {
@@ -1985,6 +2324,84 @@ pub fn cookie_fbid(cookies: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn older_pages_end_only_when_the_server_says_so() {
+        // The server's range decides.
+        assert_eq!(older_page_ends(Some(Some(false)), true, 2), (true, 0));
+        assert_eq!(older_page_ends(Some(Some(true)), false, 2), (false, 0));
+        // "Nothing new" for the page asked: the start, unless messages came anyway.
+        assert_eq!(older_page_ends(Some(None), false, 0), (true, 0));
+        assert_eq!(older_page_ends(Some(None), true, 0), (false, 0));
+        // A slow or lost answer no longer marks the chat complete for good: only three empty,
+        // silent pages in a row do.
+        assert_eq!(older_page_ends(None, false, 0), (false, 1));
+        assert_eq!(older_page_ends(None, false, 1), (false, 2));
+        assert_eq!(older_page_ends(None, false, 2), (true, 3));
+        assert_eq!(older_page_ends(None, true, 2), (false, 0));
+    }
+
+    #[test]
+    fn reconnection_waits_grow_and_cap() {
+        let w: Vec<u64> = (1..=8).map(|f| reconnect_wait(f).as_secs()).collect();
+        assert_eq!(w, [3, 10, 30, 60, 120, 300, 600, 600]);
+        assert_eq!(reconnect_wait(0).as_secs(), 3);
+    }
+
+    #[test]
+    fn mentions_both_ways() {
+        let ann = Inbox::user_id(NET, "100");
+        // Received in a non-encrypted chat: the name as written, by UTF-16 place ("é" is one
+        // unit, the emoji two).
+        let text = "😀 é @Ann Lee and @everyone";
+        let ms = vec![
+            msgr::Mention { id: 100, offset: 5, length: 8, kind: "p".into() },
+            msgr::Mention { id: 556, offset: 18, length: 9, kind: "t".into() },
+        ];
+        assert_eq!(ls_mention_map(text, &ms), Some(json!({ "Ann Lee": ann })));
+        assert_eq!(ls_mention_map(text, &[msgr::Mention { id: 1, offset: 90, length: 3, kind: "p".into() }]), None);
+        // Sent in a non-encrypted chat: the places of "@Name", longer names first.
+        let picks = vec![("Ann".to_string(), 100), ("Ann Lee".to_string(), 101)];
+        let found = ls_mentions_in("😀 @Ann Lee, @Ann", &picks);
+        assert_eq!(found, vec![
+            msgr::Mention { id: 101, offset: 3, length: 8, kind: "p".into() },
+            msgr::Mention { id: 100, offset: 13, length: 4, kind: "p".into() },
+        ]);
+        // Sent in an encrypted chat: "@<fbid>@msgr" and the JID.
+        let t = e2ee_mention_text("hi @Ann Lee and @Ann", &picks);
+        assert_eq!(t.text, "hi @101@msgr and @100@msgr");
+        assert_eq!(t.mentioned_jids, ["101@msgr", "100@msgr"]);
+        assert!(e2ee_mention_text("no one", &picks).mentioned_jids.is_empty());
+        // Received in an encrypted chat: "@<fbid>", the person in the map (named when shown).
+        let c = e2ee_text(&crate::msgr::e2ee_proto::MessageText { text: "hey @100@msgr".into(), mentioned_jids: vec!["100@msgr".into()] });
+        assert_eq!((c["body"].as_str(), &c["com.omnichat.mentions"]), (Some("hey @100"), &json!({ "100": ann })));
+        assert!(e2ee_text(&crate::msgr::e2ee_proto::MessageText::plain("x")).get("com.omnichat.mentions").is_none());
+        assert_eq!(fbid_of_user(&ann), Some(100));
+        assert_eq!(fbid_of_user(&Inbox::user_id("whatsapp", "100")), None);
+    }
+
+    #[test]
+    fn edits_keep_media_and_skip_repeats() {
+        assert_eq!(edit_kind(&json!({ "msgtype": "m.text", "body": "a" }), "a"), EditKind::Same);
+        assert_eq!(edit_kind(&json!({ "msgtype": "m.text", "body": "a" }), "b"), EditKind::Text);
+        assert_eq!(edit_kind(&json!({ "msgtype": "m.image", "body": "look" }), "new caption"), EditKind::Caption);
+        let m = test_msgr();
+        let (room, _) = m.inbox.room_for(NET, "100", "556", false, "G");
+        let msg = msgr::Message { thread_key: 556, message_id: "m1".into(), sender_id: 2, text: Some("old".into()), timestamp_ms: 5, ..Default::default() };
+        m.apply_ls_message(&room, &msg, false);
+        m.apply_edit(&room, "m1", "new", 6);
+        let c = content_of(&m, &room, "m1");
+        assert_eq!(c["body"], "new");
+        // The event looked up first: the database lock isn't taken twice.
+        let edited = |m: &Msgr| -> i64 {
+            let ev = m.inbox.event_of(&room, "m1").unwrap();
+            m.inbox.db().query_row("SELECT edited_ts FROM event WHERE event_id=?", [ev], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(edited(&m), 6);
+        // The same edit again: nothing changes (not even the edit's time).
+        m.apply_edit(&room, "m1", "new", 9);
+        assert_eq!(edited(&m), 6);
+    }
+
     #[test]
     fn only_the_author_edits_or_deletes() {
         use super::author_may_change as may;

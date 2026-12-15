@@ -9,7 +9,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createHmac } from "node:crypto"
+import { createHmac, createHash } from "node:crypto"
 import assert from "node:assert/strict"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -22,18 +22,21 @@ const T0 = Date.UTC(2027, 0, 10, 12)
 const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, "0")).join("")
 
 // ---- Stripe stand-in ----
-const INSTALL_LIFE = hex(16), INSTALL_T1 = hex(16), INSTALL_T2 = hex(16)
+const INSTALL_LIFE = hex(16), INSTALL_T1 = hex(16), INSTALL_T2 = hex(16), INSTALL_NG = hex(16)
 const end = Math.floor(Date.now() / 1000) + 30 * 86400
 const subs = {
   sub_t1: { id: "sub_t1", status: "trialing", current_period_end: end, default_payment_method: { card: { fingerprint: "fp_same" } } },
   sub_t2: { id: "sub_t2", status: "trialing", current_period_end: end, default_payment_method: { card: { fingerprint: "fp_same" } } },
   sub_w: { id: "sub_w", status: "active", current_period_end: end },
+  sub_ng: { id: "sub_ng", status: "active", current_period_end: end, items: { data: [{ id: "si_ng", price: { id: "price_mc" } }] },
+    default_payment_method: { card: { fingerprint: "fp_ng", country: "NG" } } },
 }
 const sessions = {
   // Paid on the same Stripe account, but not through this Worker's checkout (a payment link).
   cs_test_other: { id: "cs_test_other", status: "complete", payment_status: "paid", mode: "payment", metadata: {}, customer: "cus_x" },
   cs_test_life: { id: "cs_test_life", status: "complete", payment_status: "paid", mode: "payment", metadata: { plan: "premium_lifetime" }, client_reference_id: INSTALL_LIFE, customer: "cus_1" },
   cs_test_t1: { id: "cs_test_t1", status: "complete", payment_status: "no_payment_required", mode: "subscription", metadata: { plan: "premium_monthly" }, client_reference_id: INSTALL_T1, customer: "cus_2", subscription: "sub_t1" },
+  cs_test_ng: { id: "cs_test_ng", status: "complete", payment_status: "paid", mode: "subscription", metadata: { plan: "premium_monthly", region: "c" }, client_reference_id: INSTALL_NG, customer: "cus_ng", subscription: "sub_ng" },
   cs_test_t2: { id: "cs_test_t2", status: "complete", payment_status: "no_payment_required", mode: "subscription", metadata: { plan: "premium_monthly" }, client_reference_id: INSTALL_T2, customer: "cus_3", subscription: "sub_t2" },
 }
 // A lifetime price still in PRICES (as it was before): it must not be sold any more.
@@ -41,6 +44,8 @@ const prices = {
   price_m: { id: "price_m", unit_amount: 499, currency: "eur", recurring: { interval: "month" }, product: { name: "Premium" },
     currency_options: { eur: { unit_amount: 499 }, usd: { unit_amount: 599 }, chf: { unit_amount: 590 } } },
   price_l: { id: "price_l", unit_amount: 9900, currency: "eur", recurring: null, product: { name: "Premium lifetime" } },
+  // Group "c"'s price (lower-middle and low-income countries): dollars only.
+  price_mc: { id: "price_mc", unit_amount: 209, currency: "usd", recurring: { interval: "month" }, product: { name: "Premium" } },
 }
 const stripeCalls = []
 const stripeServer = createServer((req, res) => {
@@ -60,6 +65,8 @@ const stripeServer = createServer((req, res) => {
     if (path === "/v1/coupons/XMAS") return send(200, { id: "XMAS", valid: true, duration: "repeating", duration_in_months: 3, percent_off: 50 })
     m = path.match(/^\/v1\/prices\/(\w+)$/)
     if (m && prices[m[1]]) return send(200, prices[m[1]])
+    if (req.method === "POST" && path === "/v1/billing_portal/configurations") return send(200, { id: `bpc_${stripeCalls.length}` })
+    if (req.method === "POST" && path === "/v1/billing_portal/sessions") return send(200, { url: "https://billing.stripe.test/p" })
     if (req.method === "POST" && path === "/v1/checkout/sessions") return send(200, { id: "cs_test_new", url: "https://checkout.stripe.test/cs_test_new" })
     m = path.match(/^\/v1\/subscriptions\/(\w+)$/)
     if (m && subs[m[1]]) {
@@ -115,6 +122,7 @@ STRIPE_WEBHOOK = "${WEBHOOK_SECRET}"
 SIGNING_KEY = "${priv}"
 ADMIN_KEY = "admin-test"
 PRICES = '{"premium_monthly": "price_m", "premium_lifetime": "price_l"}'
+REGIONAL_PRICES = '{"c": {"premium_monthly": "price_mc"}, "bad": {"premium_monthly": "price_x"}}'
 TRIAL_CODES = '{"BETA": {"days": 7, "tier": "premium", "max": 100}}'
 TRIALS = '{"premium_monthly": 7}'
 PROMO = '{"coupon": "XMAS", "plans": ["premium_monthly", "premium_yearly"], "from": "2000-01-01", "until": "2099-12-31", "name": "christmas", "title": {"en": "Holiday deal", "fr": " Offre des fêtes ", "FR": "ignored", "de": ""}}'
@@ -268,6 +276,45 @@ await check("prices in the visitor's money: francs in Switzerland, euros in the 
     assert.equal(r.status, 200, r.text)
     assert.equal(stripeCalls.slice(before).find(c => c.path === "/v1/checkout/sessions").body.currency, cur, country)
   }
+})
+
+await check("prices by country: group c's price in Nigeria and India, PRICES elsewhere and in groups without prices", async () => {
+  const seen = {}
+  for (const country of ["NG", "IN", "BR", "FR", "US"]) {
+    const plans = await (await fetch(`${origin}/plans`, { headers: { "x-test-country": country } })).json()
+    seen[country] = [plans.plans[0].currency, plans.plans[0].amount]
+  }
+  // Brazil is in group b, which has no prices here: the usual one.
+  assert.deepEqual(seen, { NG: ["usd", 209], IN: ["usd", 209], BR: ["usd", 599], FR: ["eur", 499], US: ["usd", 599] })
+  for (const [country, price, region] of [["NG", "price_mc", "c"], ["FR", "price_m", undefined]]) {
+    const before = stripeCalls.length
+    const r = await call("/checkout", { plan: "premium_monthly", install: hex(16) }, T0, { "x-test-country": country })
+    assert.equal(r.status, 200, r.text)
+    const form = stripeCalls.slice(before).find(c => c.path === "/v1/checkout/sessions").body
+    assert.equal(form["line_items[0][price]"], price, country)
+    assert.equal(form["metadata[region]"], region, country)
+    assert.equal(form.currency, undefined, "group c's price has only its own money")
+  }
+})
+
+await check("a licence bought at group c's price: its plan, and the subscription page with group c's prices only", async () => {
+  const claim = await call("/claim", { session: "cs_test_ng", install: INSTALL_NG })
+  assert.equal(claim.status, 200, claim.text)
+  assert.equal((await verifyToken(claim.body.token)).p, "premium_monthly")
+  // Renewals and changes still find the plan of group c's price.
+  const ev = await webhook({ type: "customer.subscription.updated", data: { object: { id: "sub_ng" } } })
+  assert.equal(ev.status, 200, ev.text)
+  const again = await call("/refresh", { key: claim.body.key, install: INSTALL_NG })
+  assert.equal((await verifyToken(again.body.token)).p, "premium_monthly")
+  // Opened from France (a VPN, a trip): still group c's prices in the portal.
+  const before = stripeCalls.length
+  const r = await call("/portal", { key: claim.body.key, install: INSTALL_NG, plan: "premium_monthly" }, T0, { "x-test-country": "FR" })
+  assert.equal(r.status, 200, r.text)
+  const calls = stripeCalls.slice(before)
+  const conf = calls.find(c => c.path === "/v1/billing_portal/configurations")?.body || {}
+  const listed = Object.entries(conf).filter(([k]) => /\[prices\]/.test(k)).map(([, v]) => v)
+  assert.deepEqual(listed, ["price_mc"])
+  assert.equal(calls.find(c => c.path === "/v1/billing_portal/sessions").body["flow_data[subscription_update_confirm][items][0][price]"], "price_mc")
 })
 
 await check("a lifetime licence sold before keeps working: claimed again, renewed, on a new phone", async () => {
@@ -446,6 +493,36 @@ await check("pages in the visitor's language: ?lang, else Accept-Language, else 
   assert.equal(form.locale, "pt-BR")
   assert.match(form.cancel_url, /\/cancel\?lang=pt$/)
   assert.match(form.success_url, /lang=pt$/)
+})
+
+await check("a message to the phone that sent a report: shown first among its popups, marked delivered, gone after forget", async () => {
+  const install = hex(16)
+  const ref = createHash("sha256").update(`mosaik-report:${install}`).digest("base64url").slice(0, 22)
+  const later = T0 + 60 * DAY
+  assert.equal((await call("/report", { text: "the reply test", install: ref, version: "1.0.0-beta.5 (30)" }, later)).status, 200)
+  const admin = (method, body, q = "") => fetch(`${origin}/admin/messages${q}`, { method, headers: { "x-admin-key": "admin-test", "content-type": "application/json" }, body: body && JSON.stringify(body) })
+  // The dashboard offers to reply to it.
+  const html = await (await fetch(`${origin}/admin?format=html`, { headers: { "x-admin-key": "admin-test" } })).text()
+  assert.ok(html.includes(`data-to="${ref}"`), "a Répondre button for the report")
+  // Only with the admin key, only text and links to our sites.
+  assert.equal((await fetch(`${origin}/admin/messages`, { method: "POST", headers: { "x-admin-key": "wrong" }, body: JSON.stringify({ to: ref, text: "hi" }) })).status, 403)
+  assert.equal((await admin("POST", { to: ref, text: "hi", url: "https://evil.example/login" })).status, 400)
+  assert.equal((await admin("POST", { to: ref, text: "hi", url: "http://github.com/x" })).status, 400)
+  assert.equal((await admin("POST", { to: ref, text: "x".repeat(601) })).status, 400)
+  assert.equal((await admin("POST", { to: "short", text: "hi" })).status, 400)
+  const sent = await admin("POST", { to: ref, text: "Thanks! Fixed in beta 6.\u0007", url: "https://discord.gg/mosaik" })
+  assert.equal(sent.status, 200)
+  const id = (await sent.json()).message.id
+  const ask = () => call("/popups", { install, lang: "fr", version: 30, tier: "free", days: 0 }, later)
+  const first = (await ask()).body.popups[0]
+  assert.deepEqual([first.id, first.title, first.text, first.action, first.url, first.button], [`msg-${id}`, "Un message de Mosaik", "Thanks! Fixed in beta 6.", "url", "https://discord.gg/mosaik", "Ouvrir"])
+  // Another phone doesn't get it.
+  assert.ok(!(await call("/popups", { install: hex(16), lang: "fr", version: 30, tier: "free", days: 0 }, later)).body.popups.some(p => p.id.startsWith("msg-")))
+  const listed = await (await admin("GET", null, `?to=${ref}`)).json()
+  assert.ok(listed.messages[0].delivered, "marked delivered")
+  // Extra Privacy's "forget" deletes the messages with the reports.
+  assert.equal((await call("/forget", { install: ref }, later)).status, 200)
+  assert.equal((await ask()).body.popups.filter(p => p.id.startsWith("msg-")).length, 0)
 })
 
 if (process.exitCode) console.log("\n--- wrangler log (end) ---\n" + log.slice(-4000))

@@ -29,6 +29,25 @@
   import { updates } from "./lib/state/updates.svelte";
   import { clearNotifications } from "./lib/state/notify";
 
+  import { toast } from "./lib/state/toast.svelte";
+
+  $effect(() => {
+    const plan = app.premium;
+    if (app.status !== "ready" || !plan.premium || plan.plan !== "privacy_christmas") return;
+    const end = Number(plan.expires) * 1000;
+    const remaining = end - Date.now();
+    if (!(remaining > 0)) return;
+    if (!localStorage.getItem("christmas_2026")) {
+      const date = new Date(end).toLocaleString(undefined, {
+        timeZone: "Europe/Paris", dateStyle: "medium", timeStyle: "long",
+      });
+      toast(t("Christmas gift · Extra Privacy until %1. Your analytics setting stays the same.", date), "info", 7000);
+      localStorage.setItem("christmas_2026", "1");
+    }
+    const timer = setTimeout(() => app.loadPremium(), Math.min(remaining, 2_147_483_647));
+    return () => clearTimeout(timer);
+  });
+
   onMount(() => {
     app.init();
     updates.init(app.prefs.autoUpdate);
@@ -142,6 +161,7 @@
     <div class="boot" data-tauri-drag-region>
       <h2>{t("The engine couldn't start")}</h2>
       <p class="dim">{app.error}</p>
+      <button class="btn primary" onclick={() => window.location.reload()}>{t("Retry")}</button>
     </div>
   {:else}
     {#if !narrow || (!app.selected && app.view === "chats")}

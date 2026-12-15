@@ -23,8 +23,10 @@
 //!   come as [`Event`]s, on the I/O task: the callback must not block.
 //! - Threads with `is_e2ee()` get their metadata here but their messages from the encrypted
 //!   half (`web-chat-e2ee.facebook.com`); `send_text` refuses them.
-//! - The connection is not re-opened by itself: after [`Event::Disconnected`], connect again
-//!   (the cookies stay valid; the page gives fresh cursors).
+//! - The connection is not re-opened by itself: after [`Event::Disconnected`], [`Messenger::resume`]
+//!   opens a new socket for the same page and syncs on from the cursors reached (as the web
+//!   client does: nothing between the two connections is lost, and the page isn't loaded
+//!   again); connect again when the page is old or the resume fails.
 //! - Nothing is persisted here: the state lives as long as the `Messenger`.
 //!
 //! The Lightspeed "step" programs and the procedures' argument positions are in [`ls`].
@@ -59,7 +61,7 @@ use serde_json::{Value as Json, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_websockets::Message as WsMessage;
 
-pub use ls::{Attachment, Contact, Message, Participant, Proc, Thread};
+pub use ls::{Attachment, Contact, Mention, Message, Participant, Proc, Thread};
 pub use session::Session;
 
 /// Error of the Messenger client (a sentence for the log or the user).
@@ -99,7 +101,8 @@ pub enum Event {
     /// A message of a non-encrypted chat, new or updated (also our own, echoed with our otid).
     Message(Message),
     MessageDeleted { thread_key: i64, message_id: String },
-    MessageEdited { message_id: String, text: Option<String> },
+    /// A message's text changed; `edit_count` is how many times it was edited (0: not said).
+    MessageEdited { message_id: String, text: Option<String>, edit_count: i64 },
     Reaction { thread_key: i64, message_id: String, actor_id: i64, reaction: Option<String> },
     /// A poll, new or changed (answers added, votes).
     Poll(Poll),
@@ -108,6 +111,9 @@ pub enum Event {
     /// Someone (maybe us elsewhere) read the chat up to `watermark_ms`.
     Read { thread_key: i64, contact_id: i64, watermark_ms: i64 },
     Typing { thread_key: i64, sender_id: i64, typing: bool },
+    /// A page of a chat's messages was given (`has_more_before`: whether older ones exist), or
+    /// a page asked for brought nothing new (None).
+    MessageRange { thread_key: i64, min_timestamp_ms: i64, has_more_before: Option<bool> },
     /// The initial sync is done (connect returns right after).
     Synced,
     Disconnected(String),
@@ -136,7 +142,7 @@ impl Config {
 const SYNC_DATABASES: &[i64] = &[1, 2, 16, 26, 95, 140, 141, 143, 145, 196, 198, 202];
 
 /// The local tables (the subset kept).
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct State {
     pub threads: HashMap<i64, Thread>,
     pub contacts: HashMap<i64, Contact>,
@@ -308,10 +314,14 @@ impl State {
                 if let Some(t) = self.message_threads.get(&message_id)
                     && let Some(m) = self.messages.get_mut(t).and_then(|l| l.iter_mut().find(|x| x.message_id == message_id))
                 {
+                    // The same edit again (a resync, another stream): already applied.
+                    if edit_count > 0 && m.edit_count >= edit_count {
+                        return ev;
+                    }
                     m.text = text.clone();
                     m.edit_count = edit_count;
                 }
-                ev.push(Event::MessageEdited { message_id, text });
+                ev.push(Event::MessageEdited { message_id, text, edit_count });
             }
             Proc::Reaction { thread_key, message_id, actor_id, reaction, .. } => {
                 ev.push(Event::Reaction { thread_key, message_id, actor_id, reaction });
@@ -397,6 +407,7 @@ impl State {
                 }
             }
             Proc::TaskDone { .. } => {}
+            Proc::MessageRange { thread_key, min_timestamp_ms, has_more_before } => ev.push(Event::MessageRange { thread_key, min_timestamp_ms, has_more_before }),
         }
         ev
     }
@@ -421,6 +432,34 @@ impl State {
             }
         }
         Event::Poll(self.polls[&poll_id].clone())
+    }
+
+    /// Applies a mailbox snapshot taken mid-session (`Messenger::resnapshot_mailbox`): only what
+    /// concerns the chats whose last activity moved on since we knew them (the others are
+    /// already up to date here, and applying them again would replay old rows); rows of no
+    /// chat (people) as they are; the sync bookkeeping not at all (the cursor is the caller's).
+    /// Gives the events and how many chats changed.
+    pub fn apply_snapshot(&mut self, calls: &[ls::Call], keep: usize) -> (Vec<Event>, usize) {
+        let changed: std::collections::HashSet<i64> = calls
+            .iter()
+            .filter(|c| c.name == "deleteThenInsertThread")
+            .filter_map(|c| match ls::typed(c) {
+                Some(Proc::Thread(t)) if self.threads.get(&t.thread_key).is_none_or(|old| t.last_activity_ms > old.last_activity_ms) => Some(t.thread_key),
+                _ => None,
+            })
+            .collect();
+        let mut ev = Vec::new();
+        if changed.is_empty() {
+            return (ev, 0);
+        }
+        for c in calls {
+            let Some(p) = ls::typed(c) else { continue };
+            if matches!(p, Proc::SyncCursor { .. } | Proc::TaskDone { .. }) || p.thread_key().is_some_and(|k| !changed.contains(&k)) {
+                continue;
+            }
+            ev.extend(self.apply(p, keep));
+        }
+        (ev, changed.len())
     }
 
     /// Applies a whole answer payload; gives its events and the names of procedures not used.
@@ -461,8 +500,9 @@ pub fn task_error(answer: &Json) -> Option<String> {
     })
 }
 
-/// The payload of task 46 (send): a text (send type 1), or uploaded files (3) with a caption.
-fn send_payload(thread_key: i64, otid: &str, sync_group: i64, text: &str, reply_to: Option<&str>, attachment_fbids: &[i64]) -> Json {
+/// The payload of task 46 (send): a text (send type 1), or uploaded files (3) with a caption,
+/// with the people it mentions (`mention_data`).
+fn send_payload(thread_key: i64, otid: &str, sync_group: i64, text: &str, reply_to: Option<&str>, attachment_fbids: &[i64], mentions: &[Mention]) -> Json {
     let mut p = json!({
         "thread_id": thread_key,
         "otid": otid,
@@ -483,7 +523,87 @@ fn send_payload(thread_key: i64, otid: &str, sync_group: i64, text: &str, reply_
     if let Some(r) = reply_to.filter(|r| !r.is_empty()) {
         p["reply_metadata"] = json!({ "reply_source_id": r, "reply_source_type": 1, "reply_type": 0 });
     }
+    if !mentions.is_empty() && !text.is_empty() {
+        p["mention_data"] = ls::mention_data(mentions);
+    }
     p
+}
+
+/// The GraphQL query that runs one Lightspeed request over HTTP (messenger.com's
+/// `LSPlatformGraphQLLightspeedRequestQuery`).
+const LS_QUERY: (&str, &str) = ("LSPlatformGraphQLLightspeedRequestQuery", "9697184873702141");
+
+/// The variables of a mailbox snapshot (database 1, no cursor: taken whole, with the
+/// mailbox's sync parameters), as a sync request of type 1 sent over GraphQL.
+fn snapshot_variables(session: &Session, device_id: &str, request_id: i64, locale: &str) -> Json {
+    let sync_params = session.mailbox_sync_params.clone().unwrap_or_else(|| json!({ "locale": locale }).to_string());
+    let request = json!({ "database": 1, "epoch_id": 0, "sync_params": sync_params, "last_applied_cursor": null, "version": session.version });
+    json!({ "deviceId": device_id, "includeChatVisibility": false, "requestId": request_id, "requestPayload": request.to_string(), "requestType": 1 })
+}
+
+/// The Lightspeed answer inside the GraphQL answer (`viewer.lightspeed_web_request.payload`).
+fn snapshot_payload(answer: &Json) -> Result<Json, String> {
+    let payload = answer.pointer("/data/viewer/lightspeed_web_request/payload").and_then(Json::as_str);
+    match payload {
+        Some(p) => serde_json::from_str(p).map_err(|e| format!("snapshot: {e}")),
+        None => Err(format!("snapshot: no Lightspeed answer (error {})", answer["error"])),
+    }
+}
+
+/// Rounds of a database's catch-up at most (each answer is a page of what changed).
+const CATCH_UP_ROUNDS: usize = 20;
+/// How long a sync answer is waited for.
+const SYNC_ANSWER: Duration = Duration::from_secs(30);
+
+/// The cursor to sync a database on from, when its answer (to a request sent from `sent`)
+/// leaves more to take: only for the databases followed to their end, and only by cursor
+/// (an answer that asks for the sync parameters again ends the catch-up).
+fn next_sync_cursor(database: i64, sent: Option<&str>, answer: &Json) -> Option<String> {
+    if !ls::CATCH_UP_DATABASES.contains(&database) {
+        return None;
+    }
+    let calls = ls::decode_payload(answer).ok()?;
+    let block = ls::sync_blocks(&calls).into_iter().find(|b| b.database == database)?;
+    if block.send_sync_params {
+        return None;
+    }
+    block.more_after(sent).map(str::to_string)
+}
+
+/// How long after a sequence bump the mailbox is taken again, at least, and how often at most
+/// (several bumps in a row make one snapshot).
+const RESNAPSHOT_DELAY: Duration = Duration::from_secs(3);
+const RESNAPSHOT_MIN_INTERVAL: Duration = Duration::from_secs(30);
+/// Resubscribing makes the socket send a bump of its own: ignored for this long.
+const RESUBSCRIBE_ECHO: Duration = Duration::from_secs(5);
+
+/// The mailbox snapshots of the "open write" experiment.
+#[derive(Default)]
+struct Resnapshot {
+    pending: bool,
+    last: Option<std::time::Instant>,
+    /// The cursor the resubscribe's own bump starts from, until when.
+    echo: Option<(String, std::time::Instant)>,
+}
+
+impl Resnapshot {
+    /// When the next snapshot may be taken, or None when one is already on its way.
+    fn schedule(&mut self, now: std::time::Instant) -> Option<Duration> {
+        if self.pending {
+            return None;
+        }
+        self.pending = true;
+        let since = self.last.map(|l| now.saturating_duration_since(l)).unwrap_or(RESNAPSHOT_MIN_INTERVAL);
+        Some(RESNAPSHOT_DELAY.max(RESNAPSHOT_MIN_INTERVAL.saturating_sub(since)))
+    }
+
+    /// Whether a bump is the echo of our own resubscribe (the echo is looked for once).
+    fn is_echo(&mut self, current_cursor: Option<&str>, now: std::time::Instant) -> bool {
+        match self.echo.take() {
+            Some((cursor, until)) => current_cursor == Some(cursor.as_str()) && now < until,
+            None => false,
+        }
+    }
 }
 
 /// Milliseconds since 1970.
@@ -508,6 +628,9 @@ struct Inner {
     waiting: Mutex<HashMap<i64, oneshot::Sender<Json>>>,
     closed: AtomicBool,
     on_event: Callback,
+    resnapshot: Mutex<Resnapshot>,
+    /// Databases being synced again after a live sync reset.
+    resyncing: Mutex<std::collections::HashSet<i64>>,
 }
 
 /// A connected Messenger account (non-encrypted half).
@@ -559,7 +682,27 @@ impl Messenger {
         for e in events {
             on_event(e);
         }
+        Self::open(session, config, state, on_event, Resnapshot::default()).await
+    }
 
+    /// A new socket for the same page, resuming each database from the cursor this connection
+    /// reached, as the web client does after a dropped connection: what came meanwhile is
+    /// synced (nothing is lost between the two sockets), the chats, people and messages known
+    /// stay, and messenger.com isn't loaded again.
+    pub async fn resume(&self, on_event: Callback) -> R<Messenger> {
+        let state = self.inner.state.lock().unwrap().clone();
+        let resnapshot = Resnapshot { last: self.inner.resnapshot.lock().unwrap().last, ..Default::default() };
+        let m = Self::open(self.inner.session.clone(), self.inner.config.clone(), state, on_event, resnapshot).await?;
+        if m.inner.session.open_write {
+            // The new messages of the gap may have been left out of the socket's pushes: the
+            // mailbox is taken again once (no more often than usual).
+            m.on_sequence_bump(None);
+        }
+        Ok(m)
+    }
+
+    /// Opens the gateway socket and syncs every database from the state's cursors.
+    async fn open(session: Session, config: Config, state: State, on_event: Callback, resnapshot: Resnapshot) -> R<Messenger> {
         let device = if config.device_id.len() == 36 { config.device_id.clone() } else { uuid4() };
         let mut path = format!(
             "/ws/lightspeed?x-dgw-appid={}&x-dgw-appversion=0&x-dgw-authtype=1:0&x-dgw-version=5&x-dgw-uuid={}&x-dgw-tier=prod&x-dgw-loggingid={}",
@@ -584,6 +727,8 @@ impl Messenger {
             waiting: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
             on_event,
+            resnapshot: Mutex::new(resnapshot),
+            resyncing: Mutex::new(Default::default()),
         });
         let io = inner.clone();
         tokio::spawn(async move {
@@ -602,14 +747,20 @@ impl Messenger {
     }
 
     async fn initial_sync(&self) {
-        let mut answers = Vec::new();
+        let mut syncs = Vec::new();
         for &db in SYNC_DATABASES {
             let cursor = self.inner.state.lock().unwrap().cursors.get(&db).cloned();
-            if let Ok(rx) = self.sync_request(db, cursor) {
-                answers.push(rx);
-            }
+            // Sent here, in the databases' order as before; the rest of each catch-up in a
+            // task, which goes on if it outlasts the wait below.
+            let Ok(first) = self.sync_request(db, cursor.clone()) else { continue };
+            let me = self.clone();
+            syncs.push(tokio::spawn(async move {
+                if let Err(e) = me.follow_sync(db, cursor, first).await {
+                    log::info!("messenger: database {db} not synced: {e}");
+                }
+            }));
         }
-        let all = futures_util::future::join_all(answers);
+        let all = futures_util::future::join_all(syncs);
         if tokio::time::timeout(Duration::from_secs(20), all).await.is_err() {
             log::warn!("messenger: some sync requests got no answer in 20 s");
         }
@@ -724,6 +875,60 @@ impl Messenger {
         Ok(rx.expect("waited"))
     }
 
+    /// Syncs a database from a cursor (None: whole, with the sync parameters) and, for the
+    /// databases followed to their end, again from each answer's next cursor while it moves
+    /// on, as the web client does. Without that, a connection that started behind (a page
+    /// read a while ago, a resumed socket, a sync reset) stays behind: what came in between
+    /// never shows.
+    async fn sync_database(&self, database: i64, cursor: Option<String>) -> R<()> {
+        let first = self.sync_request(database, cursor.clone())?;
+        self.follow_sync(database, cursor, first).await
+    }
+
+    /// [`Self::sync_database`] once its first request (from `cursor`) was sent.
+    async fn follow_sync(&self, database: i64, cursor: Option<String>, first: oneshot::Receiver<Json>) -> R<()> {
+        let mut cursor = cursor;
+        let mut rx = Some(first);
+        for _ in 0..CATCH_UP_ROUNDS {
+            let rx = match rx.take() {
+                Some(r) => r,
+                None => self.sync_request(database, cursor.clone())?,
+            };
+            let answer = match tokio::time::timeout(SYNC_ANSWER, rx).await {
+                Ok(Ok(a)) => a,
+                Ok(Err(_)) => return Err("disconnected before the answer".into()),
+                Err(_) => return Err(format!("no answer in {} s", SYNC_ANSWER.as_secs()).into()),
+            };
+            match next_sync_cursor(database, cursor.as_deref(), &answer) {
+                Some(next) => {
+                    log::info!("messenger: database {database} has more, syncing on");
+                    cursor = Some(next);
+                }
+                None => return Ok(()),
+            }
+        }
+        log::warn!("messenger: database {database} still had more after {CATCH_UP_ROUNDS} rounds");
+        Ok(())
+    }
+
+    /// The server reset a database's sync on the live socket: it is synced again from the
+    /// cursor the reset gives (once at a time per database). Ignored, the database's pushes
+    /// stopped until the next connection.
+    fn on_sync_reset(&self, block: &ls::SyncBlock) {
+        if !ls::CATCH_UP_DATABASES.contains(&block.database) || !self.inner.resyncing.lock().unwrap().insert(block.database) {
+            return;
+        }
+        log::info!("messenger: sync reset of database {} on the socket, syncing it again", block.database);
+        let cursor = if block.send_sync_params { None } else { block.next.clone().filter(|c| c != "dummy_cursor") };
+        let (me, db) = (self.clone(), block.database);
+        tokio::spawn(async move {
+            if let Err(e) = me.sync_database(db, cursor).await {
+                log::warn!("messenger: database {db} not synced again after a reset: {e}");
+            }
+            me.inner.resyncing.lock().unwrap().remove(&db);
+        });
+    }
+
     /// Sends tasks (type 3) and waits for the answer (10 s at most); an error when the answer
     /// says a task failed.
     async fn tasks(&self, tasks: Vec<(&str, String, Json)>) -> R<()> {
@@ -757,8 +962,74 @@ impl Messenger {
         }
     }
 
+    /// A chat's sync group: its own when the thread row gave it, else 95 for the encrypted
+    /// chats (whose Lightspeed rows live there: accepting or deleting one goes to 95) and 1
+    /// for the others.
     fn sync_group(&self, thread_key: i64) -> i64 {
-        self.thread(thread_key).and_then(|t| t.sync_group).filter(|g| *g > 0).unwrap_or(1)
+        let t = self.thread(thread_key);
+        let default = if t.as_ref().is_some_and(Thread::is_e2ee) { 95 } else { 1 };
+        t.and_then(|t| t.sync_group).filter(|g| *g > 0).unwrap_or(default)
+    }
+
+    /// The socket sent a mailbox transaction with only a sequence bump: with the "open write"
+    /// experiment, a new message it doesn't carry. The mailbox is taken again a little later
+    /// (once for several bumps), unless the bump is the echo of our own resubscribe.
+    fn on_sequence_bump(&self, current_cursor: Option<&str>) {
+        let now = std::time::Instant::now();
+        let delay = {
+            let mut r = self.inner.resnapshot.lock().unwrap();
+            if r.is_echo(current_cursor, now) {
+                log::debug!("messenger: mailbox bump from our resubscribe, ignored");
+                return;
+            }
+            r.schedule(now)
+        };
+        let Some(delay) = delay else { return };
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if let Err(e) = me.resnapshot_mailbox().await {
+                log::info!("messenger: mailbox snapshot failed: {e}");
+            }
+        });
+    }
+
+    /// Takes the mailbox again over GraphQL and applies what changed, then resubscribes the
+    /// socket from the snapshot's cursor: Meta stops pushing a database on the socket after a
+    /// snapshot of it is taken over HTTP, until it is asked for again.
+    async fn resnapshot_mailbox(&self) -> R<()> {
+        {
+            let mut r = self.inner.resnapshot.lock().unwrap();
+            r.pending = false;
+            r.last = Some(std::time::Instant::now());
+        }
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let http = crate::chrome_net::client_for(&self.inner.config.user_agent).timeout(Duration::from_secs(40)).build().map_err(|e| Error(e.to_string()))?;
+        let request_id = self.inner.next_request.fetch_add(1, Ordering::SeqCst);
+        let vars = snapshot_variables(&self.inner.session, &self.inner.config.device_id, request_id, &self.inner.config.locale);
+        let answer = backup::graphql(&http, &self.inner.session, LS_QUERY, &vars).await?;
+        let calls = ls::decode_payload(&snapshot_payload(&answer)?).map_err(|e| Error(e.to_string()))?;
+        let next = ls::first_blocks(&calls).into_iter().find(|b| b.0 == 1).and_then(|b| b.2).filter(|c| c != "dummy_cursor");
+        let (events, changed, cursor) = {
+            let mut s = self.inner.state.lock().unwrap();
+            let (events, changed) = s.apply_snapshot(&calls, self.inner.config.keep_messages);
+            if let Some(c) = &next {
+                s.cursors.insert(1, c.clone());
+            }
+            (events, changed, s.cursors.get(&1).cloned())
+        };
+        log::info!("messenger: mailbox taken again, {changed} chats changed");
+        for e in events {
+            (self.inner.on_event)(e);
+        }
+        let cursor = cursor.ok_or("no cursor to resubscribe the mailbox from")?;
+        if changed == 0 {
+            self.inner.resnapshot.lock().unwrap().echo = Some((cursor.clone(), std::time::Instant::now() + RESUBSCRIBE_ECHO));
+        }
+        self.sync_request(1, Some(cursor))?;
+        Ok(())
     }
 
     /// Asks for people's rows (`deleteThenInsertContact` comes back): task 207.
@@ -836,12 +1107,17 @@ impl Messenger {
     /// Sends a message (task 46): a text, or files already uploaded ([`Self::upload`]) with
     /// an optional caption, maybe answering `reply_to` (a message ID); gives the otid.
     pub async fn send(&self, thread_key: i64, text: &str, reply_to: Option<&str>, attachment_fbids: &[i64]) -> R<String> {
+        self.send_mentioning(thread_key, text, reply_to, attachment_fbids, &[]).await
+    }
+
+    /// [`Self::send`] with the people the text mentions ("@Name" at UTF-16 offsets).
+    pub async fn send_mentioning(&self, thread_key: i64, text: &str, reply_to: Option<&str>, attachment_fbids: &[i64], mentions: &[Mention]) -> R<String> {
         self.plain_thread(thread_key)?;
         if text.is_empty() && attachment_fbids.is_empty() {
             return Err("empty message".into());
         }
         let otid = new_epoch_id().to_string();
-        let p = send_payload(thread_key, &otid, self.sync_group(thread_key), text, reply_to, attachment_fbids);
+        let p = send_payload(thread_key, &otid, self.sync_group(thread_key), text, reply_to, attachment_fbids, mentions);
         self.tasks(vec![("46", thread_key.to_string(), p)]).await?;
         Ok(otid)
     }
@@ -960,6 +1236,37 @@ impl Messenger {
         self.tasks(vec![("146", thread_key.to_string(), p)]).await
     }
 
+    /// Mutes a chat (task 144, as messenger.com sends it): `until_ms` 0 unmutes, -1 mutes for
+    /// good, else when the mute ends.
+    pub async fn mute_thread(&self, thread_key: i64, until_ms: i64) -> R<()> {
+        let p = json!({ "thread_key": thread_key, "mailbox_type": 0, "mute_expire_time_ms": until_ms, "sync_group": self.sync_group(thread_key) });
+        self.tasks(vec![("144", thread_key.to_string(), p)]).await
+    }
+
+    /// Archives a chat (task 146, remove type 1) or brings it back (task 242, queue
+    /// `unarchive_thread`), as messenger.com does (captured 9 Dec. 2026).
+    pub async fn archive_thread(&self, thread_key: i64, on: bool, known_group: Option<i64>) -> R<()> {
+        // An archived chat leaves the list loaded here: its sync group as it was kept.
+        let group = self.thread(thread_key).and_then(|t| t.sync_group).filter(|g| *g > 0).or(known_group).unwrap_or(1);
+        if on {
+            let p = json!({ "thread_key": thread_key, "remove_type": 1, "sync_group": group, "offline_threading_id": "" });
+            self.tasks(vec![("146", thread_key.to_string(), p)]).await
+        } else {
+            let p = json!({ "thread_id": thread_key, "sync_group": group });
+            self.tasks(vec![("242", "unarchive_thread".into(), p)]).await
+        }
+    }
+
+    /// "Mark as unread" (task 49): the chat's read mark moved just before its last message.
+    pub async fn mark_unread(&self, thread_key: i64) -> R<()> {
+        let last = self.thread(thread_key).map(|t| t.last_activity_ms).unwrap_or(0);
+        if last <= 0 {
+            return Err("unknown chat".into());
+        }
+        let p = json!({ "thread_key": thread_key, "last_read_watermark_timestamp_ms": last - 1, "sync_group": self.sync_group(thread_key), "offline_threading_id": null });
+        self.tasks(vec![("49", thread_key.to_string(), p)]).await
+    }
+
     /// Blocks or unblocks someone on Messenger (task 334; action 1 blocks, 0 unblocks).
     pub async fn set_blocked(&self, contact_id: i64, block: bool) -> R<()> {
         let p = json!({ "blockee_id": contact_id, "request_id": uuid4(), "is_messenger_note_block": false, "user_block_action": i64::from(block) });
@@ -1001,17 +1308,70 @@ impl Messenger {
 
 /// How long a gateway socket may stay silent (its pongs included) before it counts as dead.
 const SILENCE: Duration = Duration::from_secs(90);
+/// How often the socket is pinged.
+const PING_EVERY: Duration = Duration::from_secs(25);
+/// After the phone slept, how long the socket has to answer a ping.
+const WAKE_PROBE: Duration = Duration::from_secs(15);
+
+/// Whether the gateway socket is still alive. The runtime's clock stops while the phone
+/// sleeps, so a socket that died meanwhile (its NAT mapping dropped, the server gone) would
+/// need 90 s of the phone being awake to be found dead, and the phone wakes only for moments:
+/// messages came late, or not until the app was reconnected by hand. A sleep is seen by the
+/// wall clock between two pings; after one, the socket must answer within [`WAKE_PROBE`].
+struct Liveness {
+    last_rx: std::time::Instant,
+    last_tick_wall_ms: i64,
+    probe_until: Option<std::time::Instant>,
+}
+
+impl Liveness {
+    fn new(now: std::time::Instant, wall_ms: i64) -> Self {
+        Self { last_rx: now, last_tick_wall_ms: wall_ms, probe_until: None }
+    }
+
+    /// Something came from the gateway.
+    fn received(&mut self, now: std::time::Instant) {
+        self.last_rx = now;
+        self.probe_until = None;
+    }
+
+    /// At a ping: an error when the socket counts as dead; else a ping goes out, and after a
+    /// sleep its answer is awaited until [`Self::deadline`].
+    fn tick(&mut self, now: std::time::Instant, wall_ms: i64) -> Result<(), String> {
+        let slept = wall_ms - self.last_tick_wall_ms > 2 * PING_EVERY.as_millis() as i64;
+        self.last_tick_wall_ms = wall_ms;
+        if now.saturating_duration_since(self.last_rx) > SILENCE {
+            return Err("no answer from the gateway".into());
+        }
+        if slept && self.probe_until.is_none() {
+            self.probe_until = Some(now + WAKE_PROBE);
+        }
+        Ok(())
+    }
+
+    /// When the socket counts as dead if nothing comes before.
+    fn deadline(&self) -> Option<std::time::Instant> {
+        self.probe_until
+    }
+}
 
 /// Reads and writes the WebSocket until it closes.
 async fn io_loop(inner: &Arc<Inner>, mut ws: dgw::Ws, mut rx: mpsc::UnboundedReceiver<Vec<u8>>) -> Result<(), String> {
-    let mut ping = tokio::time::interval(Duration::from_secs(25));
+    let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     // Nothing received (not even a pong) for this long: the socket is dead. Checked on
     // each ping, since a read timeout restarted by every ping would never fire.
-    let mut last_rx = tokio::time::Instant::now();
+    let mut live = Liveness::new(std::time::Instant::now(), now_ms());
     let mut unknown_logged = 0usize;
     loop {
+        let probe = live.deadline();
         tokio::select! {
+            _ = async move {
+                match probe {
+                    Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
+                    None => std::future::pending().await,
+                }
+            } => return Err("no answer from the gateway after the phone slept".into()),
             out = rx.recv() => {
                 match out {
                     Some(b) if !b.is_empty() => ws.send(WsMessage::binary(b)).await.map_err(|e| e.to_string())?,
@@ -1026,13 +1386,11 @@ async fn io_loop(inner: &Arc<Inner>, mut ws: dgw::Ws, mut rx: mpsc::UnboundedRec
                     let _ = ws.close().await;
                     return Ok(());
                 }
-                if last_rx.elapsed() > SILENCE {
-                    return Err("no answer from the gateway".into());
-                }
+                live.tick(std::time::Instant::now(), now_ms())?;
                 ws.send(WsMessage::binary(vec![dgw::T_PING])).await.map_err(|e| e.to_string())?;
             }
             msg = ws.next() => {
-                last_rx = tokio::time::Instant::now();
+                live.received(std::time::Instant::now());
                 let Some(msg) = msg else { return Ok(()) };
                 let msg = msg.map_err(|e| e.to_string())?;
                 if msg.is_close() {
@@ -1074,6 +1432,20 @@ async fn io_loop(inner: &Arc<Inner>, mut ws: dgw::Ws, mut rx: mpsc::UnboundedRec
                     ws.send(WsMessage::binary(r)).await.map_err(|e| e.to_string())?;
                 }
                 for v in answers {
+                    // "Open write": a mailbox push with only a sequence bump means a message
+                    // the socket left out (an answer to our own request is never one).
+                    let waited = v["request_id"].as_i64().is_some_and(|id| inner.waiting.lock().unwrap().contains_key(&id));
+                    if !waited && let Ok(calls) = ls::decode_payload(&v["payload"]) {
+                        let me = Messenger { inner: inner.clone() };
+                        if inner.session.open_write && let Some(current) = ls::sequence_bump(&calls) {
+                            me.on_sequence_bump(current.as_deref());
+                        }
+                        // The cursor the reset gives is stored by the payload's own apply
+                        // below; the resync starts from it.
+                        for b in ls::sync_blocks(&calls).iter().filter(|b| b.is_reset()) {
+                            me.on_sync_reset(b);
+                        }
+                    }
                     let (events, other) = {
                         let mut s = inner.state.lock().unwrap();
                         s.apply_payload(&v["payload"], inner.config.keep_messages)
@@ -1175,13 +1547,18 @@ mod tests {
 
     #[test]
     fn task_payloads_and_errors() {
-        let p = send_payload(5, "123", 1, "hi", Some("mid.$a"), &[]);
+        let p = send_payload(5, "123", 1, "hi", Some("mid.$a"), &[], &[]);
         assert_eq!((p["send_type"].as_i64(), p["text"].as_str(), p["otid"].as_str()), (Some(1), Some("hi"), Some("123")));
         assert_eq!(p["reply_metadata"]["reply_source_id"], "mid.$a");
         assert!(p.get("attachment_fbids").is_none());
-        let p = send_payload(5, "123", 1, "", None, &[99]);
+        let p = send_payload(5, "123", 1, "", None, &[99], &[Mention { id: 1, offset: 0, length: 2, kind: "p".into() }]);
         assert_eq!((p["send_type"].as_i64(), p["attachment_fbids"][0].as_i64()), (Some(3), Some(99)));
         assert!(p.get("text").is_none() && p.get("reply_metadata").is_none());
+        // Mentions go with a text only.
+        assert!(p.get("mention_data").is_none());
+        let p = send_payload(5, "123", 1, "@Ann hi", None, &[], &[Mention { id: 7, offset: 0, length: 4, kind: "p".into() }]);
+        assert_eq!(p["mention_data"]["mention_ids"], "7");
+        assert_eq!(p["mention_data"]["mention_lengths"], "4");
 
         let answer = |steps: Json| Json::from(json!({ "name": null, "step": steps }).to_string());
         let ok = answer(json!([1, [5, "removeTask", [19, "1"]]]));
@@ -1192,6 +1569,167 @@ mod tests {
         assert!(task_error(&refused).is_some());
         let blocked = answer(json!([1, [5, "resetUserBlockStatus", [19, "9"], [19, "1"], true]]));
         assert_eq!(task_error(&blocked), None);
+    }
+
+    #[test]
+    fn repeated_edits_are_applied_once() {
+        let mut s = State::default();
+        s.apply(Proc::Message(Message { thread_key: 1, message_id: "m".into(), text: Some("a".into()), ..Default::default() }), 10);
+        let edit = |n: i64, t: &str| Proc::EditMessage { message_id: "m".into(), text: Some(t.into()), edit_count: n };
+        assert_eq!(s.apply(edit(1, "b"), 10), vec![Event::MessageEdited { message_id: "m".into(), text: Some("b".into()), edit_count: 1 }]);
+        assert!(s.apply(edit(1, "b"), 10).is_empty());
+        assert_eq!(s.apply(edit(2, "c"), 10).len(), 1);
+        // An edit of a message not kept here still goes out (the app has it).
+        assert_eq!(s.apply(Proc::EditMessage { message_id: "x".into(), text: None, edit_count: 1 }, 10).len(), 1);
+    }
+
+    #[test]
+    fn snapshots_apply_only_what_moved_on() {
+        let thread = |key: i64, last: i64| {
+            json!([5, "deleteThenInsertThread", [19, last.to_string()], [19, "0"], "snippet", [9], [9], [9], [9], [19, key.to_string()], [9], [19, "1"]])
+        };
+        let message = |key: i64, id: &str| {
+            let mut a: Vec<Json> = vec![json!([9]); 12];
+            a[0] = json!("hello");
+            a[3] = json!([19, key.to_string()]);
+            a[8] = json!(id);
+            let mut call = vec![json!(5), json!("insertMessage")];
+            call.extend(a);
+            Json::Array(call)
+        };
+        let step = |items: Vec<Json>| {
+            let mut v = vec![json!(1), json!([5, "executeFirstBlockForSyncTransactionV4", [19, "1"], [19, "0"], "OLD", "NEW"])];
+            v.extend(items);
+            json!({ "name": null, "step": Json::Array(v) })
+        };
+        let mut s = State::default();
+        s.apply_payload(&step(vec![thread(10, 1000), thread(20, 2000)]), 10);
+        // Thread 20 moved on (and a new thread 30 came); 10 didn't.
+        let snap = step(vec![thread(10, 1000), thread(20, 2500), thread(30, 100), message(10, "old"), message(20, "new"), json!([5, "verifyContactRowExists", [19, "77"], [9], [9], "Ann"])]);
+        let calls = ls::decode_payload(&snap).unwrap();
+        let (events, changed) = s.apply_snapshot(&calls, 10);
+        assert_eq!(changed, 2);
+        let ids: Vec<String> = events.iter().filter_map(|e| if let Event::Message(m) = e { Some(m.message_id.clone()) } else { None }).collect();
+        assert_eq!(ids, ["new"]);
+        assert!(events.iter().any(|e| matches!(e, Event::Contact(c) if c.id == 77)));
+        assert_eq!(s.threads[&20].last_activity_ms, 2500);
+        // The cursor is the caller's to set, after the resubscribe is ready.
+        assert_eq!(s.cursors.get(&1).map(String::as_str), Some("NEW"));
+        // Nothing moved on: nothing applied.
+        let (events, changed) = s.apply_snapshot(&calls, 10);
+        assert_eq!((events.len(), changed), (0, 0));
+    }
+
+    #[test]
+    fn snapshot_request_and_answer() {
+        let mut session = session::parse_page(r#"["DTSGInitialData",[],{"token":"t"},1]"#, "c_user=4; xs=1".into(), session::UA.into()).unwrap();
+        let v = snapshot_variables(&session, "dev-1", 7, "fr_FR");
+        assert_eq!((v["deviceId"].as_str(), v["requestId"].as_i64(), v["requestType"].as_i64()), (Some("dev-1"), Some(7), Some(1)));
+        let inner: Json = serde_json::from_str(v["requestPayload"].as_str().unwrap()).unwrap();
+        assert_eq!((inner["database"].as_i64(), inner["last_applied_cursor"].is_null()), (Some(1), true));
+        assert_eq!(inner["sync_params"], r#"{"locale":"fr_FR"}"#);
+        session.mailbox_sync_params = Some(r#"{"locale":"de_DE"}"#.into());
+        let inner: Json = serde_json::from_str(snapshot_variables(&session, "d", 1, "fr_FR")["requestPayload"].as_str().unwrap()).unwrap();
+        assert_eq!(inner["sync_params"], r#"{"locale":"de_DE"}"#);
+        let answer = json!({ "data": { "viewer": { "lightspeed_web_request": { "payload": "{\"name\":null,\"step\":[1]}", "dependencies": [] } } } });
+        assert_eq!(snapshot_payload(&answer).unwrap()["step"], json!([1]));
+        assert!(snapshot_payload(&json!({ "error": 1357004 })).is_err());
+    }
+
+    /// A sync answer whose first block is for `db`, from `current` to `next`, with a status.
+    fn sync_answer(db: i64, current: Option<&str>, next: &str, status: i64, send_params: bool) -> Json {
+        let cur = current.map(Json::from).unwrap_or(json!([9]));
+        let step = json!([1, [4, 0, 1, [5, "executeFirstBlockForSyncTransactionV4", [19, db.to_string()], [19, "0"], cur, next, [19, "53"], [19, status.to_string()], send_params, [19, "0"], false, [19, "1"], [9]]],
+            [1, [5, "executeFinallyBlockForSyncTransaction", true, [19, db.to_string()], [19, "0"]]]]);
+        Json::from(json!({ "name": null, "step": step }).to_string())
+    }
+
+    #[test]
+    fn sync_catches_up_to_the_end() {
+        // The mailbox answer moved on: asked again from its next cursor.
+        assert_eq!(next_sync_cursor(1, Some("A"), &sync_answer(1, Some("A"), "B", 2, false)).as_deref(), Some("B"));
+        assert_eq!(next_sync_cursor(95, None, &sync_answer(95, None, "E1", 2, false)).as_deref(), Some("E1"));
+        // Caught up: the next cursor is the current one, the one sent, or none.
+        assert_eq!(next_sync_cursor(1, Some("B"), &sync_answer(1, Some("B"), "B", 2, false)), None);
+        assert_eq!(next_sync_cursor(1, Some("B"), &sync_answer(1, Some("A"), "B", 2, false)), None);
+        assert_eq!(next_sync_cursor(1, Some("B"), &sync_answer(1, Some("B"), "dummy_cursor", 2, false)), None);
+        // Settings databases are taken once, and an answer asking for the sync parameters
+        // again ends the catch-up (no loop of whole syncs).
+        assert_eq!(next_sync_cursor(16, Some("A"), &sync_answer(16, Some("A"), "B", 2, false)), None);
+        assert_eq!(next_sync_cursor(2, Some("A"), &sync_answer(2, Some("A"), "B", 2, true)), None);
+        // Another database's block, or no block: nothing to follow.
+        assert_eq!(next_sync_cursor(1, Some("A"), &sync_answer(95, Some("A"), "B", 2, false)), None);
+        assert_eq!(next_sync_cursor(1, Some("A"), &Json::from(r#"{"name":null,"step":[1]}"#)), None);
+    }
+
+    #[test]
+    fn live_sync_resets_are_seen_and_store_their_cursor() {
+        let answer = sync_answer(1, Some("OLD"), "NEW", ls::SYNC_STATUS_RESYNC, false);
+        let calls = ls::decode_payload(&answer).unwrap();
+        let blocks = ls::sync_blocks(&calls);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].is_reset());
+        assert_eq!(blocks[0].next.as_deref(), Some("NEW"));
+        // An ordinary push is no reset.
+        assert!(!ls::sync_blocks(&ls::decode_payload(&sync_answer(1, Some("A"), "B", 2, false)).unwrap())[0].is_reset());
+        // The push's own apply keeps the cursor the resync starts from.
+        let mut s = State::default();
+        s.apply_payload(&answer, 10);
+        assert_eq!(s.cursors.get(&1).map(String::as_str), Some("NEW"));
+    }
+
+    #[test]
+    fn a_resumed_state_keeps_the_cursors_reached() {
+        let mut s = State::default();
+        s.apply_payload(&sync_answer(1, Some("A"), "B", 2, false), 10);
+        s.apply_payload(&sync_answer(95, None, "E", 2, false), 10);
+        let resumed = s.clone();
+        assert_eq!(resumed.cursors.get(&1).map(String::as_str), Some("B"));
+        assert_eq!(resumed.cursors.get(&95).map(String::as_str), Some("E"));
+    }
+
+    #[test]
+    fn a_dead_socket_is_found_soon_after_the_phone_slept() {
+        let t0 = std::time::Instant::now();
+        let w0 = 1_000_000;
+        let mut l = Liveness::new(t0, w0);
+        // Awake, pongs coming: alive, no probe.
+        let t1 = t0 + PING_EVERY;
+        l.received(t1);
+        assert!(l.tick(t1, w0 + 25_000).is_ok());
+        assert_eq!(l.deadline(), None);
+        // The phone slept 10 minutes: the runtime's clock barely moved, the wall clock did.
+        // The ping that follows must be answered within the probe time.
+        let t2 = t1 + PING_EVERY;
+        assert!(l.tick(t2, w0 + 25_000 + 600_000).is_ok());
+        assert_eq!(l.deadline(), Some(t2 + WAKE_PROBE));
+        // An answer came: alive again.
+        l.received(t2 + Duration::from_secs(1));
+        assert_eq!(l.deadline(), None);
+        // Silent for longer than SILENCE while awake: dead, as before.
+        let mut l = Liveness::new(t0, w0);
+        assert!(l.tick(t0 + SILENCE + Duration::from_secs(1), w0 + 30_000).is_err());
+    }
+
+    #[test]
+    fn bumps_are_grouped_and_echoes_ignored() {
+        let t0 = std::time::Instant::now();
+        let mut r = Resnapshot::default();
+        assert_eq!(r.schedule(t0), Some(RESNAPSHOT_DELAY));
+        // Already on its way: one snapshot for several bumps.
+        assert_eq!(r.schedule(t0), None);
+        r.pending = false;
+        r.last = Some(t0);
+        // Right after a snapshot: not before the minimum interval.
+        assert_eq!(r.schedule(t0 + Duration::from_secs(10)), Some(Duration::from_secs(20)));
+        r.echo = Some(("C".into(), t0 + RESUBSCRIBE_ECHO));
+        assert!(!r.is_echo(Some("D"), t0));
+        // Looked for once.
+        assert!(r.echo.is_none());
+        r.echo = Some(("C".into(), t0 + RESUBSCRIBE_ECHO));
+        assert!(r.is_echo(Some("C"), t0));
+        r.echo = Some(("C".into(), t0 + RESUBSCRIBE_ECHO));
+        assert!(!r.is_echo(Some("C"), t0 + Duration::from_secs(6)));
     }
 
     #[test]

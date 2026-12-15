@@ -3,7 +3,7 @@ package app.omnichat
 import org.json.JSONObject
 
 /**
- * A group's system line (someone added or removed, a call, a new name or icon), as the engine
+ * A group's system line (someone added, removed or joining, a call, a new name or icon), as the engine
  * stores it: `com.omnichat.notice` = { kind, target?, target_name?, text? }. Its author is the
  * message's sender; `target` is the person concerned, already named by the engine (never an ID).
  */
@@ -37,6 +37,7 @@ fun noticeSentence(n: JSONObject, mine: Boolean, who: String): String {
             else -> tr("%1\$s removed %2\$s from the group", who, targetName)
         }
         "member_left" -> said("You left the group", "%1\$s left the group")
+        "member_joined" -> said("You joined the group", "%1\$s joined the group")
         "call_started" -> said("You started a call", "%1\$s started a call")
         "group_renamed" -> when {
             text.isEmpty() -> said("You changed the group name", "%1\$s changed the group name")

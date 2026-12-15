@@ -31,7 +31,12 @@
     error = "";
     busy = true;
     try {
-      login = await startLogin(network, f.id);
+      const started = await startLogin(network, f.id);
+      if (closed) {
+        if (started.step.type !== "complete") await api.cancelLogin(started.session_id);
+        return;
+      }
+      login = started;
       await follow();
     } catch (e) {
       error = errText(e);
@@ -71,9 +76,11 @@
   async function openWeb() {
     if (!login?.step.cookies) return;
     const c = login.step.cookies;
+    if (closed || webOpen) return;
+    error = "";
     webOpen = true;
     unlisten ??= await onShellEvent<any>("login-web", async (p) => {
-      if (!login || p.session_id !== login.session_id) return;
+      if (closed || !login || p.session_id !== login.session_id) return;
       webOpen = false;
       if (p.cancelled) return;
       if (p.error) {
@@ -90,6 +97,10 @@
         busy = false;
       }
     });
+    if (closed) {
+      unlisten();
+      return;
+    }
     await shell("login_web_open", {
       sessionId: login.session_id,
       title: t("Log in to %1", networkName(network)),
@@ -97,6 +108,7 @@
       userAgent: c.user_agent ?? null,
       waitForUrlPattern: c.wait_for_url_pattern ?? null,
       fields: c.fields.map((f) => ({ id: f.id, required: !!f.required, domain: f.sources?.[0]?.cookie_domain ?? new URL(c.url).hostname })),
+      initialCookies: (c.initial_cookies ?? []).map((k) => ({ name: k.name, value: k.value, domain: k.domain })),
     }).catch((e) => {
       webOpen = false;
       error = errText(e);
@@ -118,12 +130,28 @@
     }
   }
 
-  function close() {
+  async function retry() {
+    if (!flow || busy || closed) return;
+    busy = true;
+    const previous = login;
+    login = null;
+    error = "";
+    if (previous) await api.cancelLogin(previous.session_id).catch(() => {});
+    if (!closed) await begin(flow);
+  }
+
+  function dispose() {
+    if (closed) return;
     closed = true;
     if (login && login.step.type !== "complete") {
       api.cancelLogin(login.session_id).catch(() => {});
       shell("login_web_close", { sessionId: login.session_id }).catch(() => {});
     }
+    unlisten?.();
+  }
+
+  function close() {
+    dispose();
     onclose();
   }
 
@@ -132,10 +160,7 @@
     if (flows.length === 1) begin(flows[0]);
   });
 
-  onDestroy(() => {
-    closed = true;
-    unlisten?.();
-  });
+  onDestroy(dispose);
 
   const inputType = (k: string) => (k === "password" ? "password" : k === "phone_number" ? "tel" : k === "email" ? "email" : "text");
 </script>
@@ -176,7 +201,7 @@
           {/each}
           <button class="btn primary big" type="submit" disabled={busy}>{#if busy}<Spinner size={14} />{/if}{t("Continue")}</button>
         </form>
-      {:else if s.type === "display_and_wait"}
+      {:else if s.type === "display_and_wait" && !error}
         <div class="center">
           {#if s.display_and_wait?.type === "qr" && s.display_and_wait.data}
             <QrCode data={s.display_and_wait.data} size={230} />
@@ -211,7 +236,12 @@
       {/if}
     {/if}
 
-    {#if error}<p class="error">{error}</p>{/if}
+    {#if error}
+      <p class="error">{error}</p>
+      {#if !login || login.step.type === "display_and_wait"}
+        <button class="btn primary" disabled={busy} onclick={retry}>{t("Retry")}</button>
+      {/if}
+    {/if}
 
     {#if login?.step.type !== "complete"}
       <div class="foot"><button class="btn" onclick={close}>{t("Cancel")}</button></div>

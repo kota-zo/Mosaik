@@ -69,6 +69,7 @@ data class Room(
     val ghost: Boolean = false,
     /** The chat's first message is here: nothing older on the network. */
     val historyStart: Boolean = false,
+    val privateAccount: Boolean = false,
     /** A WhatsApp community's group: "announcement", "general" or "" (an ordinary group). */
     val communityRole: String = "",
     /** The last line is a system line (someone added, a call): its `com.omnichat.notice`, as JSON text. */
@@ -211,7 +212,7 @@ data class NetworkInfo(val id: String, val name: String, val note: String, val s
 
 object Networks {
     /** The networks we test and support first; the others are behind Accounts → Experimental networks. */
-    val core = setOf("whatsapp", "instagram", "messenger", "telegram", "signal", "discord", "snapchat", "tiktok", "sms")
+    val core = setOf("whatsapp", "instagram", "messenger", "telegram", "signal", "discord", "snapchat", "tiktok", "sms", "rcs")
 
     private val names = mapOf(
         "whatsapp" to "WhatsApp", "messenger" to "Messenger", "instagram" to "Instagram",
@@ -219,7 +220,7 @@ object Networks {
         "twitter" to "X", "linkedin" to "LinkedIn", "discord" to "Discord", "snapchat" to "Snapchat", "tiktok" to "TikTok", "bluesky" to "Bluesky",
         "googlechat" to "Google Chat", "signal" to "Signal", "line" to "LINE", "teams" to "Teams",
         "gvoice" to "Google Voice", "groupme" to "GroupMe", "tumblr" to "Tumblr", "zulip" to "Zulip", "irc" to "IRC",
-        "kakaotalk" to "KakaoTalk", "mattermost" to "Mattermost", "tinder" to "Tinder", "sms" to "SMS",
+        "kakaotalk" to "KakaoTalk", "mattermost" to "Mattermost", "tinder" to "Tinder", "sms" to "SMS", "rcs" to "RCS",
     )
     private val colors = mapOf(
         "whatsapp" to Color(0xFF25D366), "messenger" to Color(0xFF0084FF), "instagram" to Color(0xFFE1306C),
@@ -229,7 +230,7 @@ object Networks {
         "line" to Color(0xFF06C755), "teams" to Color(0xFF5B5FC7), "gvoice" to Color(0xFF34A853),
         "groupme" to Color(0xFF00AFF0), "tumblr" to Color(0xFF36465D), "zulip" to Color(0xFF6492FE), "irc" to Color(0xFF8A8A8A),
         "kakaotalk" to Color(0xFFFEE500), "mattermost" to Color(0xFF1E325C), "tinder" to Color(0xFFFE3C72),
-        "sms" to Color(0xFF34B95A),
+        "sms" to Color(0xFF34B95A), "rcs" to Color(0xFF1A73E8),
     )
 
     fun name(id: String) = names[id] ?: id
@@ -325,6 +326,7 @@ class Repo private constructor(
                 readHereOnly = it.optBoolean("read_here_only"),
                 ghost = it.optBoolean("ghost"),
                 historyStart = it.optBoolean("history_start"),
+                privateAccount = it.optBoolean("private_account"),
                 communityRole = it.optString("community_role"),
                 serverPos = it.optInt("server_pos", -1),
                 previewNotice = it.optJSONObject("preview_notice")?.toString().orEmpty(),
@@ -386,10 +388,17 @@ class Repo private constructor(
     suspend fun directRoom(network: String, userId: String, loginId: String = ""): String =
         withContext(Dispatchers.IO) { if (loginId.isEmpty()) core.directRoom(network, userId) else core.startChatAs(network, loginId, userId) }
 
-    suspend fun networks(): List<NetworkInfo> = withContext(Dispatchers.IO) {
+    suspend fun networks(): List<NetworkInfo> = withContext(Dispatchers.IO) { networksOf(JSONArray(core.networks())) }
+
+    suspend fun privateNetworks(): List<NetworkInfo> = withContext(Dispatchers.IO) {
+        val engine = (core as app.omnichat.engine.RustEngine).engine
+        networksOf(JSONObject(engine.privateSettings()).getJSONArray("networks"))
+    }
+
+    private fun networksOf(list: JSONArray): List<NetworkInfo> {
         // Networks turned off in this build (Snapchat until it is stable, SMS in the published APK) are not offered, and
         // their chats don't show (the inbox lists the networks given here).
-        JSONArray(core.networks()).objects().filter { (BuildConfig.SNAPCHAT || it.getString("id") != "snapchat") && (BuildConfig.SMS || it.getString("id") != "sms") }.map { n ->
+        return list.objects().filter { (BuildConfig.SNAPCHAT || it.getString("id") != "snapchat") && (BuildConfig.SMS || it.getString("id") != "sms") }.map { n ->
             NetworkInfo(
                 n.getString("id"), n.getString("name"), n.optString("note"), n.optString("setup_error"),
                 n.optJSONArray("logins").objects().map { Login(it.getString("id"), it.optString("name"), it.optString("state"), it.optBoolean("default"), it.optString("warning"), it.optLong("phone_seen")) },
@@ -518,6 +527,9 @@ class Repo private constructor(
 
     /** The one switch: everything on (a ghost) or everything off. */
     suspend fun setGhostAll(on: Boolean) = setGhost(Ghost(on, on, on, on, on))
+    /** Link previews made for what the user sends (privacy): on, or off for every network. */
+    suspend fun linkPreviews(): Boolean = withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.linkPreviews() }
+    suspend fun setLinkPreviews(on: Boolean) = withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.setLinkPreviews(on) }
 
     /** Opens delivered view once media: the file and the openings left, or null once used up. */
     /** The file and how many openings remain; throws with the engine's reason ("already opened"…). */
@@ -741,6 +753,13 @@ class Repo private constructor(
     /** Shares a place. */
     suspend fun sendLocation(roomId: String, lat: Double, lon: Double, name: String = "") =
         withContext(Dispatchers.IO) { core.sendLocation(roomId, lat, lon, name) }
+    /** Shares a live location for `minutes` (Telegram): its event ID, then moved and stopped. */
+    suspend fun sendLiveLocation(roomId: String, lat: Double, lon: Double, minutes: Int): String =
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.sendLiveLocation(roomId, lat, lon, minutes.toUInt()) }
+    suspend fun moveLiveLocation(roomId: String, eventId: String, lat: Double, lon: Double) =
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.moveLiveLocation(roomId, eventId, lat, lon) }
+    suspend fun stopLiveLocation(roomId: String, eventId: String) =
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.stopLiveLocation(roomId, eventId) }
 
     // ---- WhatsApp cards (contacts, group invites) ----
     /** Sends a contact card: its name and phone numbers (WhatsApp). */
@@ -752,6 +771,18 @@ class Repo private constructor(
     /** Joins a group from its invite link, seen in a chat of the account: as waJoinInvite. */
     suspend fun waJoinLink(roomId: String, link: String): JSONObject =
         withContext(Dispatchers.IO) { JSONObject(core.waJoinLink(roomId, link)) }
+    /** Creates a WhatsApp event (times in ms, 0 for none). */
+    suspend fun waSendEvent(roomId: String, name: String, description: String, startMs: Long, endMs: Long, place: String, call: Boolean): String =
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.whatsappSendEvent(roomId, name, description, startMs, endMs, place, call) }
+    /** Answers a WhatsApp event: "going", "not_going" or "maybe". */
+    suspend fun waAnswerEvent(roomId: String, eventId: String, answer: String) =
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.whatsappAnswerEvent(roomId, eventId, answer) }
+    /** Answers a business message with its answer number `index`. */
+    suspend fun waAnswerBusiness(roomId: String, eventId: String, index: Int): String =
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.whatsappAnswerBusiness(roomId, eventId, index.toUInt()) }
+    /** Sends a chat an invite card to one of the user's WhatsApp groups. */
+    suspend fun waSendGroupInvite(roomId: String, groupRoomId: String): String =
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.whatsappSendGroupInvite(roomId, groupRoomId) }
 
     /** Sends a photo, video or voice note that opens only once (WhatsApp). */
     suspend fun sendViewOnce(roomId: String, path: String) = withContext(Dispatchers.IO) { core.sendViewOnce(roomId, Shield.cleanFile(OmniApp.instance, path)) }.also { Analytics.feature("send_view_once") }
@@ -1716,6 +1747,8 @@ data class Caps(
     val call: Boolean = false, val videoCall: Boolean = false,
     /** What the network's polls allow, for the poll dialog. */
     val poll: PollLimits = PollLimits(),
+    /** WhatsApp: events made and answered here, invites to the user's groups, business answers. */
+    val events: Boolean = false, val groupInvite: Boolean = false, val answers: Boolean = false,
 ) {
     companion object {
         fun parse(o: JSONObject?, network: String = "") = Caps(
@@ -1736,6 +1769,7 @@ data class Caps(
             o?.optBoolean("msg_info") == true, o?.optBoolean("pin") == true,
             o?.optBoolean("call") == true, o?.optBoolean("video_call") == true,
             PollLimits.parse(o?.optJSONObject("poll"), network),
+            o?.optBoolean("events") == true, o?.optBoolean("group_invite") == true, o?.optBoolean("answers") == true,
         )
     }
 }

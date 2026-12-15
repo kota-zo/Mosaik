@@ -201,6 +201,17 @@ fn perms(v: &Value) -> u64 {
 
 /// A field of a server as the user's READY sends it: in `properties` (newer gateway) or on
 /// the server itself.
+/// A role as READY, GUILD_CREATE and GUILD_ROLE_* events send it: its ID and what is kept.
+pub(crate) fn role_of(r: &Value) -> Option<(String, Role)> {
+    let role = Role {
+        name: r["name"].as_str().unwrap_or_default().to_string(),
+        perms: perms(&r["permissions"]),
+        color: r["color"].as_u64().unwrap_or(0) as u32,
+        position: r["position"].as_i64().unwrap_or(0),
+    };
+    Some((r["id"].as_str()?.to_string(), role))
+}
+
 fn gfield<'a>(g: &'a Value, k: &str) -> &'a Value {
     match g.pointer(&format!("/properties/{k}")) {
         Some(v) if !v.is_null() => v,
@@ -229,18 +240,7 @@ impl Guilds {
             guild.joined = ((ms - EPOCH_MS) as u64) << 22;
         }
         if let Some(roles) = g["roles"].as_array() {
-            guild.roles = roles
-                .iter()
-                .filter_map(|r| {
-                    let role = Role {
-                        name: r["name"].as_str().unwrap_or_default().to_string(),
-                        perms: perms(&r["permissions"]),
-                        color: r["color"].as_u64().unwrap_or(0) as u32,
-                        position: r["position"].as_i64().unwrap_or(0),
-                    };
-                    Some((r["id"].as_str()?.to_string(), role))
-                })
-                .collect();
+            guild.roles = roles.iter().filter_map(role_of).collect();
         }
         if let Some(m) = my_member {
             guild.my_roles = Some(m["roles"].as_array().map(|r| r.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default());

@@ -46,6 +46,29 @@ impl Engine {
             }
         });
     }
+
+    /// A WhatsApp group's admin actions (desktop and paired computer, through `dispatch`):
+    /// `action` "announce" | "locked" | "approval" (`on`: the setting), "invite_link" (`on`:
+    /// make a new one), "join_requests" (the IDs asking to join, as JSON), "approve" |
+    /// "reject" (`user_id` asking to join). Answers the link or the list, else "".
+    pub(crate) fn whatsapp_group_admin(&self, room_id: &str, action: &str, user_id: &str, on: bool) -> R<String> {
+        let (network, _, group) = self.portal(room_id)?;
+        if network != "whatsapp" || !group.ends_with("@g.us") {
+            return Err(EngineError::msg("Not available on this network."));
+        }
+        let wa = self.wa_of(room_id);
+        let user = crate::engine_wa::wa_jid(user_id);
+        let action = action.to_string();
+        self.rt.block_on(async move {
+            match action.as_str() {
+                "announce" | "locked" | "approval" => wa.set_group_setting(&group, &action, on).await.map(|_| String::new()),
+                "invite_link" => wa.group_invite_link(&group, on).await,
+                "join_requests" => wa.join_requests(&group).await.map(|ids| json!(ids).to_string()),
+                "approve" | "reject" => wa.answer_join_request(&group, &user, action == "approve").await.map(|_| String::new()),
+                other => Err(EngineError::msg(format!("unknown group action {other}"))),
+            }
+        })
+    }
 }
 
 #[uniffi::export]
@@ -98,6 +121,89 @@ impl Engine {
         let (wa, inbox, ev) = (self.wa_of(&room_id), self.inbox.clone(), event.clone());
         self.rt.spawn(async move {
             match wa.send_contact(&portal, &name, &vcard).await {
+                Ok(id) => inbox.sent(&ev, Some(&id), None),
+                Err(e) => inbox.sent(&ev, None, Some(&e.to_string())),
+            }
+        });
+        Ok(event)
+    }
+
+    // ---- Events, answers to business messages, group invites (wa/events.rs) ----
+
+    /// Creates a WhatsApp event in a chat (times in ms, 0 for none; `as_call`: a call event).
+    /// Returns the message's event ID at once; it is sent in the background.
+    #[allow(clippy::too_many_arguments)]
+    pub fn whatsapp_send_event(&self, room_id: String, name: String, description: String, start_ms: i64, end_ms: i64, place: String, as_call: bool) -> R<String> {
+        let (network, _, portal) = self.portal(&room_id)?;
+        if network != "whatsapp" {
+            return Err(EngineError::msg("Not available on this network."));
+        }
+        if name.trim().is_empty() {
+            return Err(EngineError::msg("Give the event a name."));
+        }
+        let content = crate::wa::event_content(&name, &description, start_ms, end_ms, &place, as_call);
+        let event = self.inbox.clone().add_pending(&network, &room_id, content);
+        let (wa, inbox, ev, room) = (self.wa_of(&room_id), self.inbox.clone(), event.clone(), room_id.clone());
+        self.rt.spawn(async move {
+            match wa.send_event(&room, &portal, &name, &description, start_ms, end_ms, &place, as_call).await {
+                Ok(id) => inbox.sent(&ev, Some(&id), None),
+                Err(e) => inbox.sent(&ev, None, Some(&e.to_string())),
+            }
+        });
+        Ok(event)
+    }
+
+    /// Answers a WhatsApp event: "going", "not_going" or "maybe".
+    pub fn whatsapp_answer_event(&self, room_id: String, event_id: String, answer: String) -> R<()> {
+        let (network, _, portal) = self.portal(&room_id)?;
+        if network != "whatsapp" {
+            return Err(EngineError::msg("Not available on this network."));
+        }
+        let (_, remote, _) = self.inbox.remote_of(&event_id).ok_or_else(|| EngineError::msg("message not found"))?;
+        let wa = self.wa_of(&room_id);
+        self.rt.block_on(async move { wa.answer_event(&room_id, &portal, &remote, &answer).await })
+    }
+
+    /// Answers a WhatsApp business message with its answer number `index` (of its
+    /// "com.omnichat.wa_answers"). Returns the answer's event ID.
+    pub fn whatsapp_answer_business(&self, room_id: String, event_id: String, index: u32) -> R<String> {
+        let (network, _, portal) = self.portal(&room_id)?;
+        if network != "whatsapp" {
+            return Err(EngineError::msg("Not available on this network."));
+        }
+        let (_, remote, sender) = self.inbox.remote_of(&event_id).ok_or_else(|| EngineError::msg("message not found"))?;
+        let content: String = self.inbox.db().query_row("SELECT content FROM event WHERE event_id=?", [&event_id], |r| r.get(0))?;
+        let c: Value = serde_json::from_str(&content).unwrap_or(Value::Null);
+        let answer = c["com.omnichat.wa_answers"].get(index as usize).cloned().ok_or_else(|| EngineError::msg("This answer isn't there."))?;
+        let label = answer["label"].as_str().unwrap_or_default().to_string();
+        let shown = json!({ "msgtype": "m.text", "body": label, "com.omnichat.wa_business": true,
+                            "m.relates_to": { "m.in_reply_to": { "event_id": event_id } } });
+        let ev = self.inbox.clone().add_pending(&network, &room_id, shown);
+        let (wa, inbox, ev2) = (self.wa_of(&room_id), self.inbox.clone(), ev.clone());
+        self.rt.spawn(async move {
+            match wa.answer_business(&portal, &remote, &sender, &answer).await {
+                Ok(id) => inbox.sent(&ev2, Some(&id), None),
+                Err(e) => inbox.sent(&ev2, None, Some(&e.to_string())),
+            }
+        });
+        Ok(ev)
+    }
+
+    /// Sends a chat an invite card to a WhatsApp group (`group_room_id`) the user can invite to.
+    pub fn whatsapp_send_group_invite(&self, room_id: String, group_room_id: String) -> R<String> {
+        let (network, _, portal) = self.portal(&room_id)?;
+        let (gnet, _, group) = self.portal(&group_room_id)?;
+        if network != "whatsapp" || gnet != "whatsapp" || !group.ends_with("@g.us") {
+            return Err(EngineError::msg("Not available on this network."));
+        }
+        let name: String = self.inbox.db().query_row("SELECT name FROM room WHERE room_id=?", [&group_room_id], |r| r.get(0)).unwrap_or_default();
+        let content = json!({ "msgtype": "m.text", "com.omnichat.wa_invite": { "group": group, "code": "", "name": name, "admin": "" } });
+        let mut content = content;
+        crate::said::mark_then(&mut content, "Invitation to join the WhatsApp group %1$s", &[if name.is_empty() { "?" } else { name.as_str() }], "");
+        let event = self.inbox.clone().add_pending(&network, &room_id, content);
+        let (wa, inbox, ev) = (self.wa_of(&room_id), self.inbox.clone(), event.clone());
+        self.rt.spawn(async move {
+            match wa.send_group_invite(&portal, &group, &name).await {
                 Ok(id) => inbox.sent(&ev, Some(&id), None),
                 Err(e) => inbox.sent(&ev, None, Some(&e.to_string())),
             }

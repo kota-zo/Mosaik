@@ -1,4 +1,4 @@
-// Calls, for the app's call screen: WhatsApp voice and H.264 video calls; Messenger rings
+// Calls, for the app's call screen: WhatsApp and Instagram voice and H.264 video calls; Messenger rings
 // (call IDs "msgr:<conference>", see messenger/call.rs); Telegram calls (signaling and the
 // end-to-end key, no sound yet, see tg/call.rs); Discord DM calls with DAVE (dc_call.rs).
 
@@ -80,7 +80,10 @@ impl Engine {
     /// Our camera on or off during a call: on answers the peer's request to switch to video,
     /// or upgrades an audio call; off stops our picture and keeps the peer's.
     pub fn set_call_camera(&self, id: String, on: bool) -> R<()> {
-        if is_msgr(&id) || crate::tg::is_call(&id) || crate::dc::call::is_call(&id) || crate::ig::call::is_call(&id) {
+        if crate::ig::call::is_call(&id) {
+            return self.ig_of_call(&id).set_call_camera(&id, on);
+        }
+        if is_msgr(&id) || crate::tg::is_call(&id) || crate::dc::call::is_call(&id) {
             return Err(EngineError::msg("video calls on this network aren't supported yet"));
         }
         let wa = self.wa_of_call(&id);
@@ -122,27 +125,46 @@ impl Engine {
     }
 
     pub fn call_sends_video(&self, id: String) -> bool {
+        if crate::ig::call::is_call(&id) {
+            return crate::ig::call::call_sends_video(&id);
+        }
         crate::wa::call_sends_video(&id)
     }
 
     pub fn call_video_codec(&self, id: String) -> String {
+        if crate::ig::call::is_call(&id) {
+            return crate::ig::call::call_video_codec(&id);
+        }
         crate::wa::call_video_codec(&id)
     }
 
     pub fn call_video_keyframe(&self, id: String) {
+        if crate::ig::call::is_call(&id) {
+            return crate::ig::call::call_video_keyframe(&id);
+        }
         crate::wa::call_video_keyframe(&id)
     }
 
     pub fn call_video_receive(&self, id: String) -> Option<Vec<u8>> {
+        if crate::ig::call::is_call(&id) {
+            return crate::ig::call::call_video_receive(&id);
+        }
         crate::wa::call_video_receive(&id)
     }
 
     pub fn call_video_rotation(&self, id: String) -> i64 {
+        // Instagram's pictures come upright (the senders turn them before encoding).
+        if crate::ig::call::is_call(&id) {
+            return 0;
+        }
         crate::wa::call_video_rotation(&id)
     }
 
     pub fn call_video_send(&self, id: String, au: Vec<u8>, dur_micros: i64) -> bool {
         let _ = dur_micros;
+        if crate::ig::call::is_call(&id) {
+            return crate::ig::call::call_video_send(&id, au);
+        }
         crate::wa::call_video_send(&id, au)
     }
 }
@@ -153,11 +175,11 @@ impl Engine {
         if network == crate::messenger::NET {
             return self.msgr_of(&room_id).start_call(&portal);
         }
-        // Instagram: voice only, through Meta's call server.
+        // Instagram: voice or video (H.264), through Meta's call server.
         if network == "instagram" {
             let ig = self.ig_of(&room_id);
             let room = room_id.clone();
-            return self.rt.block_on(async move { ig.start_call(&portal, &room).await });
+            return self.rt.block_on(async move { ig.start_call(&portal, &room, video).await });
         }
         // Discord: voice only (video isn't carried yet).
         if network == "discord" {

@@ -424,7 +424,7 @@ val callNetworks = setOf("whatsapp", "discord", "instagram", "telegram")
 val incomingCallNetworks = listOf("whatsapp", "telegram", "discord", "instagram")
 
 /** Networks whose calls carry video in Omnichat (H.264 both ways, see VideoLink). */
-val videoNetworks = setOf("whatsapp")
+val videoNetworks = setOf("whatsapp", "instagram")
 
 /** The call screen: who calls, Answer / Decline, then mute, speaker and hang up. */
 class CallActivity : ComponentActivity() {

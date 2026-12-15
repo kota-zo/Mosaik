@@ -58,6 +58,7 @@ internal fun settingsIndex(context: Context, connected: Set<String>, nav: Settin
     add(p, tr("Open Snaps & view-once unseen"), tr("The sender isn't told, however often you open them"), "ghost view once")
     add(p, tr("Lock Mosaik"), tr("Ask for your fingerprint, face or screen lock to open Mosaik."), "pin password biometric")
     add(p, tr("Hide chats in recent apps"), tr("The app switcher shows a blank screen, and screenshots are blocked."), "screenshot")
+    add(p, tr("Link previews"), tr("Made for the links you send"), "preview url tracking")
     add(p, tr("Extra Privacy"), tr("Trackers, metadata, locked chats, clean-up"))
 
     val c = SettingsPages.CHATS
@@ -86,6 +87,7 @@ internal fun settingsIndex(context: Context, connected: Set<String>, nav: Settin
     add(l, tr("Labs"), tr("Features being tested"), "beta experimental test")
     add(l, tr("Experimental networks"), tr("Show more networks (Discord, Slack, LINE, Teams…). They are less tested."), "beta more networks")
     add(l, tr("Restore Messenger chats with your PIN"), tr("At login, your Messenger PIN brings back older encrypted chats. Wrong tries may lock the backup."), "backup pin encrypted facebook")
+    add(l, tr("Log in to Instagram as its Android app"), tr("Your Instagram account runs the way Instagram's Android app does. For now only messages: reading them, and sending texts."), "instagram native android login")
 
     val h = SettingsPages.HELP
     add(h, tr("Report a problem"), tr("Save it as a file or send it to us, with the app's logs"), "bug")

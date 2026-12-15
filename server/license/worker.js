@@ -1,7 +1,7 @@
 import PRIVACY from "../../android/app/src/rust/assets/PRIVACY.txt"
 import TERMS from "../../android/app/src/rust/assets/TERMS.txt"
 import { linkRoute } from "./relay.js"
-import { referralSettings, VALID_DAYS, welcome, invite, invitePage, invitationTicket, referralStats, allow, addressKey, leaderboard, leaderboardMe, monthlyBonus } from "./referral.js"
+import { referralSettings, VALID_DAYS, welcome, shareGift, invite, invitePage, invitationTicket, referralStats, allow, addressKey, leaderboard, leaderboardMe, monthlyBonus } from "./referral.js"
 import { seatsOf, onLicence } from "./seats.js"
 import { langOf, stripeLocale, TEXT } from "./pages.js"
 export { LinkRelay } from "./relay.js"
@@ -27,6 +27,13 @@ export { Referrals } from "./referral.js"
 //                       plus_yearly, premium_monthly, premium_yearly, privacy_monthly,
 //                       privacy_yearly. Subscriptions only: a "…_lifetime" entry is ignored (no
 //                       lifetime plan is sold any more; those already sold stay valid, see PLAN_RE)
+//   REGIONAL_PRICES     JSON (optional) lower prices by country group: {"b": {plan: price ID},
+//                       "c": {…}}; "b" = upper-middle-income countries, "c" = lower-middle and
+//                       low-income ones (REGION_COUNTRIES in this file). Chosen from the country
+//                       Cloudflare sees, in /plans and at checkout; a plan the group has no price
+//                       for keeps its PRICES one. The group stays with the licence: plan changes
+//                       in the subscription page offer its prices only
+//   REGION_COUNTRIES    JSON (optional) {group: ["NG", "IN", …]} in place of the lists here
 //   ORIGIN              this Worker's public URL, e.g. https://license.example.org
 //   ORIGINS             (optional) its other public URLs, comma-separated: the Workers that pass
 //                       every request on to this one (proxy.js); reached through one of them,
@@ -58,6 +65,7 @@ export { Referrals } from "./referral.js"
 //                       Stripe: checkouts opened, unknown sessions looked up (30, 60)
 //   ADMIN_KEY           secret: reads problem reports and network suggestions at /admin?key=…,
 //                       and reads or replaces the popups at /admin/popups?key=… (tools/popups.mjs)
+//                       and writes messages to one phone at /admin/messages (tools/messages.mjs)
 //   LEGAL_NAME, LEGAL_ADDRESS, LEGAL_EMAIL  secrets: the publisher's legal notice, shown only at
 //                       /legal after a tap (never in the source, the APK, the terms or the logs)
 //   WHERE_DOC           (optional) the signed document saying where the server moved
@@ -93,8 +101,10 @@ export default {
       if (req.method === "POST" && url.pathname === "/trial") return await trial(req, env)
       if (req.method === "POST" && url.pathname === "/popups") return await popupsFor(req, env)
       if (url.pathname === "/admin/popups") return await adminPopups(req, url, env)
+      if (url.pathname === "/admin/messages") return await adminMessages(req, url, env)
       if (req.method === "GET" && url.pathname.startsWith("/beta/")) return betaPage(url, req, env)
       if (req.method === "POST" && url.pathname === "/welcome") return await welcome(req, env, helpers(env))
+      if (req.method === "POST" && url.pathname === "/welcome/share") return await shareGift(req, env, helpers(env))
       if (req.method === "POST" && url.pathname === "/invite") return await invite(req, env, helpers(env))
       if (req.method === "POST" && url.pathname === "/leaderboard") return await leaderboard(req, env, helpers(env))
       if (req.method === "POST" && url.pathname === "/leaderboard/me") return await leaderboardMe(req, env, helpers(env))
@@ -186,12 +196,78 @@ class Problem extends Error {
 /** The plans on sale: monthly and yearly subscriptions only. */
 const SALE_RE = /^(plus|premium|privacy)_(monthly|yearly)$/
 
-function plans(env) {
+/** The plans on sale in a price group ("" everywhere else): PRICES, with the group's own price
+ *  (REGIONAL_PRICES) in place of a plan's when it has one. */
+function plans(env, region = "") {
   let prices = {}
   try { prices = JSON.parse(env.PRICES || "{}") } catch {}
+  const own = (region && regionalPrices(env)[region]) || {}
   return Object.entries(prices)
     .filter(([id, price]) => SALE_RE.test(id) && price)
-    .map(([id, price]) => ({ id, price, mode: "subscription", trial: trialDays(env, id) }))
+    .map(([id, price]) => {
+      const mine = typeof own[id] === "string" && own[id] ? own[id] : ""
+      return { id, price: mine || price, region: mine ? region : "", mode: "subscription", trial: trialDays(env, id) }
+    })
+}
+
+/** Every price of ours, in every group: what a subscription's price is the plan of. */
+function allPlans(env) {
+  return [plans(env), ...Object.keys(regionalPrices(env)).map(r => plans(env, r).filter(p => p.region === r))].flat()
+}
+
+// ---- Prices by country ----
+//
+// Lower prices where incomes are lower. Group "b": the World Bank's upper-middle-income
+// countries; "c": its lower-middle and low-income ones (its classification of July 2025, by
+// gross national income per person). High-income countries pay PRICES. REGION_COUNTRIES
+// (JSON {group: [country codes]}) replaces these lists.
+const REGION_COUNTRIES = {
+  b: ["AL", "AM", "AR", "AZ", "BA", "BR", "BW", "BY", "BZ", "CN", "CO", "CU", "CV", "DM", "DO", "DZ", "EC", "FJ", "GA", "GD",
+    "GE", "GQ", "GT", "ID", "IQ", "IR", "JM", "JO", "KZ", "LC", "LY", "MD", "ME", "MH", "MK", "MN", "MU", "MV", "MX", "MY",
+    "PE", "PY", "RS", "SR", "SV", "TH", "TM", "TO", "TR", "TV", "UA", "VC", "VE", "WS", "XK", "ZA"],
+  c: ["AF", "AO", "BD", "BF", "BI", "BJ", "BO", "BT", "CD", "CF", "CG", "CI", "CM", "DJ", "EG", "ER", "ET", "FM", "GH", "GM",
+    "GN", "GW", "HN", "HT", "IN", "KE", "KG", "KH", "KI", "KM", "KP", "LA", "LB", "LK", "LR", "LS", "MA", "MG", "ML", "MM",
+    "MR", "MW", "MZ", "NA", "NE", "NG", "NI", "NP", "PG", "PH", "PK", "PS", "RW", "SB", "SD", "SL", "SN", "SO", "SS", "ST",
+    "SY", "SZ", "TD", "TG", "TJ", "TL", "TN", "TZ", "UG", "UZ", "VN", "VU", "YE", "ZM", "ZW"],
+}
+const REGION_RE = /^[a-z]$/
+
+/** REGIONAL_PRICES: JSON {group: {plan: Stripe price ID}}, groups of one letter. */
+function regionalPrices(env) {
+  let o = {}
+  try { o = JSON.parse(env.REGIONAL_PRICES || "{}") || {} } catch {}
+  return Object.fromEntries(Object.entries(o).filter(([r, v]) => REGION_RE.test(r) && v && typeof v === "object"))
+}
+
+function regionCountries(env) {
+  try {
+    const o = JSON.parse(env.REGION_COUNTRIES || "null")
+    if (o && typeof o === "object") return o
+  } catch {}
+  return REGION_COUNTRIES
+}
+
+/** The country Cloudflare sees the visitor in (in test mode, the x-test-country header). */
+function countryOf(env, req) {
+  let c = String(req?.cf?.country || "").toUpperCase()
+  if (testMode(env) && req?.headers.get("x-test-country")) c = req.headers.get("x-test-country").toUpperCase()
+  return c
+}
+
+/** The visitor's price group, or "" (PRICES) where no group with prices has their country. */
+function regionFor(env, req) {
+  const c = countryOf(env, req)
+  const prices = regionalPrices(env)
+  for (const [r, list] of Object.entries(regionCountries(env))) {
+    if (prices[r] && Array.isArray(list) && list.includes(c)) return r
+  }
+  return ""
+}
+
+/** Whether a country belongs to a price group (a card's country, after paying). */
+function inRegion(env, region, country) {
+  const list = regionCountries(env)[region]
+  return Array.isArray(list) && list.includes(String(country || "").toUpperCase())
 }
 
 function trialDays(env, plan) {
@@ -199,7 +275,8 @@ function trialDays(env, plan) {
 }
 
 // The plans with their prices as Stripe has them, for the app's premium screen.
-let plansCache = null
+// One per price group.
+const plansCache = {}
 /** Where the euro is the money (the euro area and the countries using it). */
 const EURO = new Set(["AT", "BE", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "HR", "IE", "IT", "LT", "LU", "LV", "MT", "NL", "PT", "SI", "SK",
   "AD", "MC", "SM", "VA", "ME", "XK", "GP", "MQ", "GF", "RE", "YT", "PM", "BL", "MF", "AX"])
@@ -208,8 +285,7 @@ const EURO = new Set(["AT", "BE", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "HR"
  *  Liechtenstein, euros in the euro area, dollars elsewhere. Only offered when the price has it
  *  (its "currency options" in Stripe); else the price's own. */
 function currencyFor(env, req) {
-  let c = String(req?.cf?.country || "").toUpperCase()
-  if (testMode(env) && req?.headers.get("x-test-country")) c = req.headers.get("x-test-country").toUpperCase()
+  const c = countryOf(env, req)
   if (c === "CH" || c === "LI") return "chf"
   if (EURO.has(c)) return "eur"
   return "usd"
@@ -223,7 +299,7 @@ function localPlan(p, cur) {
 }
 
 async function listPlans(env, install, req) {
-  const body = await stripePlans(env)
+  const body = await stripePlans(env, regionFor(env, req))
   const cur = currencyFor(env, req)
   // The trial is per phone: offered only to the share drawn for it, and only once.
   let trialOk = false
@@ -315,10 +391,11 @@ async function trialOffered(env, device) {
   return !(await env.LICENSES.get(`trial:${device}`))
 }
 
-async function stripePlans(env) {
-  if (plansCache && Date.now() - plansCache.at < 3600_000) return plansCache.body
+async function stripePlans(env, region = "") {
+  const cached = plansCache[region]
+  if (cached && Date.now() - cached.at < 3600_000) return cached.body
   const out = []
-  for (const p of plans(env)) {
+  for (const p of plans(env, region)) {
     const pr = await stripe(env, "GET", `/v1/prices/${p.price}?expand[]=product&expand[]=currency_options`)
     // The price in each money it has (Stripe's "currency options"), its own first.
     const amounts = { [pr.currency]: pr.unit_amount }
@@ -329,15 +406,17 @@ async function stripePlans(env) {
       product: pr.product?.name || "", trialDays: p.trial, amounts,
     })
   }
-  plansCache = { at: Date.now(), body: { plans: out, promo: await promoCoupon(env) } }
-  return plansCache.body
+  plansCache[region] = { at: Date.now(), body: { plans: out, promo: await promoCoupon(env) } }
+  return plansCache[region].body
 }
 
 // --- Checkout ---
 
 async function checkout(req, env) {
   const { plan, install } = await body(req)
-  const p = plans(env).find(x => x.id === plan)
+  // The price of the visitor's country group, as /plans showed it.
+  const region = regionFor(env, req)
+  const p = plans(env, region).find(x => x.id === plan)
   if (!p) throw new Problem("unknown plan")
   checkInstall(install)
   // Each checkout is a Stripe call: a script must not open thousands (Stripe's rate limit would
@@ -356,6 +435,7 @@ async function checkout(req, env) {
     allow_promotion_codes: "true",
     "metadata[plan]": p.id,
   }
+  if (p.region) form["metadata[region]"] = p.region
   // A free trial, once per phone: Stripe still takes the card, and charges when it ends
   // unless the subscription is cancelled before.
   const device = await hash(install)
@@ -365,7 +445,7 @@ async function checkout(req, env) {
     form["metadata[trial_device]"] = device
   }
   // Paid in the visitor's money, as /plans showed it (when the price has it).
-  const known = await stripePlans(env).catch(() => null)
+  const known = await stripePlans(env, region).catch(() => null)
   const cur = currencyFor(env, req)
   const listed = known?.plans.find(x => x.id === p.id)
   if (listed?.amounts?.[cur] != null && cur !== listed.currency) form.currency = cur
@@ -459,6 +539,7 @@ async function licenceFor(env, session, req) {
   // a card that already had one starts paying now. The card is marked with this session, so the
   // second of two crossing requests doesn't take it for an earlier trial.
   const card = sub?.default_payment_method?.card?.fingerprint
+  const cardCountry = sub?.default_payment_method?.card?.country || ""
   if (sub?.status === "trialing" && card) {
     const before = await env.LICENSES.get(`trialcard:${card}`)
     if (before && before !== session) {
@@ -467,8 +548,11 @@ async function licenceFor(env, session, req) {
       await env.LICENSES.put(`trialcard:${card}`, session, { expirationTtl: TRIAL_KEEP })
     }
   }
+  // Bought at a country group's price: the group stays with the licence (its plan changes).
+  const region = REGION_RE.test(s.metadata?.region || "") ? s.metadata.region : ""
   const lic = {
     plan,
+    ...(region ? { region } : {}),
     customer: s.customer || null,
     email: s.customer_details?.email || null,
     subscription: sub?.id || null,
@@ -488,6 +572,12 @@ async function licenceFor(env, session, req) {
   else serverPoint(env, "purchase_completed", plan, plan)
   // Bought with the first month's offer (PROMO): counted apart, to see what it brings.
   if (/^[a-z0-9_-]{1,24}$/.test(s.metadata?.promo || "")) serverPoint(env, "promo_used", s.metadata.promo, plan)
+  // A group's price paid with a card from elsewhere (a VPN, or someone travelling): only
+  // counted, to see whether it happens, never refused.
+  if (region) {
+    serverPoint(env, "regional_price", region, plan)
+    if (cardCountry && !inRegion(env, region, cardCountry)) serverPoint(env, "regional_card_elsewhere", region, plan)
+  }
   return key
 }
 
@@ -505,14 +595,16 @@ async function portal(req, env) {
   if (!await onLicence(env, key, lic, await hash(install))) throw new Problem("this phone is not on this licence", 403)
   if (!lic.customer) throw new Problem("no Stripe customer for this licence")
   const lang = langOf(req, null)
+  // The plans of the licence's price group: a change of plan stays in it.
+  const region = REGION_RE.test(lic.region || "") ? lic.region : ""
   const form = {
     customer: lic.customer,
     return_url: `${env.ORIGIN}/back?lang=${lang}`,
     locale: stripeLocale(lang),
-    configuration: await portalConfig(env),
+    configuration: await portalConfig(env, region),
   }
   if (plan) {
-    const p = plans(env).find(x => x.id === plan && x.mode === "subscription")
+    const p = plans(env, region).find(x => x.id === plan && x.mode === "subscription")
     if (!p) throw new Problem("unknown plan")
     if (!lic.subscription) throw new Problem("this licence is not a subscription")
     const sub = await stripe(env, "GET", `/v1/subscriptions/${lic.subscription}`)
@@ -529,11 +621,13 @@ async function portal(req, env) {
   return json({ url: s.url })
 }
 
-/** The portal's settings: plan changes between our prices (prorated, paid at once), cancel at period end. */
-async function portalConfig(env) {
-  const prices = plans(env).filter(p => p.mode === "subscription")
+/** The portal's settings: plan changes between our prices (prorated, paid at once), cancel at
+ *  period end. One per price group, so the portal offers each buyer their group's prices only. */
+async function portalConfig(env, region = "") {
+  const prices = plans(env, region).filter(p => p.mode === "subscription")
   const sig = prices.map(p => p.price).sort().join(",")
-  const cached = JSON.parse((await env.LICENSES.get("portal_config")) || "null")
+  const name = region ? `portal_config:${region}` : "portal_config"
+  const cached = JSON.parse((await env.LICENSES.get(name)) || "null")
   if (cached && cached.sig === sig) return cached.id
   // Stripe wants the prices grouped by product.
   const byProduct = {}
@@ -556,13 +650,13 @@ async function portalConfig(env) {
     ids.forEach((id, j) => { form[`features[subscription_update][products][${i}][prices][${j}]`] = id })
   })
   const c = await stripe(env, "POST", "/v1/billing_portal/configurations", form)
-  await env.LICENSES.put("portal_config", JSON.stringify({ id: c.id, sig }))
+  await env.LICENSES.put(name, JSON.stringify({ id: c.id, sig }))
   return c.id
 }
 
-/** The plan a Stripe price belongs to ("" when it is none of ours). */
+/** The plan a Stripe price belongs to, in any price group ("" when it is none of ours). */
 function planOfPrice(env, price) {
-  return plans(env).find(p => p.price === price)?.id || ""
+  return allPlans(env).find(p => p.price === price)?.id || ""
 }
 
 /** On another phone, or after reinstalling: the licence key the buyer kept. */
@@ -756,7 +850,8 @@ async function popupsFor(req, env) {
   // Whether this phone already took a popup's trial (each popup once per phone).
   const phone = /^[a-f0-9]{64}$/.test(device || "") ? await hash(`trial:${device}`) : ""
   const hadTrial = async id => !phone || !!(await env.LICENSES.get(`trialpopup:POPUP:${String(id).toUpperCase()}:${phone}`))
-  const out = []
+  // Messages written to this phone first (a reply to its report or idea): each once, like a popup.
+  const out = await messagePopups(env, install, l)
   for (const p of await popupList(env)) {
     if (!p || !/^[a-z0-9_.-]{1,60}$/i.test(p.id || "")) continue
     if (p.tiers && !p.tiers.includes(t)) continue
@@ -1007,6 +1102,96 @@ function checkInstall(install) {
   if (!/^[a-f0-9]{32}$/.test(install || "")) throw new Problem("bad install id")
 }
 
+// ---- Messages to one phone ----
+//
+// A reply to a report or an idea, written in the dashboard (or tools/messages.mjs) and shown by
+// the app as a popup: the app already asks /popups every 6 hours with its install ID, from which
+// the reference its reports and ideas carry is computed (premium.rs report_id). So it reaches
+// the versions already installed. Kept under "msg:<reference>" (MESSAGE_DAYS), at most
+// MESSAGES_KEPT per phone; "forget" deletes them with the reports. Text only, with at most one
+// link to a site of ours (MESSAGE_HOSTS), never another address.
+
+const MESSAGE_DAYS = 180
+const MESSAGES_KEPT = 10
+const MESSAGE_MAX = 600 // characters: the popup doesn't scroll in the versions already installed
+const MESSAGE_HOSTS = ["github.com", "discord.gg", "discord.com", "mosaik.chat"]
+const MESSAGE_TITLE = {
+  en: "A message from Mosaik", fr: "Un message de Mosaik", de: "Eine Nachricht von Mosaik",
+  es: "Un mensaje de Mosaik", it: "Un messaggio da Mosaik", pt: "Uma mensagem do Mosaik",
+}
+const MESSAGE_LINK = { en: "Open", fr: "Ouvrir", de: "Öffnen", es: "Abrir", it: "Apri", pt: "Abrir" }
+const MESSAGE_LATER = { en: "Close", fr: "Fermer", de: "Schließen", es: "Cerrar", it: "Chiudi", pt: "Fechar" }
+
+/** The reference a phone's reports and ideas carry (premium.rs report_id), from its install ID. */
+async function reportIdOf(install) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`mosaik-report:${install}`))
+  return b64url(new Uint8Array(d)).slice(0, 22)
+}
+
+/** A link a message may carry: https, on a site of ours (this Worker's own addresses too). */
+function messageLinkOk(env, link) {
+  let u
+  try { u = new URL(link) } catch { return false }
+  if (u.protocol !== "https:" || u.username || u.password) return false
+  const own = [env.ORIGIN, ...originsOf(env)].map(o => { try { return new URL(o).host } catch { return "" } }).filter(Boolean)
+  return own.includes(u.host) || MESSAGE_HOSTS.some(h => u.hostname === h || u.hostname.endsWith(`.${h}`))
+}
+
+/** A phone's messages, as the app's popups (oldest first). The first time each goes out, it is
+ *  marked delivered: the dashboard can say the phone got it. */
+async function messagePopups(env, install, lang) {
+  const rid = await reportIdOf(install)
+  const box = await env.LICENSES.get(`msg:${rid}`, "json").catch(() => null)
+  const list = Array.isArray(box?.messages) ? box.messages : []
+  if (!list.length) return []
+  const now = new Date().toISOString()
+  let changed = false
+  const out = list.map(m => {
+    if (!m.delivered) { m.delivered = now; changed = true }
+    const link = m.url && messageLinkOk(env, m.url) ? m.url : ""
+    return {
+      id: `msg-${m.id}`, emoji: "💬", image: "", title: m.title || inLang(MESSAGE_TITLE, lang), text: m.text,
+      button: link ? inLang(MESSAGE_LINK, lang) : "", later: link ? inLang(MESSAGE_LATER, lang) : "",
+      action: link ? "url" : "close", url: link, share_text: "", days: 0, repeat_days: 0,
+    }
+  })
+  if (changed) await env.LICENSES.put(`msg:${rid}`, JSON.stringify({ messages: list }), { expirationTtl: MESSAGE_DAYS * 86400 })
+  return out
+}
+
+/** GET ?to=<reference>: a phone's messages; POST {to, text, title?, url?}: writes one;
+ *  DELETE ?to=<reference>[&id=…]: removes one, or all of that phone's. */
+async function adminMessages(req, url, env) {
+  const key = req.headers.get("x-admin-key") || url.searchParams.get("key") || ""
+  if (!env.ADMIN_KEY || !timingSafeEqual(key, env.ADMIN_KEY)) throw new Problem("not allowed", 403)
+  const input = req.method === "POST" ? await body(req, 16 * 1024) : {}
+  const to = String(input.to || url.searchParams.get("to") || "")
+  if (!/^[A-Za-z0-9_-]{22}$/.test(to)) throw new Problem("to: the reference of a report or an idea (22 characters)")
+  const name = `msg:${to}`
+  const box = await env.LICENSES.get(name, "json").catch(() => null)
+  let list = Array.isArray(box?.messages) ? box.messages : []
+  if (req.method === "GET") return json({ to, messages: list })
+  if (req.method === "DELETE") {
+    const id = url.searchParams.get("id")
+    list = id ? list.filter(m => m.id !== id) : []
+    if (list.length) await env.LICENSES.put(name, JSON.stringify({ messages: list }), { expirationTtl: MESSAGE_DAYS * 86400 })
+    else await env.LICENSES.delete(name)
+    return json({ ok: true, messages: list })
+  }
+  if (req.method !== "POST") throw new Problem("method not allowed", 405)
+  const clean = (v, max) => String(v || "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, max)
+  const text = clean(input.text, MESSAGE_MAX + 1)
+  if (!text) throw new Problem("the message is empty")
+  if (text.length > MESSAGE_MAX) throw new Problem(`the message is too long (${MESSAGE_MAX} characters at most)`)
+  const link = clean(input.url, 300)
+  if (link && !messageLinkOk(env, link)) throw new Problem(`the link must be https, on ${MESSAGE_HOSTS.join(", ")} or this server`)
+  const m = { id: shortId(), at: new Date().toISOString(), text, ...(clean(input.title, 60) ? { title: clean(input.title, 60) } : {}), ...(link ? { url: link } : {}) }
+  list = [...list, m].slice(-MESSAGES_KEPT)
+  await env.LICENSES.put(name, JSON.stringify({ messages: list }), { expirationTtl: MESSAGE_DAYS * 86400 })
+  serverPoint(env, "admin_message", "")
+  return json({ ok: true, message: m })
+}
+
 // ---- Problem reports and network suggestions (sent from the app's settings) ----
 //
 // Kept in the same KV namespace, under "report:" and "suggest:" (reports for 90 days). Read them
@@ -1153,6 +1338,8 @@ async function forget(req, env) {
       cursor = page.list_complete ? undefined : page.cursor
     } while (cursor)
   }
+  // And the messages written to this phone.
+  if (await env.LICENSES.get(`msg:${install}`)) { await env.LICENSES.delete(`msg:${install}`); deleted++ }
   return json({ deleted })
 }
 
@@ -1367,8 +1554,12 @@ function analyticsDashboardHtml(analytics, suggestionCounts, reports, suggestion
   const t = analytics.totals
   const daysRows = analytics.daily.slice(-14).reverse()
     .map(d => `<tr><td>${esc(d.day)}</td><td class="n">${d.dau}</td><td class="n">${d.events}</td></tr>`).join("") || `<tr><td colspan="3" class="dim">Aucune donnée</td></tr>`
+  // "Répondre": a message to the phone that sent it (none for an idea sent without a reference).
+  const replyTo = install => /^[A-Za-z0-9_-]{22}$/.test(install || "") ? `<br><button class="reply" data-to="${esc(install)}">Répondre</button>` : ""
   const ideaRows = suggestions.filter(x => x.kind === "feature").slice(0, 30)
-    .map(x => `<tr><td class="dim">${esc(String(x.at || "").slice(0, 10))}</td><td>${esc(x.network)}${x.note ? `<br><span class="dim">${esc(x.note)}</span>` : ""}</td></tr>`).join("") || `<tr><td colspan="2" class="dim">Aucune idée</td></tr>`
+    .map(x => `<tr><td class="dim">${esc(String(x.at || "").slice(0, 10))}</td><td>${esc(x.network)}${x.note ? `<br><span class="dim">${esc(x.note)}</span>` : ""}${replyTo(x.install)}</td></tr>`).join("") || `<tr><td colspan="2" class="dim">Aucune idée</td></tr>`
+  const reportRows = reports.slice(0, 30)
+    .map(x => `<tr><td class="dim">${esc(String(x.at || "").slice(0, 10))}<br>${esc(String(x.version || "").split(" ")[0])}</td><td>${esc(x.text || "")}${x.networks ? `<br><span class="dim">${esc(x.networks)}</span>` : ""}${replyTo(x.install)}</td></tr>`).join("") || `<tr><td colspan="2" class="dim">Aucun rapport</td></tr>`
   const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mosaik Analytics</title>
 <style>
@@ -1379,6 +1570,10 @@ function analyticsDashboardHtml(analytics, suggestionCounts, reports, suggestion
   h2{font-size:15px;margin:0 0 10px;color:#a99bff;text-transform:uppercase;letter-spacing:.5px}
   table{width:100%;border-collapse:collapse} td,th{padding:5px 4px;border-bottom:1px solid #1e1e2c;text-align:left}
   .n{text-align:right;font-variant-numeric:tabular-nums;font-weight:600} .dim{color:#777}
+  button{font:inherit;background:#2a2550;color:#d8d0ff;border:1px solid #3d3670;border-radius:8px;padding:3px 10px;margin-top:6px;cursor:pointer}
+  dialog{background:#14141d;color:#ececf4;border:1px solid #3d3670;border-radius:14px;width:min(520px,92vw)}
+  dialog textarea,dialog input{width:100%;box-sizing:border-box;background:#0b0b10;color:#ececf4;border:1px solid #242434;border-radius:8px;padding:8px;font:inherit}
+  .wide{grid-column:1/-1}
 </style>
 <h1>Mosaik Analytics</h1>
 <div class="sub">Fenêtre : ${t.days} jours · Somme DAU : <b>${t.totalDauSum}</b> · Rapports récents : <b>${reports.length}</b></div>
@@ -1393,8 +1588,47 @@ function analyticsDashboardHtml(analytics, suggestionCounts, reports, suggestion
   <div class="card"><h2>Versions / Langues</h2><table>${rows(t.versions)}</table><br><table>${rows(t.locales)}</table><br><table>${rows(t.sdks)}</table></div>
   <div class="card"><h2>Réseaux demandés</h2><table>${rows(suggestionCounts)}</table></div>
   <div class="card"><h2>Idées de fonctionnalités</h2><table>${ideaRows}</table></div>
+  <div class="card wide"><h2>Rapports récents</h2><table>${reportRows}</table></div>
   <div class="card"><h2>14 derniers jours</h2><table><tr><th>Jour</th><th class="n">DAU</th><th class="n">Events</th></tr>${daysRows}</table></div>
-</div>${referralHtml(referrals, esc)}`
+</div>${referralHtml(referrals, esc)}
+<dialog id="msg"><form method="dialog" id="msgform">
+  <h2>Message à ce téléphone</h2>
+  <p class="dim">Affiché une fois dans l'app, en popup (au plus 6 h après, à l'ouverture). Texte seulement, ${MESSAGE_MAX} caractères au plus.</p>
+  <textarea id="msgtext" rows="6" maxlength="${MESSAGE_MAX}" required></textarea>
+  <p><input id="msgurl" placeholder="Lien facultatif : https sur ${MESSAGE_HOSTS.join(", ")}"></p>
+  <p id="msgstate" class="dim"></p>
+  <button value="cancel" formnovalidate>Annuler</button> <button id="msgsend" value="send">Envoyer</button>
+</form></dialog>
+<script>
+(() => {
+  const dlg = document.getElementById("msg"), state = document.getElementById("msgstate")
+  let to = "", btn = null
+  const key = () => {
+    let k = new URLSearchParams(location.search).get("key") || sessionStorage.getItem("mosaik-admin") || ""
+    if (!k) k = prompt("Clé admin") || ""
+    if (k) sessionStorage.setItem("mosaik-admin", k)
+    return k
+  }
+  document.querySelectorAll("button.reply").forEach(b => b.addEventListener("click", () => {
+    to = b.dataset.to; btn = b; state.textContent = ""; dlg.showModal()
+  }))
+  document.getElementById("msgsend").addEventListener("click", async e => {
+    e.preventDefault()
+    const text = document.getElementById("msgtext").value.trim()
+    if (!text) return
+    const k = key()
+    if (!k) return
+    state.textContent = "Envoi…"
+    const r = await fetch("/admin/messages", { method: "POST", headers: { "x-admin-key": k, "content-type": "application/json" },
+      body: JSON.stringify({ to, text, url: document.getElementById("msgurl").value.trim() }) })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok) { state.textContent = "Refusé : " + (j.error || r.status); if (r.status === 403) sessionStorage.removeItem("mosaik-admin"); return }
+    btn.textContent = "Envoyé ✓"; btn.disabled = true
+    document.getElementById("msgtext").value = ""; document.getElementById("msgurl").value = ""
+    dlg.close()
+  })
+})()
+</script>`
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
 }
 

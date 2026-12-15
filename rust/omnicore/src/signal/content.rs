@@ -292,6 +292,10 @@ pub struct Data {
     pub vote: Option<(String, u64, Vec<u32>, u32)>,
     /// The sent time of the poll its author ended.
     pub poll_end: Option<u64>,
+    /// A message pinned (true) or unpinned in the chat: (pinned or not, its author, its sent time).
+    pub pin: Option<(bool, String, u64)>,
+    /// A group admin's delete of someone's message for everyone: (its author, its sent time).
+    pub admin_delete: Option<(String, u64)>,
 }
 
 pub const FLAG_END_SESSION: u32 = 1;
@@ -369,6 +373,15 @@ pub fn parse_data(b: &[u8]) -> Data {
             (service_id("", v.bytes(1)), v.num(2), nums(&v, 3).into_iter().map(|n| n as u32).collect(), v.num(4) as u32)
         }),
         poll_end: has(&m, 25).then(|| m.msg(25).num(1)),
+        // PinMessage 27 / UnpinMessage 28 / AdminDelete 29 { targetAuthorAciBinary 1, targetSentTimestamp 2 }.
+        pin: [(27, true), (28, false)].into_iter().find(|(f, _)| has(&m, *f)).map(|(f, on)| {
+            let p = m.msg(f);
+            (on, service_id("", p.bytes(1)), p.num(2))
+        }),
+        admin_delete: has(&m, 29).then(|| {
+            let a = m.msg(29);
+            (service_id("", a.bytes(1)), a.num(2))
+        }),
     }
 }
 
@@ -424,7 +437,9 @@ pub struct ConversationId {
 pub struct DeleteForMe {
     /// Messages, by (author, sent time).
     pub messages: Vec<(ConversationId, Vec<(String, u64)>)>,
-    /// Whole chats: up to their newest messages (as the phone had them).
+    /// Whole chats: up to their newest messages (as the phone had them). Local-only deletes
+    /// (chats the phone had nothing addressable in) are left out: they say nothing about the
+    /// messages here, so they are not applied, as the bridge stopped applying them.
     pub chats: Vec<(ConversationId, Vec<(String, u64)>)>,
     /// One attachment of a message.
     pub attachments: Vec<(ConversationId, (String, u64))>,
@@ -451,6 +466,8 @@ pub struct Sync {
     /// Sticker packs installed (true) or removed on the phone: (pack ID, pack key, installed).
     pub sticker_packs: Vec<(Vec<u8>, Vec<u8>, bool)>,
     pub pni_change: Option<PniChange>,
+    /// A one-to-one call the user made from the phone: (the person, when, video).
+    pub call_made: Option<(String, u64, bool)>,
 }
 
 /// The phone changed our number: the new phone-number identity's keys, as the phone made them.
@@ -510,10 +527,22 @@ fn parse_delete_for_me(b: &[u8]) -> DeleteForMe {
                 newest.extend(list(&d, 4));
                 (conversation_id(d.bytes(1)), newest)
             })
-            .chain(m.all(3).into_iter().map(|d| (conversation_id(Msg::parse(d).bytes(1)), vec![])))
             .collect(),
         attachments: m.all(4).into_iter().map(|d| { let d = Msg::parse(d); (conversation_id(d.bytes(1)), addressable(d.bytes(2))) }).collect(),
     }
+}
+
+/// SyncMessage.CallEvent { conversationId 1, timestamp 3, type 4 (1 audio, 2 video), direction 5
+/// (2 outgoing), event 6 (1 accepted, 2 not accepted) }: only outgoing one-to-one calls that
+/// rang (incoming ones came here as call messages already; group calls as group updates).
+fn parse_call_event(b: &[u8]) -> Option<(String, u64, bool)> {
+    let m = Msg::parse(b);
+    let kind = m.num(4);
+    if m.num(5) != 2 || !(kind == 1 || kind == 2) || !(m.num(6) == 1 || m.num(6) == 2) {
+        return None;
+    }
+    let peer = service_id("", m.bytes(1));
+    (!peer.is_empty()).then_some((peer, m.num(3), kind == 2))
 }
 
 fn parse_blocked(b: &[u8]) -> Blocked {
@@ -538,6 +567,8 @@ pub struct Content {
     pub data: Option<Data>,
     pub sync: Option<Sync>,
     pub call: bool,
+    /// What a one-to-one call message says, when it is worth a line in the chat.
+    pub call_note: Option<CallNote>,
     pub null: bool,
     pub receipt: Option<Receipt>,
     pub typing: Option<Typing>,
@@ -545,6 +576,26 @@ pub struct Content {
     pub decryption_error: Vec<u8>,
     pub story: bool,
     pub edit: Option<(u64, Data)>,
+}
+
+/// A line a call leaves in the chat.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CallNote {
+    /// The peer is calling (video or not): the phone rings.
+    Ringing { video: bool },
+    /// The call ended without being answered elsewhere.
+    Ended,
+}
+
+/// CallMessage { offer 1 { id 1, type 3 (1 video) }, hangup 7 { id 1, type 2 } }. The ICE
+/// updates, answers and opaque messages that make up the rest of a call say nothing to show;
+/// a hangup of type ACCEPTED (1) only tells the other devices that one of them answered.
+fn parse_call(b: &[u8]) -> Option<CallNote> {
+    let m = Msg::parse(b);
+    if has(&m, 1) {
+        return Some(CallNote::Ringing { video: m.msg(1).num(3) == 1 });
+    }
+    (has(&m, 7) && m.msg(7).num(2) != 1).then_some(CallNote::Ended)
 }
 
 fn parse_edit(b: &[u8]) -> (u64, Data) {
@@ -590,6 +641,7 @@ pub fn parse_sync(b: &[u8]) -> Sync {
         delete_for_me: has(&m, 22).then(|| parse_delete_for_me(m.bytes(22))),
         sticker_packs: m.all(10).into_iter().map(|o| { let o = Msg::parse(o); (o.bytes(1).to_vec(), o.bytes(2).to_vec(), o.num(3) == 0) }).collect(),
         pni_change: has(&m, 18).then(|| parse_pni_change(m.bytes(18))),
+        call_made: has(&m, 19).then(|| parse_call_event(m.bytes(19))).flatten(),
     }
 }
 
@@ -599,6 +651,7 @@ pub fn parse_content(b: &[u8]) -> Content {
         data: has(&m, 1).then(|| parse_data(m.bytes(1))),
         sync: has(&m, 2).then(|| parse_sync(m.bytes(2))),
         call: has(&m, 3),
+        call_note: has(&m, 3).then(|| parse_call(m.bytes(3))).flatten(),
         null: has(&m, 4),
         receipt: has(&m, 5).then(|| {
             let r = m.msg(5);
@@ -687,6 +740,46 @@ pub struct Outgoing<'a> {
     pub attachments: &'a [Attachment],
     pub group: Option<(&'a [u8], u32)>,
     pub profile_key: &'a [u8],
+}
+
+/// Signal's longest message body: a longer text goes whole as a file (`LONG_TEXT`), the body
+/// keeping its start.
+pub const MAX_BODY: usize = 2000;
+
+/// The start of a long text that stays the body (at most [MAX_BODY] bytes, cut between
+/// characters), and the ranges that fit in it (cut at its end).
+pub fn short_body(body: &str, ranges: &[Range]) -> (String, Vec<Range>) {
+    if body.len() <= MAX_BODY {
+        return (body.to_string(), ranges.to_vec());
+    }
+    let mut end = MAX_BODY;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    let short = body[..end].to_string();
+    let units = short.encode_utf16().count() as u32;
+    let kept = ranges
+        .iter()
+        .filter(|r| r.start < units)
+        .map(|r| Range { length: r.length.min(units - r.start), ..r.clone() })
+        .collect();
+    (short, kept)
+}
+
+/// Adds a link preview (url, title, description, picture) to an encoded DataMessage.
+pub fn add_preview(d: &mut Vec<u8>, url: &str, title: &str, description: &str, image: Option<&Attachment>) {
+    let mut p = Vec::new();
+    pb::bytes(&mut p, 1, url.as_bytes());
+    if !title.is_empty() {
+        pb::bytes(&mut p, 2, title.as_bytes());
+    }
+    if let Some(a) = image {
+        pb::bytes(&mut p, 3, &a.encode());
+    }
+    if !description.is_empty() {
+        pb::bytes(&mut p, 4, description.as_bytes());
+    }
+    pb::bytes(d, 10, &p);
 }
 
 /// Adds the chat's disappearing-messages timer (seconds, version) to an encoded DataMessage:
@@ -984,50 +1077,53 @@ pub fn render(body: &str, ranges: &[Range], name_of: &dyn Fn(&str) -> String) ->
     (plain, styled.then_some(html))
 }
 
-/// WhatsApp-style markers (*b* _i_ ~s~ `c` ```pre``` ||spoiler||) taken out of a text we send,
-/// as Signal's style ranges over what remains.
+/// The app's markers (*b* _i_ ~s~ `c` ```pre``` ||spoiler||, richtext.rs) taken out of a text
+/// we send, as Signal's style ranges over what remains. Signal has no quotes, lists or hidden
+/// links: quotes keep their "> ", items their "- " or number, links read "label (address)".
 pub fn markers_to_ranges(text: &str) -> (String, Vec<Range>) {
-    let marks: [(&str, u32); 6] = [("```", 5), ("||", 3), ("*", 1), ("_", 2), ("~", 4), ("`", 5)];
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::new();
-    let mut ranges = Vec::new();
-    let mut i = 0;
-    let at = |i: usize, m: &str| -> bool { m.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c)) };
-    'outer: while i < chars.len() {
-        for (m, style) in marks {
-            let ml = m.chars().count();
-            if !at(i, m) {
-                continue;
-            }
-            // A marker opens before a non-space and closes on the same line after a non-space.
-            if chars.get(i + ml).is_none_or(|c| c.is_whitespace()) {
-                continue;
-            }
-            let mut j = i + ml;
-            while j < chars.len() {
-                if chars[j] == '\n' && ml == 1 {
-                    break;
-                }
-                if at(j, m) && !chars[j - 1].is_whitespace() && j > i + ml {
-                    let inner: String = chars[i + ml..j].iter().collect();
-                    let start = out.encode_utf16().count() as u32;
-                    out.push_str(&inner);
-                    ranges.push(Range { start, length: inner.encode_utf16().count() as u32, mention: String::new(), style });
-                    i = j + ml;
-                    continue 'outer;
-                }
-                j += 1;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
+    use crate::richtext::Style;
+    let (out, spans) = crate::richtext::markers_to_rich(text).wire(false, false);
+    let ranges = spans
+        .into_iter()
+        .filter_map(|(start, length, style)| {
+            let style = match style {
+                Style::Bold => 1,
+                Style::Italic => 2,
+                Style::Spoiler => 3,
+                Style::Strike => 4,
+                Style::Code | Style::Pre(_) => 5,
+                _ => return None,
+            };
+            Some(Range { start: start as u32, length: length as u32, mention: String::new(), style })
+        })
+        .collect();
     (out, ranges)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_texts_keep_their_start_and_previews_go_with_the_text() {
+        // Two-byte characters across the limit: cut between characters.
+        let body = "é".repeat(1500);
+        let ranges = vec![Range { start: 990, length: 50, mention: String::new(), style: 1 }, Range { start: 1200, length: 5, mention: String::new(), style: 2 }];
+        let (short, kept) = short_body(&body, &ranges);
+        assert_eq!(short.len(), 2000);
+        assert_eq!(short.chars().count(), 1000);
+        // The bold one cut at the body's end, the italic one past it left out.
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].start, kept[0].length), (990, 10));
+        let (s2, k2) = short_body("short", &[]);
+        assert_eq!((s2.as_str(), k2.len()), ("short", 0));
+
+        let o = Outgoing { timestamp: 5, text: "see https://x.y", quote: None, attachments: &[], group: None, profile_key: &[] };
+        let mut d = encode_data_ranges(&o, "see https://x.y", &[]);
+        add_preview(&mut d, "https://x.y", "A page", "About it", None);
+        let p = &parse_data(&d).previews[0];
+        assert_eq!((p.url.as_str(), p.title.as_str(), p.description.as_str()), ("https://x.y", "A page", "About it"));
+    }
 
     #[test]
     fn photo_message_round_trip() {

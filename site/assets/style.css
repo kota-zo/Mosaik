@@ -236,7 +236,8 @@ details p { color: var(--dim); margin: 0 0 22px; max-width: 680px; }
 .doc article { padding: 26px 0; border-top: 1px solid var(--line); }
 .doc article h2 { font-size: 20px; letter-spacing: -0.02em; line-height: 1.3; }
 .doc article p { color: var(--dim); margin: 10px 0 0; max-width: 680px; }
-.doc .end { margin-top: 48px; padding-top: 48px; border-top: 1px solid var(--line); }
+/* Not the bar's .end (pushed to the right, as a row): a block across the page. */
+.doc .end { justify-self: stretch; display: block; margin-top: 48px; padding-top: 48px; border-top: 1px solid var(--line); }
 .doc .download { align-items: flex-start; }
 .doc .buttons { justify-content: flex-start; }
 

@@ -31,6 +31,7 @@
 <script lang="ts">
   // Full-window stories, one person after another, as on a phone: tap the right half (or →)
   // for the next, the left half (←) for the previous.
+  import { untrack } from "svelte";
   import { mediaSrc } from "../engine/networks";
   import { shortTime, t } from "../i18n";
   import Avatar from "../ui/Avatar.svelte";
@@ -46,7 +47,7 @@
 
   let { people, start = 0, onclose }: { people: StoryPerson[]; start?: number; onclose: () => void } = $props();
 
-  let pi = $state(start);
+  let pi = $state(untrack(() => start));
   let ii = $state(0);
   let items = $state<StoryItem[]>([]);
   let loading = $state(true);

@@ -133,7 +133,7 @@
   $effect(() => {
     const id = roomId;
     pinned = [];
-    if (room?.network === "instagram") api.instagramPinned(id).then((x) => (pinned = parse<string[]>(x, []))).catch(() => {});
+    if (room?.network === "instagram" || room?.network === "whatsapp") api.instagramPinned(id).then((x) => (pinned = parse<string[]>(x, []))).catch(() => {});
   });
   // Instagram: the chat in the colours of its theme on the network (bubbles, background).
   let themeJson = $state("");
@@ -299,7 +299,7 @@
       const saved = !!m.content?.["com.omnichat.snap"]?.saved_me;
       items.push({ label: saved ? t("Unsave from chat") : t("Save in chat"), action: () => app.run(() => api.snapSaveMessage(roomId, m.id, !saved)).then(reload) });
     }
-    if (net === "instagram" && caps.pin && live) {
+    if ((net === "instagram" || net === "whatsapp") && caps.pin && live) {
       const isPinned = pinned.includes(m.id);
       items.push({
         label: isPinned ? t("Unpin") : t("Pin"),
@@ -384,15 +384,15 @@
         <button class="circle glass back" aria-label={t("Back")} onclick={() => (app.selected = null)}><CaretLeft size={18} /></button>
       {/if}
       <div class="who-wrap" data-tauri-drag-region>
-        <button class="who" onclick={() => (app.infoOpen = !app.infoOpen)} oncontextmenu={(e) => room && openMenu(e, chatMenuItems(room))}>
+        <button class="who glass" onclick={() => (app.infoOpen = !app.infoOpen)} oncontextmenu={(e) => room && openMenu(e, chatMenuItems(room))}>
           {#if room}<Avatar name={room.name} src={room.avatar} size={40} network={room.network} />{/if}
-          <span class="name-cap glass">
+          <span class="name-cap">
             <span class="ellipsis nm">{room?.server ? "#" + (room.channel || room.name) : (room?.name ?? "")}</span>
             <span class="sub ellipsis" class:typing={typingNames > 0}>{subtitle}</span>
           </span>
         </button>
       </div>
-      <div class="head-actions">
+      <div class="head-actions glass">
         {#if room && caps.call}
           <button class="circle glass" aria-label={t("Call")} title={t("Call")} onclick={() => call(false)}><Phone size={17} /></button>
           {#if caps.video_call}
@@ -548,8 +548,9 @@
     /* Over the window's drag strip (App's topbar): its buttons stay clickable. */
     z-index: 25;
     display: flex;
-    align-items: flex-start;
-    padding: 6px 104px 0 12px;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 104px 0 14px;
     pointer-events: none;
   }
   /* Under the window controls, which the header (above them) leaves visible. */
@@ -558,7 +559,7 @@
     top: 0;
     left: 0;
     right: 0;
-    height: 64px;
+    height: 88px;
     z-index: 10;
     pointer-events: none;
     /* The window's own backdrop, so the strip under the controls doesn't show as a band. */
@@ -573,34 +574,39 @@
   .who-wrap {
     flex: 1;
     display: flex;
-    justify-content: center;
     min-width: 0;
   }
-  .who {
+  .who, .head-actions {
     display: flex;
-    flex-direction: column;
     align-items: center;
-    gap: 3px;
+    background: var(--glass-strong);
+    border-radius: 999px;
+    /* Keep scrolling cheap in WebKitGTK. */
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .who {
+    gap: 10px;
+    padding: 4px 18px 4px 4px;
     max-width: 100%;
     min-width: 0;
+    text-align: start;
   }
   .name-cap {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    padding: 3px 12px;
-    border-radius: 999px;
-    background: var(--glass-strong);
+    gap: 2px;
     max-width: 340px;
     min-width: 0;
   }
   .nm {
-    font-weight: 600;
-    font-size: 13px;
+    font-weight: 650;
+    font-size: 15px;
+    letter-spacing: -0.02em;
     max-width: 100%;
   }
   .sub {
-    font-size: 10.5px;
+    font-size: 12px;
     color: var(--text-2);
     max-width: 100%;
   }
@@ -608,23 +614,33 @@
     color: var(--blue);
   }
   .head-actions {
-    display: flex;
-    gap: 6px;
-    position: absolute;
-    right: 104px;
-    top: 4px;
+    flex: none;
+    padding: 3px;
+    gap: 2px;
   }
-  /* The info panel holds the window controls: the header's buttons take the corner. */
+  .head-actions .circle {
+    background: transparent;
+    box-shadow: none;
+    border: none;
+  }
+  .head-actions .circle:hover, .head-actions .circle.on {
+    background: var(--fill);
+  }
   .head.side {
-    padding-right: 60px;
+    padding-right: 14px;
   }
-  .head.side .head-actions {
-    right: 12px;
-  }
-  .back {
-    position: absolute;
-    left: 12px;
-    top: 6px;
+  @media (max-width: 560px) {
+    .head {
+      padding: 36px 8px 0;
+      gap: 5px;
+    }
+    .who {
+      gap: 6px;
+      padding-inline-end: 10px;
+    }
+    .top-pad {
+      min-height: 98px;
+    }
   }
   .circle {
     width: 34px;
@@ -659,7 +675,13 @@
     font-size: 11px;
     font-weight: 500;
     color: var(--text-2);
-    margin: 16px 0 4px;
+    margin: 20px 0 8px;
+    flex: none;
+    padding: 5px 12px;
+    background: var(--glass-strong);
+    border: 1px solid var(--glass-border);
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
   }
   .day::first-letter {
     text-transform: uppercase;

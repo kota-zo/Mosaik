@@ -30,6 +30,8 @@ private val logoPaths = mapOf(
     "linkedin" to "M7.35 5.4a2.05 2.05 0 1 1-4.1 0 2.05 2.05 0 0 1 4.1 0zM3.6 9h3.5v11.5H3.6zM9.4 9h3.35v1.6c.5-.95 1.75-1.9 3.55-1.9 3.6 0 4.3 2.35 4.3 5.45v6.35h-3.5v-5.6c0-1.35-.05-3.05-1.85-3.05-1.85 0-2.15 1.45-2.15 2.95v5.7H9.4z",
     // A speech bubble with three dots (Material Icons "sms", Apache 2.0): SMS are no one's brand.
     "sms" to "M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM9 11H7V9h2v2zm4 0h-2V9h2v2zm4 0h-2V9h2v2z",
+    // RCS (through Google Messages): the same chat bubble.
+    "rcs" to "M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM9 11H7V9h2v2zm4 0h-2V9h2v2zm4 0h-2V9h2v2z",
 )
 
 private val logoCache = HashMap<String, ImageVector>()

@@ -144,6 +144,11 @@ class MainActivity : ComponentActivity() {
         if (AppLock.needed(this)) locked.value = true
         // Welcome Premium and referrals: the server's daily call (days of use, once a day).
         Referral.appOpened(this)
+        val newInstall = !Prefs.welcomed(this)
+        OmniApp.instance.scope.launch {
+            // The engine loads the paid plan before becoming ready.
+            if (runCatching { OmniApp.instance.core() }.isSuccess) Analytics.foreground(newInstall)
+        }
     }
 
     override fun onResume() {
@@ -240,6 +245,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         val r = repo
+        val privateStage by PrivateSpace.stage.collectAsState()
         // An install that already has accounts (updated from an older version) skips the welcome.
         var welcomed by remember {
             mutableStateOf(
@@ -260,7 +266,12 @@ class MainActivity : ComponentActivity() {
                 else -> "ready"
             }
             // Welcome, start-up and the inbox fade into each other instead of cutting.
-            Crossfade(stage, animationSpec = tween(220), label = "stage") { st ->
+            if (privateStage != PrivateSpace.Stage.CLOSED && r != null) {
+                LaunchedEffect(privateStage) {
+                    if (privateStage == PrivateSpace.Stage.OPEN) screen.value = Screen.Inbox
+                }
+                app.omnichat.ui.PrivateSpaceHost(r)
+            } else Crossfade(stage, animationSpec = tween(220), label = "stage") { st ->
                 when (st) {
                     "welcome" -> app.omnichat.ui.WelcomeScreen { connect ->
                         Prefs.setWelcomed(this@MainActivity)
@@ -280,8 +291,6 @@ class MainActivity : ComponentActivity() {
                     else -> repo?.let { Screens(it, openWelcome = { replayWelcome = true }) }
                 }
             }
-            // The private space, over everything once opened by its way in (closed: nothing here).
-            repo?.let { app.omnichat.ui.PrivateSpaceHost(it) }
             // Over the screens (not instead of them), so what was open is kept as it was.
             // It shows at once (nothing may show through), and fades away once unlocked.
             AnimatedVisibility(locked.value, enter = EnterTransition.None, exit = fadeOut(tween(200))) {
@@ -290,6 +299,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (privateStage != PrivateSpace.Stage.CLOSED) return@CompositionLocalProvider
         // What incoming calls need from Android, asked at once (again at the next start if refused).
         if (r != null && welcomed && !replayWelcome && crash == null && !locked.value) app.omnichat.ui.CallReadiness(r)
         crash?.let { file ->
@@ -313,7 +323,22 @@ class MainActivity : ComponentActivity() {
         // Extra Privacy: the plan is known a moment after the window opens.
         val plan by Premium.state.collectAsState()
         val shield by Shield.version.collectAsState()
-        LaunchedEffect(plan.level, shield) {
+        LaunchedEffect(plan.christmas, plan.expires) {
+            if (!plan.christmas) return@LaunchedEffect
+            val end = java.time.Instant.ofEpochSecond(plan.expires)
+            val remaining = end.toEpochMilli() - System.currentTimeMillis()
+            val prefs = getSharedPreferences("offers", MODE_PRIVATE)
+            if (remaining > 0 && !prefs.getBoolean("christmas_2026", false)) {
+                val date = java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm z")
+                    .withZone(java.time.ZoneId.of("Europe/Paris")).format(end)
+                app.omnichat.ui.Banner.show(tr("Christmas gift · Extra Privacy until %1\$s. Your analytics setting stays the same.", date), long = true)
+                prefs.edit().putBoolean("christmas_2026", true).apply()
+            }
+            kotlinx.coroutines.delay(remaining.coerceAtLeast(0))
+            repo.premiumRefresh()
+            Referral.appOpened(this@MainActivity)
+        }
+        LaunchedEffect(plan.level, plan.christmas, shield) {
             AppLock.applySecure(this@MainActivity)
             Shield.purgeIfDue(this@MainActivity, repo)
             Shield.eraseCollected(this@MainActivity, repo)

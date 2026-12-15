@@ -180,6 +180,8 @@ pub(crate) struct Conv {
     pub icon: String,
     pub read_index: u64,
     pub muted: bool,
+    /// Pinned to the top of the inbox ("stick on top").
+    pub pinned: bool,
     /// TikTok's unread count is `badge - read_badge` (its badges count messages received and read).
     pub badge: u64,
     pub read_badge: u64,
@@ -200,9 +202,31 @@ pub(crate) fn parse_conv(b: &[u8]) -> Conv {
         icon: core.str(7),
         read_index: setting.num(5),
         muted: setting.num(6) != 0,
+        pinned: setting.num(7) != 0,
         badge: m.num(11),
         read_badge: setting.num(17),
     }
+}
+
+/// A chat's sound and pin as TikTok's inbox lists them.
+pub(crate) fn chat_state(c: &Conv) -> crate::inbox::NetChatState {
+    crate::inbox::NetChatState { pinned: Some(c.pinned), muted_until: Some(if c.muted { -1 } else { 0 }), ..Default::default() }
+}
+
+/// cmd 921's body (`SetConversationSettingInfoRequestBody`, as tiktok.com's "Mute" and "Pin to
+/// top" send it): the chat, then only what changes.
+pub(crate) fn setting_body(conv: &str, short: u64, kind: u64, pin: Option<bool>, mute: Option<bool>) -> Vec<u8> {
+    let mut body = Vec::new();
+    pb::bytes(&mut body, 1, conv.as_bytes());
+    pb::num(&mut body, 2, short);
+    pb::num(&mut body, 3, kind);
+    if let Some(on) = pin {
+        pb::num(&mut body, 4, on as u64);
+    }
+    if let Some(on) = mute {
+        pb::num(&mut body, 5, on as u64);
+    }
+    body
 }
 
 /// cmd 2038's answer: each chat (field 1: its ID at 1, its people at 3) with each person's
@@ -676,6 +700,12 @@ impl Tt {
                     if tick % 6 == 0 {
                         me.peer_reads().await;
                     }
+                    // A chat muted or pinned in TikTok's app: no message tells it either; the
+                    // first page of the inbox, every five minutes or so.
+                    if tick % 60 == 0
+                        && let Err(e) = me.list_pages(1).await {
+                            log::info!("tiktok list: {e}");
+                        }
                     // A quiet inbox is read less often (every 15 s after ten minutes).
                     if quiet > 120 {
                         tokio::time::sleep(crate::client_id::jitter(Duration::from_secs(10), 0.2)).await;
@@ -799,9 +829,13 @@ impl Tt {
 
     /// The chats and their latest messages, as the web inbox opens (history: no notification).
     async fn init_sync(&self) -> R<()> {
+        self.list_pages(INIT_PAGES).await
+    }
+
+    async fn list_pages(&self, pages: usize) -> R<()> {
         let mut cursor = 0u64;
         let mut first = true;
-        for _ in 0..INIT_PAGES {
+        for _ in 0..pages {
             let mut body = Vec::new();
             pb::num(&mut body, 1, cursor);
             let raw = self.im(203, "v2/message/get_by_user_init", 203, &body).await?;
@@ -961,6 +995,8 @@ impl Tt {
                 let (n, p) = self.person(u);
                 self.inbox.set_member(&room, &Inbox::user_id(NET, u), &n, &p);
             }
+            // Muted and pinned there (TikTok's mute has no end): here too, where it changed.
+            self.inbox.chat_state_from_network(&room, &chat_state(c), false);
             self.inbox.set_setting(&self.key(&format!("read.{}", c.id)), &c.read_index.to_string());
             self.inbox.set_setting(&self.key(&format!("badge.{}", c.id)), &c.badge.to_string());
             let n = c.badge.saturating_sub(c.read_badge);
@@ -1172,6 +1208,36 @@ impl Tt {
         pb::num(&mut body, 3, kind);
         pb::num(&mut body, 4, server_id.parse().unwrap_or(0));
         self.im(702, "v1/message/recall", 702, &body).await?;
+        Ok(())
+    }
+
+    /// Muted or pinned here: on TikTok too (a mute with an end is a mute there: TikTok has
+    /// none). TikTok has no archive and no "unread" mark.
+    pub async fn push_state(&self, conv: &str, s: crate::inbox::NetChatState) -> R<()> {
+        let (short, kind, _) = self.conv_meta(conv).ok_or_else(|| err("this TikTok chat isn't loaded yet"))?;
+        let pin = s.pinned;
+        let mute = s.muted_until.map(|until| until != 0);
+        if pin.is_none() && mute.is_none() {
+            return Ok(());
+        }
+        let raw = self.im(921, "v1/conversation/set_setting_info", 921, &setting_body(conv, short, kind, pin, mute)).await?;
+        let r = Msg::parse(&raw);
+        let status = r.num(2);
+        if status != 0 {
+            return Err(err(format!("TikTok refused the change ({status})")));
+        }
+        // What TikTok now has: the next list sees no change to bring back.
+        let set = r.msg(1);
+        if let Some(room) = self.room_of(conv) {
+            let mut seen = crate::inbox::NetChatState::default();
+            if pin.is_some() {
+                seen.pinned = Some(set.num(7) != 0);
+            }
+            if mute.is_some() {
+                seen.muted_until = Some(if set.num(6) != 0 { -1 } else { 0 });
+            }
+            self.inbox.note_network_state(&room, &seen);
+        }
         Ok(())
     }
 
@@ -1512,6 +1578,27 @@ mod tests {
         pb::bytes(&mut raw, 1, &conv);
         assert_eq!(parse_read_indexes(&raw), vec![("0:1:111:222".into(), "111".into(), 7), ("0:1:111:222".into(), "222".into(), 5)]);
         assert!(parse_read_indexes(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_chats_sound_and_pin_both_ways() {
+        // ConversationInfoV2: the ID at 1, the setting at 51 with mute at 6 and stick on top at 7.
+        let mut setting = Vec::new();
+        pb::num(&mut setting, 6, 1);
+        pb::num(&mut setting, 7, 1);
+        let mut conv = Vec::new();
+        pb::bytes(&mut conv, 1, b"0:1:a:b");
+        pb::bytes(&mut conv, 51, &setting);
+        let c = parse_conv(&conv);
+        assert!(c.muted && c.pinned);
+        let st = chat_state(&c);
+        assert_eq!((st.pinned, st.muted_until), (Some(true), Some(-1)));
+        // Only what changes is sent: pinned, nothing of the sound.
+        let b = setting_body("0:1:a:b", 7, 1, Some(false), None);
+        let m = Msg::parse(&b);
+        assert_eq!((m.str(1).as_str(), m.num(2), m.num(3)), ("0:1:a:b", 7, 1));
+        assert!(m.0.iter().any(|(f, _)| *f == 4));
+        assert!(!m.0.iter().any(|(f, _)| *f == 5));
     }
 
     #[test]

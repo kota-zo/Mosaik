@@ -53,8 +53,8 @@ impl Engine {
             let saved: Value = self.inbox.setting(&ig.skey("mypic")).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
             let mut pic = saved["url"].as_str().unwrap_or_default().to_string();
             if pic.is_empty() || crate::inbox::now_ms() - saved["at"].as_i64().unwrap_or(0) > 86_400_000 {
-                let (ig2, vars) = (ig.clone(), crate::ig::profile_vars(&me));
-                if let Ok(d) = self.rt.block_on(async move { ig2.graphql(crate::ig::DOC_PROFILE, vars).await })
+                let (ig2, me2) = (ig.clone(), me.clone());
+                if let Ok(d) = self.rt.block_on(async move { ig2.profile_data(&me2).await })
                     && let Some(u) = d.pointer("/user/hd_profile_pic_url_info/url").or_else(|| d.pointer("/user/profile_pic_url")).and_then(Value::as_str) {
                         pic = u.to_string();
                         self.inbox.set_setting(&ig.skey("mypic"), &json!({ "url": pic, "at": crate::inbox::now_ms() }).to_string());
@@ -114,7 +114,16 @@ impl Engine {
         if network == "discord" {
             return self.dc_people(&login_id, "");
         }
-        Ok(Value::Array(self.known_people(&network, "", &self.login_or_all(&network, &login_id))?).to_string())
+        let mut out = self.known_people(&network, "", &self.login_or_all(&network, &login_id))?;
+        // Telegram: the account's own contact list too (contacts.getContacts).
+        if network == crate::tg::NET {
+            let tg = self.tg.of(&login_id);
+            match self.rt.block_on(async move { tg.contacts().await }) {
+                Ok(found) => merge_people(&mut out, found),
+                Err(e) => log::warn!("telegram contacts: {e}"),
+            }
+        }
+        Ok(Value::Array(out).to_string())
     }
 
     /// Known people matching the text; on WhatsApp a phone number is also looked up.
@@ -127,6 +136,10 @@ impl Engine {
         let q = query.trim().to_string();
         if network == "discord" {
             return self.dc_people(&login_id, &q);
+        }
+        // LinkedIn (engine_li.rs).
+        if network == crate::linkedin::NET {
+            return self.li_search_users(&login_id, &q);
         }
         if network == "instagram" {
             let ig = self.ig.of(&login_id);
@@ -145,6 +158,14 @@ impl Engine {
             return Ok(Value::Array(out).to_string());
         }
         let mut out = self.known_people(&network, &q, &self.login_or_all(&network, &login_id))?;
+        // Telegram: people found by name or username on Telegram itself (contacts.search).
+        if network == crate::tg::NET {
+            let (tg, q2) = (self.tg.of(&login_id), q.clone());
+            match self.rt.block_on(async move { tg.search_people(&q2).await }) {
+                Ok(found) => merge_people(&mut out, found),
+                Err(e) => log::warn!("telegram search: {e}"),
+            }
+        }
         let digits: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
         if network == "whatsapp" && digits.len() >= 8 && out.is_empty() {
             let wa = self.wa.of(&login_id);
@@ -167,6 +188,13 @@ impl Engine {
     pub fn start_chat_as(&self, network: String, login_id: String, identifier: String) -> R<String> {
         if network == "instagram" {
             return self.ig_start_chat(&self.ig.of_room(&login_id), identifier.trim());
+        }
+        // LinkedIn (engine_li.rs).
+        if network == crate::linkedin::NET {
+            return self.li_start_chat(&login_id, &identifier);
+        }
+        if network == crate::signal::NET {
+            return self.sg.of(&login_id).start_chat(&identifier).map_err(EngineError::msg);
         }
         let login = match network.as_str() {
             "discord" => self.dc.of(&login_id).me(),
@@ -233,6 +261,10 @@ impl Engine {
         if network == crate::tg::NET {
             return self.tg_create_group(&login_id, &name, &participants_json);
         }
+        // LinkedIn (engine_li.rs).
+        if network == crate::linkedin::NET {
+            return self.li_create_group(&login_id, &name, &participants_json);
+        }
         // Instagram (engine_ig.rs).
         if network == crate::ig::NET {
             let people: Vec<String> = serde_json::from_str(&participants_json).map_err(|e| EngineError::msg(e.to_string()))?;
@@ -265,6 +297,10 @@ impl Engine {
         }
         // Signal groups (engine_signal.rs).
         if let Some(r) = self.sg_set_room_name(&room_id, &name) {
+            return r;
+        }
+        // LinkedIn groups (engine_li.rs).
+        if let Some(r) = self.li_set_room_name(&room_id, &name) {
             return r;
         }
         let chat = self.wa_chat(&room_id)?;
@@ -323,6 +359,10 @@ impl Engine {
         if let Some(r) = self.sg_set_membership(&room_id, &user_id, &membership) {
             return r;
         }
+        // LinkedIn groups (engine_li.rs).
+        if let Some(r) = self.li_set_membership(&room_id, &user_id, &membership) {
+            return r;
+        }
         // Leaving a group on Telegram or Discord (WhatsApp below also adds and removes people).
         let own = user_id.is_empty() || user_id == ME;
         if own && membership == "leave"
@@ -352,6 +392,11 @@ impl Engine {
         // "leave" for someone else removes them: the user leaves only when it names them.
         let m = if !own && membership == "leave" { "kick".to_string() } else { membership.clone() };
         self.rt.block_on(async move { wa.set_member(&chat, &user, &m).await })?;
+        // An admin made or unmade: still a member (the group's roles are read again by the
+        // group's notification).
+        if membership == "promote" || membership == "demote" {
+            return Ok(());
+        }
         let state = match membership.as_str() {
             "invite" | "join" => "join",
             _ => "leave",
@@ -371,6 +416,13 @@ impl Engine {
         }
         if let Some(r) = self.sg_set_blocked(&room_id, block) {
             return r; // Signal (engine_sg.rs)
+        }
+        // LinkedIn (engine_li.rs): kept for the chat's info like the others below.
+        if let Some(r) = self.li_set_blocked(&room_id, block) {
+            if r.is_ok() {
+                self.inbox.set_setting(&format!("blocked.{room_id}"), "1");
+            }
+            return r;
         }
         // Instagram (engine_ig.rs).
         let r = match self.ig_set_blocked(&room_id, block) {
@@ -526,6 +578,10 @@ impl Engine {
                 self.tg_view_once_opened(&room_id, &remote);
             } else if network == crate::signal::NET && opened == 0 {
                 self.sg_view_once_opened(&room_id, &remote);
+            } else if network == crate::ig::NET {
+                // The app's API (an account logged in as the app); the second watch is the replay.
+                let ig = self.ig_of(&room_id);
+                self.rt.spawn(async move { ig.native_visual_seen(&portal, &remote, opened > 0).await });
             } else if network == "snapchat"
                 && let Ok(msg_id) = remote.parse::<i64>()
                 && let Some(kind) = crate::snap::view_update(opened)
@@ -869,6 +925,15 @@ impl Engine {
                 })
             })
             .collect())
+    }
+}
+
+/// Adds the people a network found to a list, leaving out those already in it (same ID).
+fn merge_people(out: &mut Vec<Value>, found: Vec<Value>) {
+    for p in found {
+        if !out.iter().any(|o| o["id"] == p["id"]) {
+            out.push(p);
+        }
     }
 }
 

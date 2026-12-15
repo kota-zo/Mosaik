@@ -23,6 +23,9 @@ pub const T_ACK: u8 = 12;
 pub const T_DATA: u8 = 13;
 pub const T_END: u8 = 14;
 pub const T_OPEN: u8 = 15;
+/// A data frame with one more header byte, its content type, after the seq: what the app's
+/// HTTP/2 streams send (seen in mautrix-meta, AGPL, facts only).
+pub const T_XDATA: u8 = 17;
 
 pub type Ws = crate::chrome_net::Ws;
 
@@ -62,10 +65,15 @@ pub struct Frame<'a> {
 impl Frame<'_> {
     /// For a data frame: its seq, whether an ack is wanted, and the payload after the seq.
     pub fn data(&self) -> Option<(u16, bool, &[u8])> {
-        if self.kind != T_DATA || self.body.len() < 2 {
+        let head = match self.kind {
+            T_DATA => 2,
+            T_XDATA => 3,
+            _ => return None,
+        };
+        if self.body.len() < head {
             return None;
         }
-        Some((u16::from_le_bytes([self.body[0], self.body[1] & 0x7f]), self.body[1] & 0x80 != 0, &self.body[2..]))
+        Some((u16::from_le_bytes([self.body[0], self.body[1] & 0x7f]), self.body[1] & 0x80 != 0, &self.body[head..]))
     }
 }
 
@@ -110,6 +118,35 @@ pub fn frames(buf: &[u8]) -> Vec<Frame<'_>> {
     out
 }
 
+/// The whole frames at the start of `buf` and how many bytes they take: a stream's bytes come
+/// in pieces that need not end on a frame, so the rest waits for the next piece.
+pub fn complete_frames(buf: &[u8]) -> (Vec<Frame<'_>>, usize) {
+    let mut at = 0usize;
+    while at < buf.len() {
+        let need = match buf[at] {
+            T_PING | T_PONG | T_DEAUTH => 1,
+            T_END => 3,
+            T_DRAIN => {
+                if buf.len() < at + 4 {
+                    break;
+                }
+                4 + (buf[at + 1] as usize | (buf[at + 2] as usize) << 8 | (buf[at + 3] as usize) << 16)
+            }
+            _ => {
+                if buf.len() < at + 6 {
+                    break;
+                }
+                6 + (buf[at + 3] as usize | (buf[at + 4] as usize) << 8 | (buf[at + 5] as usize) << 16)
+            }
+        };
+        if buf.len() < at + need {
+            break;
+        }
+        at += need;
+    }
+    (frames(&buf[..at]), at)
+}
+
 /// Opens a gateway WebSocket with the account's cookies (the upgrade is written by hand so the
 /// Cookie and Origin headers are the browser's).
 /// The socket, open and upgraded within 30 s in all (TCP, TLS and the HTTP upgrade): a server
@@ -128,6 +165,22 @@ async fn open(host: &str, path: &str, origin: &str, cookies: &str, ua: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_data_frames_and_split_pieces_are_read() {
+        // Type 17: seq 5 wanting an ack, content type 1, payload "hi".
+        let x = frame(T_XDATA, 0, &[5, 0x80, 1, b'h', b'i']);
+        let fs = frames(&x);
+        assert_eq!(fs[0].data(), Some((5, true, &b"hi"[..])));
+        // A frame cut in two pieces is read once whole.
+        let mut both = vec![T_PING];
+        both.extend(&x);
+        let (fs, used) = complete_frames(&both[..4]);
+        assert_eq!((fs.len(), used), (1, 1));
+        let (fs, used) = complete_frames(&both);
+        assert_eq!((fs.len(), used), (2, both.len()));
+        assert_eq!(fs[1].data(), Some((5, true, &b"hi"[..])));
+    }
 
     #[test]
     fn lightspeed_frames_match_the_browser() {

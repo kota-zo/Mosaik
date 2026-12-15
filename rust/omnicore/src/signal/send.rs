@@ -254,19 +254,49 @@ impl Signal {
         let ts = now();
         let q = self.quote_of(reply);
         let pk = self.profile_key();
+        // A long text: whole as a file, its start as the body (as Signal's apps send it).
+        let mut files = vec![];
+        let (short, ranges) = content::short_body(body, &ranges);
+        if short.len() < body.len() {
+            files.push(self.upload(body.as_bytes(), content::LONG_TEXT, "", (0, 0), false, 0).await?);
+        }
+        // A link's preview, made here when both Mosaik's and the Signal account's settings allow it.
+        let preview = self.make_preview(body).await;
         let o = Outgoing {
             timestamp: ts,
-            text: body,
+            text: &short,
             quote: q.as_ref().map(|(id, a, t)| (*id, a.as_str(), t.as_str())),
-            attachments: &[],
+            attachments: &files,
             group: group.as_ref().map(|(m, r)| (m.as_slice(), *r)),
             profile_key: &pk,
         };
-        let mut data = content::encode_data_ranges(&o, body, &ranges);
+        let mut data = content::encode_data_ranges(&o, &short, &ranges);
+        if let Some((url, title, description, image)) = &preview {
+            content::add_preview(&mut data, url, title, description, image.as_ref());
+        }
         content::add_timer(&mut data, self.chat_timer(portal));
         let id = self.send_data(portal, &data, ts).await?;
         self.sent_expiring(portal, &id, ts);
         Ok(id)
+    }
+
+    /// The preview of a text's first link (url, title, description, picture uploaded), when
+    /// link previews are on in Mosaik and in the Signal account; None otherwise or when the
+    /// page has none.
+    async fn make_preview(&self, text: &str) -> Option<(String, String, String, Option<Attachment>)> {
+        if !crate::inbox::link_previews_on(&self.inbox) || self.store.get("cfg.previews").as_deref() == Some(b"0".as_slice()) {
+            return None;
+        }
+        let url = crate::wa::first_url(text)?;
+        let (title, description, thumb) = crate::wa::fetch_preview(&url).await?;
+        let image = match thumb {
+            Some(jpeg) => {
+                let size = crate::engine_send::jpeg_size(&jpeg).unwrap_or((0, 0));
+                self.upload(&jpeg, "image/jpeg", "", size, false, 0).await.ok()
+            }
+            None => None,
+        };
+        Some((url, title, description, image))
     }
 
     /// One of our messages in a chat with a timer: it disappears that long after now.
@@ -366,15 +396,29 @@ impl Signal {
         self.send_data(portal, &d, now).await.map(|_| ())
     }
 
-    /// Deletes one of our messages for everyone.
+    /// Deletes a message for everyone: one of ours (Delete), or, in a group where we are an
+    /// admin, someone else's (AdminDelete { targetAuthorAciBinary 1, targetSentTimestamp 2 }).
     pub async fn delete(&self, portal: &str, target_remote: &str) -> Res<()> {
         let group = self.group_ctx(portal)?;
-        let ts = self.own_message(target_remote)?;
-        let mut del = Vec::new();
-        crate::tt::pb::num(&mut del, 1, ts);
         let now = now();
-        let d = content::encode_data_with(17, &del, now, group.as_ref().map(|(m, r)| (m.as_slice(), *r)));
+        let d = self.delete_data(portal, target_remote, group.as_ref().map(|(m, r)| (m.as_slice(), *r)), now)?;
         self.send_data(portal, &d, now).await.map(|_| ())
+    }
+
+    /// The DataMessage that deletes `target_remote` for everyone, sent at `now`.
+    pub(super) fn delete_data(&self, portal: &str, target_remote: &str, group: Option<(&[u8], u32)>, now: u64) -> Res<Vec<u8>> {
+        let (author, ts) = split_id(target_remote).ok_or("unknown message")?;
+        let mut del = Vec::new();
+        if Some(&author) == self.me().as_ref() {
+            crate::tt::pb::num(&mut del, 1, ts);
+            return Ok(content::encode_data_with(17, &del, now, group));
+        }
+        let me = self.me().unwrap_or_default();
+        let admin = group.is_some() && self.group_state(portal).is_some_and(|s| s.is_admin(&me));
+        let aci = super::zkgroup::uuid_bytes(&author).filter(|_| admin).ok_or("Only your own messages can be changed.")?;
+        crate::tt::pb::bytes(&mut del, 1, &aci);
+        crate::tt::pb::num(&mut del, 2, ts);
+        Ok(content::encode_data_with(29, &del, now, group))
     }
 
     /// The sent time of one of our own messages (others' can't be deleted or edited for all).

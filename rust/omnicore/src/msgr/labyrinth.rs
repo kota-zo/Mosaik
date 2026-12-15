@@ -850,11 +850,26 @@ pub struct MessageRange {
     pub should_delete_mailbox: bool,
 }
 
+/// Removes an object's null fields, at every depth (array items stay: their place counts).
+fn drop_nulls(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            o.retain(|_, x| !x.is_null());
+            o.values_mut().for_each(drop_nulls);
+        }
+        Value::Array(a) => a.iter_mut().for_each(drop_nulls),
+        _ => {}
+    }
+}
+
 /// Reads the `viewer` field of `EBMessageRangeQueryForThreadsQuery`'s answer.
 pub fn parse_range(viewer: &Value, backup_id: &str) -> Res<MessageRange> {
     let ranges = &viewer["encrypted_backup"]["mailbox"]["messages_from_selected_threads"];
     let Some([one]) = ranges.as_array().map(Vec::as_slice) else { return bad("missing mailbox range") };
-    let r: MessageRange = serde_json::from_value(one.clone()).map_err(|e| LabyrinthError(format!("mailbox range: {e}")))?;
+    // Meta leaves fields null (a thread not in the backup has a null backup_id): read as absent.
+    let mut one = one.clone();
+    drop_nulls(&mut one);
+    let r: MessageRange = serde_json::from_value(one).map_err(|e| LabyrinthError(format!("mailbox range: {e}")))?;
     if r.should_delete_mailbox {
         return bad("the backup is no longer available");
     }
@@ -1465,6 +1480,17 @@ pub(crate) fn fixture_range(dev: &HistoryDevice) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_range_with_null_fields_is_read() {
+        let viewer = serde_json::json!({ "encrypted_backup": { "mailbox": { "messages_from_selected_threads": [
+            { "backup_id": null, "thread_not_found": true, "encrypted_messages": null, "message_range_info": null }
+        ] } } });
+        let r = parse_range(&viewer, "b1").unwrap();
+        assert!(r.encrypted_messages.is_empty());
+        assert_eq!(r.message_range_info.unwrap().has_more_before, Some(false));
+    }
+
     use super::*;
 
     fn hex(s: &str) -> Vec<u8> {

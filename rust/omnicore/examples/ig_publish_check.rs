@@ -17,21 +17,45 @@ fn ok<T>(what: &str, r: Result<T, omnicore::EngineError>) -> Option<T> {
     }
 }
 
+/// Whether the dir already holds an Instagram login (then it is used as it is: the same browser
+/// and device as every run, never a new login made from the cookies).
+fn has_login(e: &omnicore::Engine) -> bool {
+    serde_json::from_str::<Value>(&e.networks().unwrap_or_default()).ok().and_then(|n| {
+        n.as_array()?.iter().find(|x| x["id"] == "instagram").map(|x| x["logins"].as_array().is_some_and(|l| !l.is_empty()))
+    }).unwrap_or(false)
+}
+
+/// Waits (60 s at most) for the login to be connected.
+fn wait_connected(e: &omnicore::Engine) {
+    for _ in 0..120 {
+        let n: Value = serde_json::from_str(&e.networks().unwrap_or_default()).unwrap_or(Value::Null);
+        let st = n.as_array().and_then(|a| a.iter().find(|x| x["id"] == "instagram")).and_then(|x| x["logins"][0]["state"].as_str().map(String::from));
+        if st.as_deref() == Some("CONNECTED") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let e = omnicore::Engine::open(a[1].clone(), Arc::new(Quiet)).expect("open");
-    let cookies = std::fs::read_to_string(&a[2]).expect("cookies");
-    let start: Value = serde_json::from_str(&e.start_login("instagram".into(), "cookies".into()).expect("start")).unwrap();
-    let mut input = serde_json::Map::new();
-    for part in cookies.split(';') {
-        if let Some((k, v)) = part.trim().split_once('=') {
-            input.insert(k.to_string(), Value::String(v.to_string()));
+    // The saved logins connect as when the app starts.
+    let _ = e.start();
+    if !has_login(&e) {
+        let cookies = std::fs::read_to_string(&a[2]).expect("cookies");
+        let start: Value = serde_json::from_str(&e.start_login("instagram".into(), "cookies".into()).expect("start")).unwrap();
+        let mut input = serde_json::Map::new();
+        for part in cookies.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                input.insert(k.to_string(), Value::String(v.to_string()));
+            }
+        }
+        if let Err(err) = e.submit_login(start["session_id"].as_str().unwrap().into(), Value::Object(input).to_string()) {
+            if !err.to_string().contains("already connected") { panic!("login: {err}") }
         }
     }
-    if let Err(err) = e.submit_login(start["session_id"].as_str().unwrap().into(), Value::Object(input).to_string()) {
-        if !err.to_string().contains("already connected") { panic!("login: {err}") }
-    }
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    wait_connected(&e);
     let l = String::new();
     let j = |s: String| serde_json::from_str::<Value>(&s).unwrap_or(Value::Null);
 

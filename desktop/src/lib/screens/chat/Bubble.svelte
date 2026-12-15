@@ -183,6 +183,8 @@
             <span class="failed" title={msg.status_msg}><WarningCircle size={12} weight="fill" /> {t("Failed to send")}</span>
           {:else if msg.status === "pending"}
             <Clock size={11} />
+          {:else if network === "discord"}
+            <span title={t("Sent")}><Check size={12} /></span>
           {:else if msg.read || msg.status === "read" || msg.status === "played"}
             <span class="read"><Checks size={13} weight="bold" /></span>
           {:else if msg.status === "delivered"}
@@ -200,11 +202,11 @@
   .msg {
     display: flex;
     gap: 8px;
-    padding: 1px 16px;
+    padding: 1.5px clamp(12px, 3cqi, 34px);
     align-items: flex-end;
   }
   .msg.first {
-    margin-top: 8px;
+    margin-top: 12px;
   }
   .msg.mine {
     flex-direction: row-reverse;
@@ -314,7 +316,18 @@
     color: var(--bubble-out-text);
     --play-icon: var(--bubble-out);
   }
-  /* Tails on the last bubble of a group, as Messages draws them. */
+  .msg:not(.snapstyle) .bubble:not(.bare) {
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 1px 2px rgb(0 0 0 / 5%);
+  }
+  .msg.mine:not(.snapstyle) .bubble:not(.bare) {
+    background: linear-gradient(165deg, transparent, rgb(0 0 0 / 10%)), var(--bubble-out);
+  }
+  .msg:not(.snapstyle):not(.first):not(.mine) .bubble:not(.bare) {
+    border-top-left-radius: 7px;
+  }
+  .msg.mine:not(.snapstyle):not(.first) .bubble:not(.bare) {
+    border-top-right-radius: 7px;
+  }
   .msg.last:not(.mine) .bubble:not(.bare) {
     border-bottom-left-radius: var(--r-tail, 5px);
   }
@@ -331,9 +344,10 @@
     padding: 0 2px;
   }
   .text {
-    padding: 7px 12px;
-    font-size: 14px;
-    line-height: 1.36;
+    padding: 9px 14px;
+    font-size: 15px;
+    line-height: 1.38;
+    letter-spacing: -0.012em;
     white-space: pre-wrap;
     word-break: break-word;
     overflow-wrap: anywhere;
@@ -453,9 +467,9 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    max-width: 320px;
-    padding: 4px 10px;
-    margin: 2px 4px 2px;
+    max-width: min(320px, 100%);
+    padding: 7px 11px;
+    margin: 2px 0 4px;
     font-size: 12px;
     color: var(--text-2);
     border-radius: 10px;
@@ -471,6 +485,7 @@
   }
   .ref-text {
     min-width: 0;
+    color: color-mix(in srgb, var(--text) 75%, transparent);
   }
   .actions {
     display: flex;
@@ -483,7 +498,34 @@
   .mine .actions {
     transform: translateX(4px);
   }
-  .msg:hover .actions {
+  /* Reserve horizontal space for text when the chat shares a narrow window. */
+  @container (max-width: 570px) {
+    .col {
+      max-width: 83%;
+    }
+    .line {
+      position: relative;
+    }
+    .actions {
+      position: absolute;
+      inset-inline-start: 0;
+      bottom: 100%;
+      z-index: 3;
+      border-radius: 999px;
+      padding: 3px 5px;
+      align-items: center;
+      background: var(--card);
+      box-shadow: var(--shadow-soft);
+      border: 1px solid var(--glass-border);
+      pointer-events: none;
+    }
+    .mine .actions {
+      inset-inline-start: auto;
+      inset-inline-end: 0;
+    }
+  }
+  .msg:hover .actions, .actions:focus-within {
+    pointer-events: auto;
     opacity: 1;
     transform: none;
   }

@@ -329,7 +329,23 @@ pub async fn graphql(http: &wreq::Client, s: &Session, (name, doc_id): (&str, &s
     if !status.is_success() {
         return Err(format!("graphql {name}: {status}"));
     }
-    first_document(&text).ok_or_else(|| format!("graphql {name}: not JSON ({} bytes)", text.len()))
+    let doc = first_document(&text).ok_or_else(|| format!("graphql {name}: not JSON ({} bytes)", text.len()))?;
+    if rate_limited(&doc) {
+        return Err(format!("graphql {name}: {RATE_LIMITED}"));
+    }
+    Ok(doc)
+}
+
+/// Meta's GraphQL error code for "too many requests" (top-level `error` or one of `errors`).
+const GRAPHQL_RATE_LIMITED: i64 = 1675004;
+/// How a rate-limited call's error reads (callers look for it).
+pub const RATE_LIMITED: &str = "rate limited by Messenger";
+
+/// Whether a GraphQL answer says the account sends too many requests: a temporary refusal,
+/// not a broken request, so it is not worth retrying at once.
+pub fn rate_limited(doc: &Value) -> bool {
+    doc["error"].as_i64() == Some(GRAPHQL_RATE_LIMITED)
+        || doc["errors"].as_array().is_some_and(|errs| errs.iter().any(|e| e["code"].as_i64() == Some(GRAPHQL_RATE_LIMITED)))
 }
 
 /// The first JSON document of an answer (Relay streams several, one per line; old answers
@@ -649,6 +665,14 @@ mod tests {
         assert_eq!(first_document("for (;;);{\"a\":1}\n{\"b\":2}"), Some(json!({ "a": 1 })));
         assert!(field(&json!({ "errors": [{ "message": "nope" }] }), "x").is_err());
         assert_eq!(field(&json!({ "data": { "x": null } }), "x"), Ok(Value::Null));
+    }
+
+    #[test]
+    fn rate_limits_are_recognized() {
+        assert!(rate_limited(&json!({ "error": 1675004, "errorSummary": "Too many requests" })));
+        assert!(rate_limited(&json!({ "data": null, "errors": [{ "message": "x", "code": 1675004 }] })));
+        assert!(!rate_limited(&json!({ "errors": [{ "message": "x", "code": 1357004 }] })));
+        assert!(!rate_limited(&json!({ "data": {} })));
     }
 
     // ---- A whole restore against a fake server ----

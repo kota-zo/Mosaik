@@ -39,7 +39,10 @@ object Premium {
         val tier: String = "",
         /** Where the plans and prices offered to this phone are read. */
         val plansUrl: String = "",
+        val subscription: String = "",
     ) {
+        val christmas: Boolean get() = active && plan == "privacy_christmas"
+        val privateAnalytics: Boolean get() = level == PRIVACY && !christmas
         val level: Int get() = when {
             !active -> FREE
             tier == "plus" -> PLUS
@@ -68,7 +71,7 @@ object Premium {
         State(
             o.optBoolean("active"), o.optString("plan"), o.optLong("expires"), o.optString("key"),
             o.optString("reason"), o.optBoolean("dev"), o.optString("tier").ifEmpty { if (o.optBoolean("active")) "premium" else "" },
-            o.optString("plans"),
+            o.optString("plans"), o.optString("subscription"),
         ).also {
             val changed = it.level != _state.value.level
             _state.value = it

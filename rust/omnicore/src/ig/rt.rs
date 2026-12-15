@@ -175,7 +175,7 @@ impl Ig {
     }
 
     /// The people whose activity is followed: the other person of each 1:1 chat.
-    fn presence_contacts(&self) -> Vec<String> {
+    pub(crate) fn presence_contacts(&self) -> Vec<String> {
         let login = self.me().unwrap_or_default();
         let db = self.inbox.db();
         let Ok(mut st) = db.prepare(

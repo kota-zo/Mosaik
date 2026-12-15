@@ -17,6 +17,24 @@ signed licence tokens. Nothing else: no accounts, no tracking, no message data.
 5. On another phone or after a reinstall: Premium → "I have a licence key" → `POST /activate`.
    A licence works on 3 phones; a fourth replaces the one not seen for the longest.
 
+## Prices by country
+
+Lower prices where incomes are lower, chosen from the country Cloudflare sees:
+
+- Group `b`, the World Bank's upper-middle-income countries (Brazil, Mexico, Türkiye, South
+  Africa…), and group `c`, its lower-middle and low-income ones (India, Nigeria, Egypt, the
+  Philippines…). The lists are `REGION_COUNTRIES` in `worker.js`; the `REGION_COUNTRIES`
+  setting replaces them. High-income countries pay `PRICES`.
+- In Stripe, each group's prices are added to the same products as the usual ones (Plus,
+  Premium, Extra Privacy), then listed in `REGIONAL_PRICES`:
+  `{"b": {"plus_monthly": "price_…", …}, "c": {…}}`. A group or plan without a price there
+  keeps the usual one. The app needs no change: it shows what `/plans` sends.
+- The group stays with the licence: the subscription page offers that group's prices only
+  (one portal configuration per group), wherever it is opened from.
+- Someone abroad through a VPN gets the lower price; nothing refuses it. The dashboard counts
+  `regional_price` purchases and `regional_card_elsewhere`, the ones paid with a card from
+  outside the group, to see whether it happens.
+
 ## Why patching the app doesn't unlock it
 
 - Tokens are Ed25519-signed by this Worker. The app's native engine (omnicore, compiled into a
@@ -40,6 +58,12 @@ than a dex patch and has to be redone for each release.
   once a day. A phone seen for the first time gets `WELCOME_DAYS` of Premium (once per hashed
   Android ID, so not again after a reinstall). The answer holds the phone's invitation code and
   link, its counts and a `premium_gift` token while gift days are left.
+- `POST /welcome/share {install, device, to}`: the phone's given Premium for another device of
+  its owner, the paired computer (install `to`), which asks the phone over their link: a token
+  bound to `to`, ending with the phone's days. The asking install must be one seen with that
+  phone; `SHARE_MAX` devices (default 2), a device silent for 30 days makes room, a device takes
+  the days from one phone at a time, `SHARES_PER_IP` a day per connection (default 50). A paid
+  licence goes over the link as its key: the computer is one of the licence's `MAX_DEVICES`.
 - `POST /invite {install, device, code, ticket?}`: an invitation code, during the first week.
 - `GET /r/<CODE>`: the page of an invitation link: the newest APK from GitHub Releases, then
   `mosaik://invite?code=<CODE>`.
@@ -150,6 +174,26 @@ node tools/popups.mjs reset                        # back to the defaults
 A new `id` is a new popup (each phone shows an id once, or again after `repeat_days`). Who
 sees it: `tiers`, `min_version`/`max_version` (versionCode), `min_days` since install,
 `from`/`until`, `share` (percent of phones). The format is described in `tools/popups.mjs`.
+
+## Messages to one phone
+
+A reply to a report or an idea: the dashboard (`/admin?format=html`) has a "Répondre" button
+on each one that carries the phone's reference, or:
+
+```sh
+export LICENSE_SERVER=https://<worker> ADMIN_KEY=…
+node tools/messages.mjs send <reference> "Thanks, it's fixed in beta 6!" [https://discord.gg/…]
+node tools/messages.mjs list <reference>          # and whether the phone got it
+node tools/messages.mjs delete <reference> [id]
+```
+
+The app shows it once, as a popup, the next time it asks `/popups` (every 6 hours, when it is
+opened). It already sends its install ID there, and the reference of its reports and ideas is
+a hash of that ID (`premium.rs` `report_id`), so versions already installed get messages too;
+the server computes the reference for the request and keeps nothing more. Text only, 600
+characters at most, with at most one https link to github.com, discord.gg, discord.com,
+mosaik.chat or this server. Ideas sent with Extra Privacy carry no reference: no reply is
+possible to them. Extra Privacy's "delete what was collected" deletes the messages too.
 
 ## Tax
 

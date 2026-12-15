@@ -2,6 +2,7 @@
   import { setZoom, ui, ZOOMS } from "../ui/zoom.svelte";
   import Select from "../ui/Select.svelte";
   import { getVersion } from "@tauri-apps/api/app";
+  import { version as bundledVersion } from "../../../package.json";
   import { ask } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api, ghost as loadGhost, setGhost, type Ghost } from "../engine/models";
@@ -66,7 +67,7 @@
   ];
 
   let ghost = $state<Ghost>({ read: false, typing: false, online: false, stories: false, view_once: false });
-  let version = $state("");
+  let version = $state(bundledVersion);
   let dataDir = $state("");
   let key = $state("");
   let purgeDays = $state(90);
@@ -78,6 +79,10 @@
     messenger_backup: [
       tk("Restore Messenger chats with your PIN"),
       tk("At login, your Messenger PIN brings back older encrypted chats. Wrong tries may lock the backup."),
+    ],
+    instagram_native: [
+      tk("Log in to Instagram as its Android app"),
+      tk("Your Instagram account runs the way Instagram's Android app does. For now only messages: reading them, and sending texts."),
     ],
   };
   $effect(() => {
@@ -133,9 +138,11 @@
     if (text) notices = text;
   }
 
+  let previews = $state(true);
   $effect(() => {
     loadGhost().then((g) => (ghost = g));
-    if (inTauri) getVersion().then((v) => (version = v));
+    api.linkPreviews().then((v) => (previews = !!v)).catch(() => {});
+    if (inTauri) getVersion().then((v) => (version = v)).catch(() => {});
     shell<string>("engine_data_dir").then((d) => (dataDir = d ?? ""));
     app.loadPremium();
   });
@@ -413,6 +420,11 @@
         <div class="row"><span class="grow">{t("Watch stories secretly")}</span><Switch bind:checked={ghost.stories} onchange={saveGhost} /></div>
         <div class="row"><span class="grow">{t("Open view-once secretly")}</span><Switch bind:checked={ghost.view_once} onchange={saveGhost} /></div>
       </div>
+      <h2>{t("Link previews")}</h2>
+      <p class="note dim">{t("A link's preview is made by opening the link from your device, which the site can see. Off: no preview is made for the links you send, on any network.")}</p>
+      <div class="group">
+        <div class="row"><span class="grow">{t("Link previews")}</span><Switch bind:checked={previews} onchange={() => app.run(() => api.setLinkPreviews(previews))} /></div>
+      </div>
     {:else if section === "premium"}
       <h2>{t("Mosaik Premium")}</h2>
       <div class="premium-card" class:active={p.active}>
@@ -420,11 +432,15 @@
         <div>
           <div class="ptitle">{p.active ? t("Active") : t("Not active")}{p.tier ? ` · ${p.tier}` : ""}</div>
           <div class="sub">
-            {[p.plan, p.expires ? new Date(p.expires).toLocaleDateString() : "", p.reason === "development build" ? t("Development build") : p.reason].filter(Boolean).join(" · ")}
+            {#if p.plan === "privacy_christmas"}
+              {t("Christmas gift · Extra Privacy until %1. Your analytics setting stays the same.", new Date(p.expires * 1000).toLocaleString())}
+            {:else}
+              {[p.plan, p.expires ? new Date(p.expires * 1000).toLocaleDateString() : "", p.reason === "development build" ? t("Development build") : p.reason].filter(Boolean).join(" · ")}
+            {/if}
           </div>
         </div>
       </div>
-      {#if plans.length && !p.active}
+      {#if plans.length && (!p.active || (p.plan === "privacy_christmas" && !p.key))}
         <Segmented
           bind:value={period}
           options={[

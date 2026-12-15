@@ -2,6 +2,7 @@ package app.omnichat.ui.settings
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +32,12 @@ private fun knownLabs() = listOf(
         tr("Restore Messenger chats with your PIN"),
         tr("At login, your Messenger PIN brings back older encrypted chats. Wrong tries may lock the backup."),
         Icons.Default.Restore,
+    ),
+    Lab(
+        "instagram_native",
+        tr("Log in to Instagram as its Android app"),
+        tr("Your Instagram account runs the way Instagram's Android app does. For now only messages: reading them, and sending texts."),
+        Icons.Default.PhoneAndroid,
     ),
 )
 

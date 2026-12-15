@@ -35,6 +35,7 @@ mod engine_story_post;
 mod engine_call;
 mod engine_msgr;
 mod engine_sg;
+mod engine_gm;
 mod engine_poll;
 mod polls;
 mod ig;
@@ -60,6 +61,8 @@ mod said;
 #[doc(hidden)]
 pub mod msgr;
 mod sms;
+/// RCS through a pairing with Google Messages.
+mod gm;
 mod engine_wa;
 mod engine_wa_more;
 mod engine_tg;
@@ -483,6 +486,13 @@ pub fn set_app_version(version: String) {
 pub fn set_storage_key(key: Vec<u8>) -> Result<(), EngineError> {
     let key = zeroize::Zeroizing::new(key);
     at_rest::set_key(&key).map_err(EngineError::msg)
+}
+
+/// One TLS provider for the whole process (ring, as the engine's own TLS uses): a library whose
+/// HTTP or WebSocket client is built without one of its own takes this one, instead of
+/// panicking at its first connection (WhatsApp's did, 14 Dec 2026). Done once; harmless again.
+pub(crate) fn init_tls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 fn init_logging() {

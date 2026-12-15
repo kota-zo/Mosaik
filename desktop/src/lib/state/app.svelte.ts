@@ -140,8 +140,14 @@ class AppState {
     onChange((c) => this.onChange(c));
     // Premium may wait on the licence server: not before the first screen.
     this.loadPremium();
-    await this.loadNetworks();
-    await this.loadRooms();
+    try {
+      await this.loadNetworks(true);
+      await this.readRooms();
+    } catch (e) {
+      this.error = errText(e);
+      this.status = "error";
+      return;
+    }
     this.status = "ready";
     // The chats likely opened first are read ahead (state/timelines).
     prefetchLikely(this.rooms);
@@ -165,8 +171,13 @@ class AppState {
     window.addEventListener("blur", () => (this.windowFocused = false));
   }
 
-  async loadNetworks() {
-    this.networks = await m.networks().catch(() => this.networks);
+  async loadNetworks(starting = false) {
+    try {
+      this.networks = await m.networks();
+    } catch (e) {
+      if (starting) throw e;
+      return;
+    }
     // Each network's default account, where it has several (the engine keeps the choice).
     const multi = this.networks.filter((n) => n.logins.length > 1).map((n) => n.id);
     const pairs = await Promise.all(multi.map(async (id) => [id, await api.defaultAccount(id).catch(() => "")] as const));
@@ -188,6 +199,11 @@ class AppState {
   }
 
   async loadRooms() {
+    // A failed refresh leaves the last complete inbox in place.
+    await this.readRooms().catch((e) => toast(errText(e), "error"));
+  }
+
+  private async readRooms() {
     // The engine's list for "All" leaves out Discord server channels and Telegram channels
     // without a mention: each network's own list has them, for its filter.
     const nets = this.networks.filter((n) => n.logins.length).map((n) => n.id);
@@ -246,8 +262,8 @@ class AppState {
         return;
       }
       for (const id of ids) {
-        const r = await m.room(id).catch(() => null);
-        this.applyRoom(id, r);
+        // Only a successful empty answer means the room disappeared.
+        await m.room(id).then((r) => this.applyRoom(id, r)).catch(() => {});
       }
       this.updateBadge();
     }, 120);
@@ -284,9 +300,10 @@ class AppState {
         if (this.selected === c.room_id) this.selected = null;
         break;
       case "accounts":
+        this.loadNetworks().then(() => this.loadRooms());
+        break;
       case "bridge_state":
         this.loadNetworks();
-        if (c.kind === "accounts") this.loadRooms();
         break;
       case "typing":
         if (c.room_id) this.setTyping(c.room_id, c.data?.user_id ?? "", c.data?.timeout_ms ?? 0);

@@ -149,6 +149,10 @@ impl Ig {
 
     /// Who liked a comment, a page at a time: (people, next page's cursor or "").
     pub async fn comment_likers(&self, comment_id: &str, after: &str) -> R<(Vec<Value>, String)> {
+        // Logged in as the app: its own list, given in one page.
+        if let Some(n) = self.native_api() {
+            return Ok((n.comment_likers(comment_id).await?, String::new()));
+        }
         let mut vars = json!({ "comment_id": comment_id, "first": 48 });
         if !after.is_empty() {
             vars["after"] = json!(after);
@@ -161,6 +165,9 @@ impl Ig {
 
     /// Tells the thread's people that the user is typing (or stopped).
     pub async fn typing(&self, portal: &str, on: bool) -> R<()> {
+        if self.native_mode() {
+            return self.native_typing(portal, on).await;
+        }
         let thread = self.thread_fbid(portal);
         let publish = publish_request(typing_payload(&thread, on).as_bytes(), TYPING_TOPIC);
         let tx = self.lock().typing_tx.clone().filter(|t| !t.is_closed());
@@ -274,11 +281,17 @@ impl Ig {
 
     /// Renames a group.
     pub async fn rename_thread(&self, portal: &str, title: &str) -> R<()> {
+        if let Some(n) = self.native_api() {
+            return n.update_title(Self::thread_long(portal), title).await;
+        }
         self.graphql(DOC_RENAME, json!({ "thread_fbid": self.thread_fbid(portal), "new_title": title })).await.map(|_| ())
     }
 
     /// Adds people (their Instagram IDs) to a group.
     pub async fn add_users(&self, portal: &str, igids: &[String]) -> R<()> {
+        if let Some(n) = self.native_api() {
+            return n.add_users(Self::thread_long(portal), igids).await;
+        }
         self.graphql(
             DOC_ADD_USERS,
             json!({
@@ -294,11 +307,17 @@ impl Ig {
 
     /// Removes someone (their Instagram ID) from a group.
     pub async fn remove_user(&self, portal: &str, igid: &str) -> R<()> {
+        if let Some(n) = self.native_api() {
+            return n.remove_user(Self::thread_long(portal), igid).await;
+        }
         self.graphql(DOC_REMOVE_USER, json!({ "thread_fbid": self.thread_fbid(portal), "user_igid": igid })).await.map(|_| ())
     }
 
     /// Leaves a group.
     pub async fn leave_thread(&self, portal: &str) -> R<()> {
+        if let Some(n) = self.native_api() {
+            return n.leave_thread(Self::thread_long(portal)).await;
+        }
         let v = self.graphql(DOC_LEAVE, json!({ "thread_fbid": self.thread_fbid(portal) })).await?;
         if v.get("xig_ig_direct_leave_thread").is_some_and(Value::is_null) {
             return Err(err("Instagram did not take you out of the group"));
@@ -309,6 +328,9 @@ impl Ig {
     /// Deletes the conversation from the account (Instagram's "Delete chat": hidden until a new
     /// message comes).
     pub async fn hide_thread(&self, portal: &str) -> R<()> {
+        if let Some(n) = self.native_api() {
+            return n.hide_thread(Self::thread_long(portal)).await;
+        }
         self.graphql(super::DOC_DELETE_THREAD, json!({ "thread_fbid": self.thread_fbid(portal), "should_move_future_requests_to_spam": false }))
             .await
             .map(|_| ())
@@ -335,6 +357,18 @@ impl Ig {
         Ok(id)
     }
 
+    /// Creates a group on the app's API with people (their Instagram IDs), named [title] when
+    /// there is one, and returns its chat here (made from the creation's answer, which carries
+    /// the thread's ids and people).
+    pub async fn native_create_group(&self, igids: &[String], title: &str) -> R<String> {
+        let n = self.native_api().ok_or_else(|| err("Instagram is not connected"))?;
+        let t = n.create_group(igids, title).await?;
+        if !t.is_group {
+            return Err(err("Instagram gave back a 1:1 chat, not a group"));
+        }
+        self.store_native_thread(&t, false).ok_or_else(|| err("Instagram did not create the group"))
+    }
+
     /// The chat of a thread just created (its thread_fbid), once the inbox lists it.
     pub async fn room_of_new_thread(&self, thread: &str) -> R<String> {
         for _ in 0..4 {
@@ -351,6 +385,14 @@ impl Ig {
 
     /// Blocks or unblocks an account (its Instagram ID).
     pub async fn set_blocked(&self, igid: &str, block: bool) -> R<()> {
+        // As the app: `friendships/block|unblock/{pk}/` (ig/native/profile.rs).
+        if let Some(n) = self.native_api() {
+            let f = n.set_blocked(igid, block).await?;
+            if f.get("blocking").and_then(Value::as_bool).is_some_and(|b| b != block) {
+                return Err(err(if block { "Instagram did not block this account" } else { "Instagram did not unblock this account" }));
+            }
+            return Ok(());
+        }
         let (doc, vars) = if block {
             (DOC_BLOCK, json!({ "is_auto_block_enabled": null, "surface": null, "target_user_ids": [igid] }))
         } else {
@@ -366,7 +408,9 @@ impl Ig {
 
     /// The Instagram ID of the other person of a 1:1 chat (kept with their profile).
     pub(crate) fn dm_igid(&self, room: &str) -> Option<String> {
-        let me = self.session().ok().map(|s| crate::inbox::Inbox::user_id(super::NET, &s.me)).unwrap_or_default();
+        // The account's own ID: the web session's, else the one saved (an account run as the
+        // app has no web session; its chats name their people by pk).
+        let me = self.session().ok().map(|s| s.me).or_else(|| self.me()).map(|me| crate::inbox::Inbox::user_id(super::NET, &me)).unwrap_or_default();
         self.inbox
             .db()
             .query_row(

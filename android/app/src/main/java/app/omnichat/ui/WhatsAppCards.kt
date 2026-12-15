@@ -51,7 +51,8 @@ val LocalChatNetwork = staticCompositionLocalOf { "" }
 
 /** Whether a message is one of WhatsApp's cards: contacts, an event, a group invite. */
 fun Message.isWhatsAppCard(): Boolean =
-    content.has("com.omnichat.contacts") || content.has("com.omnichat.event") || content.has("com.omnichat.wa_invite")
+    content.has("com.omnichat.contacts") || content.has("com.omnichat.event") || content.has("com.omnichat.wa_invite") ||
+        (content.optJSONArray("com.omnichat.wa_answers")?.length() ?: 0) > 0
 
 /** WhatsApp's cards: a contact (or several), an event, an invitation to a group. */
 @Composable
@@ -59,8 +60,50 @@ fun WhatsAppCard(repo: Repo, roomId: String, msg: Message) {
     val c = msg.content
     when {
         c.has("com.omnichat.contacts") -> ContactCards(repo, roomId, msg)
-        c.has("com.omnichat.event") -> EventCard(c.optJSONObject("com.omnichat.event") ?: JSONObject())
+        c.has("com.omnichat.event") -> EventCard(repo, roomId, msg, c.optJSONObject("com.omnichat.event") ?: JSONObject())
         c.has("com.omnichat.wa_invite") -> InviteCard(repo, roomId, msg)
+        c.has("com.omnichat.wa_answers") -> BusinessCard(repo, roomId, msg)
+    }
+}
+
+// ---- Business messages ----
+
+/** A business message's text with the answers it offers (its buttons, list rows, quick
+ *  replies): a tap sends that answer as WhatsApp's app does. */
+@Composable
+private fun BusinessCard(repo: Repo, roomId: String, msg: Message) {
+    val answers = msg.content.optJSONArray("com.omnichat.wa_answers") ?: return
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    var sent by remember(msg.id) { mutableStateOf(-1) }
+    CardBox {
+        Text(msg.body, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(6.dp))
+        var lastList = ""
+        for (i in 0 until answers.length()) {
+            val a = answers.optJSONObject(i) ?: continue
+            val list = a.optString("section").ifEmpty { a.optString("list") }
+            if (a.optString("kind") == "row" && list.isNotEmpty() && list != lastList) {
+                Text(list, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+                lastList = list
+            }
+            val label = a.optString("label") + if (sent == i) " ✓" else ""
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(8.dp))
+                    .background(LocalContentColor.current.copy(alpha = 0.06f))
+                    .clickable(enabled = sent < 0) {
+                        scope.launch {
+                            runCatching { repo.waAnswerBusiness(roomId, msg.id, i) }
+                                .onSuccess { sent = i }
+                                .onFailure { android.widget.Toast.makeText(ctx, it.shown, android.widget.Toast.LENGTH_SHORT).show() }
+                        }
+                    }.padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                val d = a.optString("description")
+                if (d.isNotEmpty()) Text(d, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
@@ -153,8 +196,10 @@ fun pickedContact(context: android.content.Context, uri: Uri): Pair<String, Stri
 // ---- Events ----
 
 @Composable
-private fun EventCard(e: JSONObject) {
+private fun EventCard(repo: Repo, roomId: String, msg: Message, e: JSONObject) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var mine by remember(msg.id, e.optString("mine")) { mutableStateOf(e.optString("mine")) }
     val name = e.optString("name")
     val start = e.optLong("start")
     val end = e.optLong("end")
@@ -180,6 +225,29 @@ private fun EventCard(e: JSONObject) {
                     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$coords?q=$coords"))) }
                 },
             )
+        }
+        // Who answered, and the user's own answer (WhatsApp's "Going", "Maybe", "Not going").
+        val counts = e.optJSONObject("counts")
+        if (counts != null) {
+            val parts = listOfNotNull(
+                counts.optInt("going").takeIf { it > 0 }?.let { tr("%1\$s going", it) },
+                counts.optInt("maybe").takeIf { it > 0 }?.let { tr("%1\$s maybe", it) },
+                counts.optInt("not_going").takeIf { it > 0 }?.let { tr("%1\$s not going", it) },
+            )
+            if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = MaterialTheme.typography.labelMedium)
+        }
+        if (!canceled && msg.content.has("com.omnichat.event")) {
+            Row {
+                for ((key, label) in listOf("going" to tr("Going"), "maybe" to tr("Maybe"), "not_going" to tr("Not going"))) {
+                    CardAction(if (mine == key) "✓ $label" else label) {
+                        scope.launch {
+                            runCatching { repo.waAnswerEvent(roomId, msg.id, key) }
+                                .onSuccess { mine = key }
+                                .onFailure { android.widget.Toast.makeText(ctx, it.shown, android.widget.Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                }
+            }
         }
         Row {
             if (join.isNotEmpty()) CardAction(if (e.optBoolean("call")) tr("Join the call") else tr("Open link")) {

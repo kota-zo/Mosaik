@@ -33,6 +33,97 @@ impl Engine {
     }
 
     /// "Mark as unread" (or read) here goes to Telegram too, so its apps show the same.
+    /// A chat's state set here, sent to the networks whose own module takes it (Telegram,
+    /// Instagram, Messenger…; WhatsApp, Signal and LinkedIn above have their own way).
+    pub(crate) fn push_chat_state(&self, room: &str, s: crate::inbox::NetChatState) {
+        let Some((network, ..)) = self.inbox.portal(room) else { return };
+        match network.as_str() {
+            crate::tg::NET => self.tg_push_state(room, s),
+            crate::ig::NET => self.ig_push_state(room, s),
+            crate::linkedin::NET => {
+                let Some((_, _, portal)) = self.inbox.portal(room) else { return };
+                let li = self.li_of(room);
+                self.rt.spawn(async move {
+                    if let Some(on) = s.pinned
+                        && let Err(e) = li.set_category(&portal, "STARRED", on).await {
+                            log::info!("linkedin star: {e}");
+                        }
+                    if let Some(on) = s.archived
+                        && let Err(e) = li.set_category(&portal, "ARCHIVE", on).await {
+                            log::info!("linkedin archive: {e}");
+                        }
+                });
+            }
+            crate::dc::NET => {
+                let Some((_, _, portal)) = self.inbox.portal(room) else { return };
+                let dc = self.dc_of(room);
+                self.rt.spawn(async move {
+                    if let Some(until) = s.muted_until
+                        && let Err(e) = dc.push_mute(&portal, until).await {
+                            log::info!("discord mute: {e}");
+                        }
+                    if s.unread_mark == Some(true)
+                        && let Err(e) = dc.push_unread(&portal).await {
+                            log::info!("discord unread mark: {e}");
+                        }
+                });
+            }
+            crate::tt::NET => {
+                let Some((_, _, portal)) = self.inbox.portal(room) else { return };
+                let tt = self.tt_of(room);
+                self.rt.spawn(async move {
+                    if let Err(e) = tt.push_state(&portal, s).await {
+                        log::info!("tiktok chat state: {e}");
+                    }
+                });
+            }
+            crate::messenger::NET => {
+                let Some((_, login, portal)) = self.inbox.portal(room) else { return };
+                let m = self.msgr.of(&login);
+                self.rt.spawn(async move { m.push_state(&portal, s).await });
+            }
+            _ => {}
+        }
+    }
+
+    /// Muted, pinned or marked unread here: in Instagram too (ig/chat_state.rs; Instagram has
+    /// no archive).
+    pub(crate) fn ig_push_state(&self, room: &str, s: crate::inbox::NetChatState) {
+        let Some((_, login, portal)) = self.inbox.portal(room) else { return };
+        let ig = self.ig.of(&login);
+        self.rt.spawn(async move {
+            if let Some(until) = s.muted_until
+                && let Err(e) = ig.push_mute(&portal, until).await {
+                    log::info!("instagram mute: {e}");
+                }
+            if let Some(on) = s.pinned
+                && let Err(e) = ig.push_pin(&portal, on).await {
+                    log::info!("instagram pin: {e}");
+                }
+            if let Some(on) = s.unread_mark
+                && let Err(e) = ig.push_unread_mark(&portal, on).await {
+                    log::info!("instagram unread mark: {e}");
+                }
+        });
+    }
+
+    /// Muted, pinned or archived here: in Telegram too (tg/chat_state.rs).
+    pub(crate) fn tg_push_state(&self, room: &str, s: crate::inbox::NetChatState) {
+        let Some(portal) = self.tg_portal(room) else { return };
+        let tg = self.tg_of(room);
+        self.rt.spawn(async move {
+            if let Some(until) = s.muted_until {
+                tg.push_mute(&portal, until).await;
+            }
+            if let Some(on) = s.pinned {
+                tg.push_pin(&portal, on).await;
+            }
+            if let Some(on) = s.archived {
+                tg.push_archive(&portal, on).await;
+            }
+        });
+    }
+
     pub(crate) fn tg_push_unread_mark(&self, room: &str, unread: bool) {
         let Some(portal) = self.tg_portal(room) else { return };
         let tg = self.tg_of(room);

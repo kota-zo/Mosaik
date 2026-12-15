@@ -47,6 +47,13 @@ impl Report {
     }
 }
 
+/// The ID of the dir's first login of this network.
+fn login_id(e: &omnicore::Engine, network: &str) -> Option<String> {
+    let n = j(&e.networks().ok()?);
+    let net = n.as_array()?.iter().find(|x| x["id"] == network)?.clone();
+    net["logins"].as_array()?.first()?["id"].as_str().map(String::from)
+}
+
 /// Logs in with the cookies if the dir has no login of this network, then waits until connected.
 fn connect(s: &Side, network: &str, cookie_file: &str, wait: Duration) -> Result<(), String> {
     let logged = |e: &omnicore::Engine| -> Option<String> {
@@ -55,6 +62,14 @@ fn connect(s: &Side, network: &str, cookie_file: &str, wait: Duration) -> Result
         let l = net["logins"].as_array()?.first()?.clone();
         Some(l["state"].as_str().unwrap_or("").to_string())
     };
+    // A login the network ended (asked to log in again, or to check the account): forgotten,
+    // then made again from the cookie file, in the same dir (the same browser device).
+    let st = logged(&s.e);
+    if st.as_deref().is_some_and(|st| st == "BAD_CREDENTIALS" || st == "LOGGED_OUT") {
+        if let Some(id) = login_id(&s.e, network) {
+            let _ = s.e.logout(network.into(), id);
+        }
+    }
     if logged(&s.e).is_none() {
         let cookies = std::fs::read_to_string(cookie_file).map_err(|e| format!("cookies of {}: {e}", s.label))?;
         let start = j(&s.e.start_login(network.into(), "cookies".into()).map_err(|e| e.to_string())?);
@@ -64,7 +79,7 @@ fn connect(s: &Side, network: &str, cookie_file: &str, wait: Duration) -> Result
                 input.insert(k.to_string(), Value::String(v.to_string()));
             }
         }
-        s.e.submit_login(start["session_id"].as_str().unwrap_or("").into(), Value::Object(input).to_string()).map_err(|e| e.to_string())?;
+        s.e.submit_login(start["session_id"].as_str().unwrap_or("").into(), Value::Object(input).to_string()).map_err(|e| format!("{}: {e}", s.label))?;
     }
     let t = Instant::now();
     loop {
@@ -73,6 +88,18 @@ fn connect(s: &Side, network: &str, cookie_file: &str, wait: Duration) -> Result
             Some(st) if t.elapsed() > wait => return Err(format!("{} is {st}", s.label)),
             None if t.elapsed() > wait => return Err(format!("{} has no login", s.label)),
             _ => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+}
+
+/// [connect], and once more from the cookie file when the saved session no longer connects.
+fn connect_or_again(s: &Side, network: &str, cookie_file: &str, wait: Duration) -> Result<(), String> {
+    match connect(s, network, cookie_file, wait) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            let Some(id) = login_id(&s.e, network) else { return Err(first) };
+            let _ = s.e.logout(network.into(), id);
+            connect(s, network, cookie_file, wait).map_err(|again| format!("{first}; logged in again: {again}"))
         }
     }
 }
@@ -119,7 +146,25 @@ fn body(m: &Value) -> &str {
     m.pointer("/content/body").and_then(Value::as_str).unwrap_or("")
 }
 
+/// The engine's log on stderr when LAB_LOG is set (info and above, or LAB_LOG=debug).
+struct StderrLog;
+impl log::Log for StderrLog {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.target().starts_with("omnicore")
+    }
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) {
+            eprintln!("{} {} {}", r.level(), r.target(), r.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 fn main() {
+    if let Ok(level) = std::env::var("LAB_LOG") {
+        let _ = log::set_logger(&StderrLog);
+        log::set_max_level(if level == "debug" { log::LevelFilter::Debug } else { log::LevelFilter::Info });
+    }
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 8 {
         eprintln!("usage: lab_stack <network> <dir A> <cookies A> <name of B> <dir B> <cookies B> <name of A> [photo.jpg]");
@@ -137,8 +182,8 @@ fn main() {
     let (sa, sb) = (open(&a[2], "A"), open(&a[5], "B"));
 
     let t = Instant::now();
-    let ca = connect(&sa, &network, &a[3], wait);
-    let cb = connect(&sb, &network, &a[6], wait);
+    let ca = connect_or_again(&sa, &network, &a[3], wait);
+    let cb = connect_or_again(&sb, &network, &a[6], wait);
     let detail = [ca.as_ref().err(), cb.as_ref().err()].into_iter().flatten().cloned().collect::<Vec<_>>().join("; ");
     if !rep.step("connect", ca.is_ok() && cb.is_ok(), t, &detail) {
         finish(rep);

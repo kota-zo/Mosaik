@@ -89,7 +89,7 @@ Download it only from this page or from github.com/kota-zo/Mosaik. Android itsel
 
 ### Is Mosaik open source?
 
-Mosaik's source code is public on GitHub, under the PolyForm Shield License 1.0.0: you may read it, build it, change it and reuse it for any purpose, except to make a product that competes with Mosaik.
+Not in the strict sense: its source code is public on GitHub, under the PolyForm Shield License 1.0.0, which is source-available rather than open source. You may read it, build it, change it and reuse it for any purpose, except to make a product that competes with Mosaik.
 
 ### Can I get Premium for free?
 

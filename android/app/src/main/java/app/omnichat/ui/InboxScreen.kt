@@ -822,13 +822,13 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
             },
         ) { pad ->
             val shortcutKey = remember(all, showSnapsInAll, hiddenFromAll) {
-                all.orEmpty().filter { it.network !in hiddenFromAll && it.shownInAll(showSnapsInAll) && !it.archived && it.name.isNotBlank() }.take(4).joinToString("\n") { it.id + "\t" + it.name }
+                all.orEmpty().filter { it.network !in hiddenFromAll && it.shownInAll(showSnapsInAll) && !it.archived && it.name.isNotBlank() }.take(4).joinToString("\n") { it.id + "\t" + it.name + "\t" + it.avatar }
             }
             LaunchedEffect(shortcutKey) {
                 val list = all
                 if (shortcutKey.isEmpty() || list.isNullOrEmpty()) return@LaunchedEffect
                 delay(1500)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { DirectShare.publishShortcuts(context, list) }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { DirectShare.publishShortcuts(context, repo, list) }
             }
             // What is likely to be opened next is read ahead (messages, then media, within a budget).
             LaunchedEffect(all) { all?.let { list -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Preloader.plan(context, repo, list) } } }
@@ -922,6 +922,7 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
                                 Referral.Moment.FRIEND -> tr("A friend you invited now counts: %1\$s days of Premium for you. Invite another?", referral.referrerDays)
                                 Referral.Moment.PREMIUM_ENDED -> tr("Your free Premium days are over. Get more for free: %1\$s days for each friend you invite.", referral.referrerDays)
                                 Referral.Moment.NETWORK -> tr("All your chats in one place. A friend juggling apps too? Invite them: %1\$s days of Premium for you, %2\$s for them.", referral.referrerDays, referral.inviteeDays)
+                                Referral.Moment.EARLY -> tr("3 days with Mosaik! Know someone juggling their chats too? Invite them: %1\$s days of Premium for you, %2\$s for them.", referral.referrerDays, referral.inviteeDays)
                                 Referral.Moment.HABIT -> tr("A week with Mosaik! Invite a friend: %1\$s days of Premium for you, %2\$s for them.", referral.referrerDays, referral.inviteeDays)
                             },
                             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
@@ -2421,7 +2422,9 @@ private fun RoomRow(
     }
     // A Discord channel's name already says its server ("#général · Server"): not twice.
     val community = if (showCommunity && !(room.server.isNotEmpty() && room.name.endsWith(room.server))) room.community else ""
-    val waMineTick = skin.id == "whatsapp" && room.previewMine && room.previewStatus.isNotEmpty() && draft.isBlank()
+    // The last message's ticks: WhatsApp's look, and Mosaik's for the chats of WhatsApp and Signal.
+    val waMineTick = (skin.id == "whatsapp" || skin.id.isEmpty() && room.network in setOf("whatsapp", "signal")) &&
+        room.previewMine && room.previewStatus.isNotEmpty() && draft.isBlank()
     // Snapchat's notices (a screenshot, a missed call) are nobody's message: one neutral sentence.
     val notice = room.network == "snapchat" && isSnapNotice(room.preview)
     // Extra Privacy: a locked chat keeps its last message to itself.
@@ -2585,7 +2588,7 @@ private fun RoomRow(
                         )
                     } else {
                         if (waMineTick) {
-                            DeliveryMark("whatsapp", room.previewStatus, room.previewRead, skin.textDim, skin.readTick, Modifier.padding(end = 4.dp))
+                            DeliveryMark(if (skin.id.isEmpty()) room.network else "whatsapp", room.previewStatus, room.previewRead, skin.textDim, skin.readTick, Modifier.padding(end = 4.dp))
                         }
                         Text(
                             prefix + preview, style = MaterialTheme.typography.bodyMedium,

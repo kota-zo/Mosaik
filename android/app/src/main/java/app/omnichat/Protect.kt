@@ -120,10 +120,10 @@ object AppLock {
 
     /** Hides the window's content from the recent apps and screenshots, when asked for. */
     fun applySecure(activity: Activity) {
-        if (Prefs.secureScreen(activity) || Shield.on(Shield.Part.SCREEN)) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (PrivateSpace.isOpen || Prefs.secureScreen(activity) || Shield.on(Shield.Part.SCREEN)) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         // Locked app: no picture of the chats in the recent apps either (as WhatsApp does).
-        if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(!Prefs.appLock(activity))
+        if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(!PrivateSpace.isOpen && !Prefs.appLock(activity))
     }
 
     /**

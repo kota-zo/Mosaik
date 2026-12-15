@@ -28,6 +28,8 @@ pub(crate) struct SyncPage {
     pub failed_batch_members: usize,
     pub failed_rooms: Vec<(String, bool)>,
     pub opaque_chats: usize,
+    /// Feed entries that could not be read (each skipped alone, the others kept).
+    pub failed_entries: usize,
 }
 
 #[derive(Default)]
@@ -290,6 +292,16 @@ fn feed_entry(data: &[u8]) -> WireResult<Option<Conversation>> {
     }))
 }
 
+/// The oldest chat of a feed page as Snapchat's own client keeps it to ask for the older ones
+/// (`oldest_modified_timestamp` + `oldest_client_conversation_id`): the entry with the oldest
+/// last-change time, the conversation ID breaking ties. Entries without a time don't count.
+pub(crate) fn oldest_entry(conversations: &[Conversation]) -> Option<(i64, String)> {
+    conversations
+        .iter()
+        .filter_map(|c| c.last_event_ms.filter(|t| *t > 0).map(|t| (t, c.id.clone())))
+        .min()
+}
+
 pub(crate) fn decode_text_contents(plain: &[u8]) -> WireResult<Option<String>> {
     let mut text = None;
     for field in Fields::new(plain) {
@@ -542,7 +554,12 @@ fn decode_response_mode(
             for field in Fields::new(data) {
                 let (n, v) = field?;
                 match (query, n) {
-                    (_, 1) => page.conversations.extend(feed_entry(v.bytes()?)?),
+                    // One unreadable feed entry is skipped (counted), not the page with it:
+                    // the chats after it would never be listed otherwise.
+                    (_, 1) => match v.bytes().and_then(feed_entry) {
+                        Ok(entry) => page.conversations.extend(entry),
+                        Err(_) => page.failed_entries += 1,
+                    },
                     (false, 2) | (true, 3) => page.sync_token = Some(v.bytes()?.to_vec()),
                     (false, 3) => page.reset_feed = v.uint()? != 0,
                     (false, 5) => page.incomplete = v.uint()? != 0,
@@ -1164,6 +1181,38 @@ mod tests {
         assert!(page.incomplete && page.reset_feed);
         assert_eq!(page.last_conversation, Some((400, ROOM.into())));
         assert_eq!(page.sync_token.as_deref(), Some(b"next".as_slice()));
+    }
+
+    /// One feed entry that can't be read (a field of another type than expected) is skipped
+    /// alone: before, it failed the whole page, so the chats after it were never listed and
+    /// the sync asked the same page again forever.
+    #[test]
+    fn an_unreadable_feed_entry_is_skipped_alone() {
+        let entry = |room: &str, ts: u64| {
+            let mut version = Vec::new();
+            put_id(&mut version, 1, room).unwrap();
+            put_num(&mut version, 2, 1);
+            let mut entry = Vec::new();
+            put_bytes(&mut entry, 1, &version);
+            put_num(&mut entry, 3, ts);
+            entry
+        };
+        let other = "aaaaaaaa-0000-4000-8000-000000000009";
+        let mut bad = entry(ACCOUNT, 5);
+        put_bytes(&mut bad, 18, b"not a number");
+        for method in [Method::SyncConversations, Method::QueryConversations] {
+            let mut feed = Vec::new();
+            put_bytes(&mut feed, 1, &entry(ROOM, 300));
+            put_bytes(&mut feed, 1, &bad);
+            put_bytes(&mut feed, 1, &entry(other, 200));
+            let page = decode_response(method, &response(feed)).unwrap();
+            let ids: Vec<_> = page.conversations.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(ids, [ROOM, other]);
+            assert_eq!(page.failed_entries, 1);
+            // The oldest chat read, to ask for the older ones from.
+            assert_eq!(oldest_entry(&page.conversations), Some((200, other.into())));
+        }
+        assert_eq!(oldest_entry(&[Conversation { id: ROOM.into(), ..Default::default() }]), None);
     }
 
     /// The user's own read watermark: FeedEntry field 18 (the chat read on the phone).

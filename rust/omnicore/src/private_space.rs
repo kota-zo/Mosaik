@@ -11,7 +11,7 @@
 //! screens); a new message otherwise only as `{"kind": "private_notify"}` (no chat, no
 //! sender, no text) when the user asked for a neutral notification.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,21 @@ CREATE TABLE IF NOT EXISTS private_room (
     room_id TEXT PRIMARY KEY,
     ts      INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS private_account (
+    network TEXT NOT NULL,
+    login TEXT NOT NULL,
+    hidden INTEGER NOT NULL,
+    PRIMARY KEY(network, login)
+);
+-- Sync can start before the login screen receives the account ID. The empty
+-- login stores the destination for new IDs, known accounts keep their own.
+CREATE TRIGGER IF NOT EXISTS private_new_room AFTER INSERT ON room
+WHEN COALESCE((SELECT hidden FROM private_account WHERE network=NEW.network AND login=NEW.login_id),
+              (SELECT hidden FROM private_account WHERE network=NEW.network AND login=''), 0)
+BEGIN
+    INSERT OR IGNORE INTO private_account VALUES(NEW.network, NEW.login_id, 1);
+    INSERT OR IGNORE INTO private_room VALUES(NEW.room_id, NEW.created_ts);
+END;
 CREATE TABLE IF NOT EXISTS private_conf (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -43,6 +58,7 @@ pub struct PrivateState {
 #[derive(Default)]
 struct Inner {
     rooms: HashSet<String>,
+    accounts: HashMap<String, HashMap<String, bool>>,
     /// Until when the open session lasts (None: closed).
     until: Option<Instant>,
     idle: Duration,
@@ -60,15 +76,35 @@ impl PrivateState {
     }
 
     /// Reads the flags and settings kept in the database (at start).
-    pub fn load(&self, db: &Connection) {
-        let rooms: HashSet<String> = db
-            .prepare("SELECT room_id FROM private_room")
-            .and_then(|mut st| st.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()))
-            .unwrap_or_default();
+    pub fn load(&self, db: &Connection) -> rusqlite::Result<()> {
+        // A partial read must never make private conversations public.
+        let rooms = db.prepare("SELECT room_id FROM private_room")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        self.load_accounts(db)?;
         let mut w = self.write();
         w.rooms = rooms;
         w.idle = Duration::from_secs(conf(db, "idle").and_then(|v| v.parse().ok()).filter(|s| IDLE_CHOICES.contains(s)).unwrap_or(DEFAULT_IDLE_SECS));
         w.notify = conf(db, "notify").unwrap_or_default();
+        Ok(())
+    }
+
+    // Account selection also runs under other locks. Never take the database
+    // mutex to decide which account can be the default.
+    pub(crate) fn load_accounts(&self, db: &Connection) -> rusqlite::Result<()> {
+        let mut accounts = HashMap::<String, HashMap<String, bool>>::new();
+        let mut st = db.prepare("SELECT network, login, hidden FROM private_account")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        for row in rows {
+            let (net, login, hidden) = row?;
+            accounts.entry(net).or_default().insert(login, hidden);
+        }
+        self.write().accounts = accounts;
+        Ok(())
+    }
+
+    pub(crate) fn account_hidden(&self, net: &str, login: &str) -> bool {
+        self.read().accounts.get(net).and_then(|m| m.get(login).or_else(|| m.get(""))).copied().unwrap_or(false)
     }
 
     /// Whether a chat is in the private space.
@@ -192,6 +228,23 @@ pub enum CallShow {
 
 /// The name a neutral call rings with.
 pub const NEUTRAL_CALLER: &str = "Mosaik";
+
+pub(crate) fn account_hidden(db: &Connection, network: &str, login: &str) -> bool {
+    db.query_row("SELECT hidden FROM private_account WHERE network=?1 AND login IN ('', ?2)
+                  ORDER BY login DESC LIMIT 1", params![network, login], |r| r.get(0))
+        .optional().map(|v| v.unwrap_or(false)).unwrap_or(true)
+}
+
+/// Freeze existing accounts before routing a new login, including after a restart.
+pub(crate) fn route_login(db: &Connection, network: &str, existing: &[String], hidden: bool) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    for login in existing.iter().filter(|id| !id.is_empty()) {
+        tx.execute("INSERT OR IGNORE INTO private_account VALUES(?,?,?)",
+            params![network, login, account_hidden(&tx, network, login)])?;
+    }
+    tx.execute("INSERT OR REPLACE INTO private_account VALUES(?, '', ?)", params![network, hidden])?;
+    tx.commit()
+}
 
 pub fn conf(db: &Connection, key: &str) -> Option<String> {
     db.query_row("SELECT value FROM private_conf WHERE key=?", [key], |r| r.get(0)).optional().ok().flatten()

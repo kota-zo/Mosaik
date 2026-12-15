@@ -109,9 +109,40 @@ pub fn set_viewing_room(room: &str) {
     *viewing_room().lock().unwrap_or_else(|e| e.into_inner()) = room.to_string();
 }
 
+/// The chat on screen ("" for none).
+pub fn viewing_room_id() -> String {
+    viewing_room().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 fn presence_map() -> &'static Mutex<std::collections::HashMap<String, Value>> {
     static MAP: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Value>>> = std::sync::OnceLock::new();
     MAP.get_or_init(Default::default)
+}
+
+/// Whether link previews are made for what the user sends (the privacy setting "Link
+/// previews"): a preview made here opens the link from this device, which the site sees; off,
+/// none is made, and the networks that make one on their side are asked not to. On unless
+/// set off (the older WhatsApp-only setting counts too).
+pub fn link_previews_on(inbox: &Inbox) -> bool {
+    match inbox.setting("link_previews").as_deref() {
+        Some(v) => v != "0",
+        None => inbox.setting("wa.link_previews").as_deref() != Some("0"),
+    }
+}
+
+/// A pinned chat's tag (Matrix's favourite).
+pub const TAG_PINNED: &str = "m.favourite";
+/// An archived chat's tag.
+pub const TAG_ARCHIVED: &str = "fi.omnichat.archived";
+
+/// A chat's place and sound as a network says it (None: not said).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct NetChatState {
+    pub pinned: Option<bool>,
+    pub archived: Option<bool>,
+    /// 0: not muted, -1: muted with no end, else when the mute ends (ms).
+    pub muted_until: Option<i64>,
+    pub unread_mark: Option<bool>,
 }
 
 pub fn now_ms() -> i64 {
@@ -192,7 +223,7 @@ impl Inbox {
             log::warn!("search index: {e}");
         }
         let inbox = Self { db: Mutex::new(db), media_dir, listener, vault: Default::default(), tap: Default::default(), private: Default::default() };
-        inbox.private.load(&inbox.db());
+        inbox.private.load(&inbox.db())?;
         inbox.replay_merged_rooms();
         Ok(inbox)
     }
@@ -554,6 +585,10 @@ impl Inbox {
             "INSERT INTO room (room_id, network, login_id, portal_id, kind, is_dm, name, created_ts) VALUES (?,?,?,?, 'chat', ?,?,?)",
             params![id, network, login, portal, is_dm, name, now_ms()],
         );
+        // The insert trigger runs before the first change or notification.
+        if crate::private_space::account_hidden(&db, network, login) {
+            self.private.set_room(&id, true);
+        }
         drop(db);
         self.emit("room", &id, "", network, None);
         (id, true)
@@ -792,6 +827,17 @@ impl Inbox {
             let _ = self.db().execute("UPDATE room SET name=? WHERE room_id=?", params![name, room]);
             self.emit("room", &room, "", network, None);
         }
+    }
+
+    /// Whether this person has a name here (as a member of the chat, or a known profile).
+    pub fn has_member_name(&self, room: &str, user: &str) -> bool {
+        self.db()
+            .query_row(
+                "SELECT 1 FROM member WHERE room_id=? AND user_id=? AND displayname<>'' UNION SELECT 1 FROM profile WHERE user_id=? AND displayname<>''",
+                params![room, user, user],
+                |_| Ok(()),
+            )
+            .is_ok()
     }
 
     pub fn set_profile(&self, user: &str, name: &str, avatar: &str) {
@@ -1509,6 +1555,87 @@ impl Inbox {
         n > 0
     }
 
+    /// A chat tag (pinned: `m.favourite`, archived: `fi.omnichat.archived`) set or taken off
+    /// by the network; whether it changed here.
+    fn tag_from_network(&self, room: &str, tag: &str, on: bool) -> bool {
+        let db = self.db();
+        let n = if on {
+            db.execute(
+                "UPDATE room SET tags=json_insert(CASE WHEN json_valid(tags) THEN tags ELSE '[]' END, '$[#]', ?1)
+                 WHERE room_id=?2 AND NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(room.tags) THEN room.tags ELSE '[]' END) WHERE value=?1)",
+                params![tag, room],
+            )
+        } else {
+            db.execute(
+                "UPDATE room SET tags=(SELECT COALESCE(json_group_array(value), '[]') FROM json_each(room.tags) WHERE value<>?1)
+                 WHERE room_id=?2 AND json_valid(tags) AND EXISTS (SELECT 1 FROM json_each(room.tags) WHERE value=?1)",
+                params![tag, room],
+            )
+        }
+        .unwrap_or(0);
+        n > 0
+    }
+
+    /// Applies what a network says of a chat's place and sound, as the user set it in the
+    /// network's own app. `live`: a change it announces as it happens (applied as it is);
+    /// otherwise the state its chat list shows at a sync, applied only where it changed since
+    /// the last sync, and at the first sync only what it turns on (pinned, archived, muted,
+    /// marked unread), so what was set here alone before the network knew of it stays.
+    pub fn chat_state_from_network(&self, room: &str, s: &NetChatState, live: bool) {
+        let mut changed = false;
+        let seen = |field: &str, value: String, on: bool| -> bool {
+            let key = format!("netstate.{field}.{room}");
+            let before = self.setting(&key);
+            if before.as_deref() == Some(value.as_str()) && !live {
+                return false;
+            }
+            if before.as_deref() != Some(value.as_str()) {
+                self.set_setting(&key, &value);
+            }
+            live || before.is_some() || on
+        };
+        if let Some(on) = s.pinned
+            && seen("pin", (on as u8).to_string(), on) {
+                changed |= self.tag_from_network(room, TAG_PINNED, on);
+            }
+        if let Some(on) = s.archived
+            && seen("archive", (on as u8).to_string(), on) {
+                changed |= self.tag_from_network(room, TAG_ARCHIVED, on);
+            }
+        if let Some(until) = s.muted_until {
+            // A mute that ended is no mute.
+            let until = if until > 0 && until <= now_ms() { 0 } else { until };
+            if seen("mute", until.to_string(), until != 0) {
+                changed |= self.db().execute("UPDATE room SET muted_until=?2 WHERE room_id=?1 AND muted_until<>?2", params![room, until]).unwrap_or(0) > 0;
+            }
+        }
+        if let Some(on) = s.unread_mark
+            && seen("unread", (on as u8).to_string(), on) {
+                changed |= self.db().execute("UPDATE room SET marked_unread=?2 WHERE room_id=?1 AND marked_unread<>?2", params![room, on]).unwrap_or(0) > 0;
+            }
+        if changed {
+            self.emit("room", room, "", "", None);
+        }
+    }
+
+    /// What the network now has after a change sent from here: noted as its last known
+    /// state, so its next list brings nothing back (a mute with an end here stays so).
+    pub fn note_network_state(&self, room: &str, s: &NetChatState) {
+        let note = |field: &str, value: String| self.set_setting(&format!("netstate.{field}.{room}"), &value);
+        if let Some(on) = s.pinned {
+            note("pin", (on as u8).to_string());
+        }
+        if let Some(on) = s.archived {
+            note("archive", (on as u8).to_string());
+        }
+        if let Some(until) = s.muted_until {
+            note("mute", until.to_string());
+        }
+        if let Some(on) = s.unread_mark {
+            note("unread", (on as u8).to_string());
+        }
+    }
+
     /// Marked unread (or no longer) on the account's other device.
     pub fn marked_unread_elsewhere(&self, room: &str, on: bool) -> bool {
         let n = self.db().execute("UPDATE room SET marked_unread=?2 WHERE room_id=?1 AND marked_unread<>?2", params![room, on]).unwrap_or(0);
@@ -1694,6 +1821,38 @@ mod tests {
 
     fn count(i: &Inbox, room: &str) -> i64 {
         i.db().query_row("SELECT COUNT(*) FROM event WHERE room_id=?", [room], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn chat_state_from_a_network_never_undoes_what_was_set_here_first() {
+        let i = inbox();
+        let (room, _) = i.room_for("telegram", "me", "7", true, "Anna");
+        let tags = |i: &Inbox| -> String { i.db().query_row("SELECT tags FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap() };
+        let muted = |i: &Inbox| -> i64 { i.db().query_row("SELECT muted_until FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap() };
+        // Pinned here before the network knew of it: its first list (not pinned) keeps the pin.
+        i.tag_from_network(&room, TAG_PINNED, true);
+        let off = NetChatState { pinned: Some(false), archived: Some(false), muted_until: Some(0), unread_mark: Some(false) };
+        i.chat_state_from_network(&room, &off, false);
+        assert!(tags(&i).contains(TAG_PINNED));
+        // What the network turns on at its first list is taken.
+        let (room2, _) = i.room_for("telegram", "me", "8", true, "Bob");
+        i.chat_state_from_network(&room2, &NetChatState { archived: Some(true), muted_until: Some(-1), ..off.clone() }, false);
+        let t2: String = i.db().query_row("SELECT tags FROM room WHERE room_id=?", [&room2], |r| r.get(0)).unwrap();
+        assert!(t2.contains(TAG_ARCHIVED));
+        // Then what changes there comes here, both ways.
+        i.chat_state_from_network(&room, &NetChatState { pinned: Some(true), ..off.clone() }, false);
+        i.chat_state_from_network(&room, &off, false);
+        assert!(!tags(&i).contains(TAG_PINNED));
+        // A list that says the same again changes nothing set here meanwhile.
+        i.db().execute("UPDATE room SET muted_until=-1 WHERE room_id=?", [&room]).unwrap();
+        i.chat_state_from_network(&room, &off, false);
+        assert_eq!(muted(&i), -1);
+        // A change it announces live is applied as it is.
+        i.chat_state_from_network(&room, &NetChatState { muted_until: Some(0), ..Default::default() }, true);
+        assert_eq!(muted(&i), 0);
+        // A mute that already ended is no mute.
+        i.chat_state_from_network(&room, &NetChatState { muted_until: Some(1000), ..Default::default() }, true);
+        assert_eq!(muted(&i), 0);
     }
 
     #[test]
