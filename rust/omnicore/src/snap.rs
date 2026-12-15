@@ -1556,14 +1556,18 @@ impl Snap {
                 .or_insert_with(|| self.inbox.room_for(NET, me, &m.conversation_id, true, "").0)
                 .clone();
             // A room created by the feed has no last event yet. Let its first real message own
-            // the preview even when the feed timestamp also covers a newer non-text event.
-            self.inbox
-                .db()
-                .execute(
-                    "UPDATE room SET last_ts=0 WHERE room_id=? AND last_event='' AND last_ts>?",
-                    params![room.as_str(), m.created_at_ms],
-                )
-                .map_err(database_error)?;
+            // the preview even when the feed timestamp also covers a newer non-text event. A
+            // hidden one (a call, a member added) never becomes the last event: it leaves the
+            // feed's time, else the chat had no time at all and was listed nowhere.
+            if !matches!(m.body, ChatBody::Hidden(_)) {
+                self.inbox
+                    .db()
+                    .execute(
+                        "UPDATE room SET last_ts=0 WHERE room_id=? AND last_event='' AND last_ts>?",
+                        params![room.as_str(), m.created_at_ms],
+                    )
+                    .map_err(database_error)?;
+            }
 
             let remote_id = m.id.to_string();
             // A message already here keeps its media address: each resync (deltas, the window
@@ -2410,6 +2414,37 @@ mod tests {
         assert_eq!(view_update(2), None);
         assert!(!replay_still_open(0, Some("opened")));
         assert!(!replay_still_open(1, Some("replayed")));
+    }
+
+    /// A chat of the feed whose only messages are hidden (a call, a member added) keeps the
+    /// feed's time: it used to be put back to none, and a chat without a time is listed nowhere.
+    #[test]
+    fn a_chat_with_only_hidden_messages_keeps_its_feed_time() {
+        let bridge = test_bridge();
+        let msg = |id: i64, ts: i64, body: ChatBody| wire::ChatMessage {
+            conversation_id: "calls".into(),
+            sender_id: "friend".into(),
+            id,
+            created_at_ms: ts,
+            read_at_ms: 0,
+            body,
+            read_by: vec![],
+            released_by: vec![],
+            saved_by: vec![],
+            quoted_message_id: None,
+            reactions: vec![],
+        };
+        let page = |messages| SyncPage {
+            conversations: vec![wire::Conversation { id: "calls".into(), participants: vec!["me".into(), "friend".into()], is_group: Some(false), last_event_ms: Some(5_000), ..Default::default() }],
+            messages,
+            ..Default::default()
+        };
+        let last_ts = |bridge: &Snap| -> i64 { bridge.inbox.db().query_row("SELECT last_ts FROM room WHERE portal_id='calls'", [], |r| r.get(0)).unwrap() };
+        bridge.apply("me", page(vec![msg(701, 4_000, ChatBody::Hidden("call"))]), true).unwrap();
+        assert_eq!(last_ts(&bridge), 5_000);
+        // Its first real message owns the chat's time, as before.
+        bridge.apply("me", page(vec![msg(702, 4_500, ChatBody::Text("salut".into()))]), true).unwrap();
+        assert_eq!(last_ts(&bridge), 4_500);
     }
 
     /// Who kept a message in the chat comes from the sync (metadata field 6), per person.

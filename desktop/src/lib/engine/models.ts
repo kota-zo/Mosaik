@@ -172,6 +172,8 @@ export interface Room {
   is_community: boolean;
   snaps_new: number;
   last_is_snap: boolean;
+  /** Snapchat: something besides Snaps and notices about them (a text, a call). */
+  has_chat: boolean;
   snap_audio: boolean;
   snaps_phone: number;
   chats_new: number;
@@ -221,6 +223,7 @@ export function roomOf(o: any): Room {
     is_community: !!o.is_community,
     snaps_new: o.snaps_new ?? 0,
     last_is_snap: !!o.last_is_snap,
+    has_chat: o.has_chat ?? true,
     snap_audio: !!o.snap_audio,
     snaps_phone: o.snaps_phone ?? 0,
     chats_new: o.chats_new ?? 0,
@@ -237,13 +240,9 @@ export function hasUnread(r: Room): boolean {
 }
 
 /** In "All": every chat but server channels and Telegram communities (unless mentioned). */
-/** A Snapchat row that is only Snap activity (no unread text chat). */
+/** A Snapchat chat of Snaps only: nothing in it but Snaps (opened or not) and notices about them. */
 export function isSnapOnly(r: Room): boolean {
-  return (
-    r.network === "snapchat" &&
-    r.chats_new === 0 &&
-    (r.snaps_new > 0 || r.snaps_phone > 0 || r.last_is_snap || /^snap$/i.test(r.preview) || r.preview.startsWith("📷") || r.preview.startsWith("🎥"))
-  );
+  return r.network === "snapchat" && !r.has_chat && r.chats_new === 0 && !r.marked_unread;
 }
 
 /** Unread, as "All" counts it: Snaps only when the user shows them there. */

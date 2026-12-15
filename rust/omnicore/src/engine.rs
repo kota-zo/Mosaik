@@ -1594,7 +1594,22 @@ impl Engine {
                         |r| r.get(0),
                     )
                     .unwrap_or(false);
+                // Whether the chat holds anything but Snaps and notices about them (a text, a
+                // photo or voice note sent in chat, a call): with Snaps hidden from "All", a
+                // chat with nothing else stays in Snapchat's tab, and one with a chat shows there
+                // as any other, at its time.
+                let has_chat: bool = db
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM event WHERE room_id=?1 AND state_key IS NULL AND type='m.room.message' AND redacted=0
+                           AND NOT (content LIKE '%com.omnichat.view_once%' OR content LIKE '%a Snap!%' OR content LIKE '%\"kind\":\"snap%'
+                                    OR COALESCE(json_extract(content, '$.\"com.omnichat.snap\".kind'), '') IN ('photo', 'video', 'encrypted'))
+                           AND event_id NOT IN (SELECT event_id FROM hidden))",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(true);
                 o["last_is_snap"] = json!(last_is_snap);
+                o["has_chat"] = json!(has_chat);
                 o["snaps_new"] = json!(snaps);
                 o["snap_audio"] = json!(audio);
                 o["snaps_phone"] = json!(phone);
@@ -4271,6 +4286,31 @@ mod tests {
         e.render_mentions(&room, &mut c);
         // A LID never shows its digits: "Someone" (names.rs) until its number is known.
         assert_eq!(c["body"], "salut @Bob et @Someone !");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Snapchat chat says whether it holds a chat at all (`has_chat`): one whose latest thing
+    /// is a Snap still has its texts, one of Snaps only has none.
+    #[test]
+    fn a_snapchat_chat_says_whether_it_holds_a_chat() {
+        let dir = std::env::temp_dir().join(format!("omnicore-test-haschat-{}", session_id()));
+        let sink = Arc::new(Sink(Mutex::new(vec![])));
+        let e = Engine::open(dir.to_string_lossy().into(), sink.clone()).unwrap();
+        let snap = |room: &str, id: &str, ts: i64, content: Value| {
+            e.inbox.add_message("snapchat", NewMessage { room, remote_id: id, remote_sender: "bob", mine: false, ts, content, status: "", live: true }).unwrap();
+        };
+        let a_snap = || json!({ "msgtype": "m.image", "body": "Snap", "com.omnichat.view_once": "replayed", "com.omnichat.snap": { "kind": "photo" } });
+        let (talk, _) = e.inbox.room_for("snapchat", "", "11111111-2222-3333-4444-000000000001", true, "Ana");
+        snap(&talk, "1", 1000, json!({ "msgtype": "m.text", "body": "salut", "com.omnichat.snap": {} }));
+        snap(&talk, "2", 2000, a_snap());
+        let (snaps, _) = e.inbox.room_for("snapchat", "", "11111111-2222-3333-4444-000000000002", true, "Ben");
+        snap(&snaps, "3", 1500, a_snap());
+        snap(&snaps, "4", 1600, json!({ "msgtype": "m.notice", "body": "Took a screenshot of a Snap!" }));
+        let rooms: Value = serde_json::from_str(&e.list_rooms("snapchat".into(), 0, false).unwrap()).unwrap();
+        let row = |id: &str| rooms.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
+        assert_eq!((row(&talk)["has_chat"].as_bool(), row(&talk)["last_is_snap"].as_bool()), (Some(true), Some(true)));
+        assert_eq!((row(&snaps)["has_chat"].as_bool(), row(&snaps)["last_is_snap"].as_bool()), (Some(false), Some(true)));
+        drop(e);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

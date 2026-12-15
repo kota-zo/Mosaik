@@ -64,8 +64,8 @@
     if (r.id === app.selected && app.view === "chats") return true;
     if (!inAll(r) || apart.has(r.id)) return false;
     if (app.prefs.snapsInAll || r.network !== "snapchat") return true;
-    if (isSnapOnly(r)) return false;
-    return r.chats_new > 0 || r.marked_unread || Date.now() - r.last_ts < 86_400_000;
+    // A chat with a chat in it shows as any other, at its time, even when its latest thing is a Snap.
+    return !isSnapOnly(r);
   }
 
   let filters = $derived.by(() => {

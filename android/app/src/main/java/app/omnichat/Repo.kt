@@ -58,8 +58,11 @@ data class Room(
     /** Snapchat: Snaps not opened yet that can be watched here, whether the oldest has sound
      *  (purple instead of red), Snaps only the phone can open, and chats not read yet. */
     val snapsNew: Int = 0,
-    /** Snapchat: the latest message is a Snap or a notice about one (see shownInAll). */
+    /** Snapchat: the latest message is a Snap or a notice about one. */
     val lastIsSnap: Boolean = false,
+    /** Snapchat: the chat holds something besides Snaps and notices about them (a text, a photo
+     *  or voice note sent in chat, a call); see [shownInAll]. */
+    val hasChat: Boolean = true,
     val snapAudio: Boolean = false,
     val snapsPhone: Int = 0,
     val chatsNew: Int = 0,
@@ -92,26 +95,20 @@ data class Room(
     /** In "All": every chat except Discord server channels and Telegram communities (unless mentioned). */
     val inAll: Boolean get() = (server.isEmpty() && !isCommunity) || mentionUnread > 0
 
-    /** True when this Snapchat row is purely Snap activity (no unread text chats). */
+    /** A Snapchat chat of Snaps only: nothing in it but Snaps (opened or not) and notices about them. */
     val isSnapOnly: Boolean
-        get() = network == "snapchat" && chatsNew == 0 && (
-            snapsNew > 0 || snapsPhone > 0 || lastIsSnap ||
-                preview.equals("Snap", ignoreCase = true) ||
-                preview.startsWith("📷") || preview.startsWith("🎥")
-            )
+        get() = network == "snapchat" && !hasChat && chatsNew == 0 && !markedUnread
 
     /**
      * Whether this chat shows in the unified "All" inbox given the user's Snaps opt-in preference.
-     * When Snaps are hidden from "All", stale (>24h without new message) or Snap-only Snapchat
-     * conversations stay in the Snapchat tab so they don't clutter "All".
+     * A Snapchat chat with a chat in it shows as any other chat, at its time, even when its latest
+     * thing is a Snap and however old it is; with Snaps hidden from "All", only a chat of Snaps
+     * only stays in the Snapchat tab.
      */
     fun shownInAll(includeSnaps: Boolean): Boolean {
         if (!inAll) return false
         if (includeSnaps || network != "snapchat") return true
-        if (isSnapOnly) return false
-        if (chatsNew > 0 || markedUnread) return true
-        val ageMs = System.currentTimeMillis() - lastTs
-        return lastTs > 0 && ageMs in 0L..(24L * 60L * 60L * 1000L)
+        return !isSnapOnly
     }
 
     /** Unread badge count in "All" (excludes Snaps when Snaps are hidden from "All"). */
@@ -320,6 +317,7 @@ class Repo private constructor(
                 it.optBoolean("is_community"),
                 snapsNew = it.optInt("snaps_new"),
                 lastIsSnap = it.optBoolean("last_is_snap"),
+                hasChat = it.optBoolean("has_chat", true),
                 snapAudio = it.optBoolean("snap_audio"),
                 snapsPhone = it.optInt("snaps_phone"),
                 chatsNew = it.optInt("chats_new"),

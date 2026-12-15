@@ -16,6 +16,11 @@
 // phone). Messages still encrypted for the phone, still being sent, or whose save failed are
 // come back to as well; a save Snapchat refuses is tried again a few times, hours apart, before
 // it counts as refused. A timed Snap stays on the phone's Snapchat, as before.
+//
+// A Snapchat chat the app's setting covers is followed from a place on (new messages first),
+// then gone back over, newest first, for what it held before that place: Snapchat still keeps
+// some of it (messages not viewed yet, viewed lately, or saved by someone else), and those are
+// saved too. What Snapchat no longer has is passed over quietly, never tried again.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
@@ -403,8 +408,42 @@ fn refused_wait(n: i64) -> i64 {
 
 /// Pages of older messages (50 each) asked of Snapchat before going over a chat's history.
 const BACK_PAGES: i64 = 40;
-/// Version of the keeper's state: 2 walks by order of arrival (the event's rowid).
-const STATE_V: i64 = 2;
+/// Version of the keeper's state: 2 walks by order of arrival (the event's rowid); 3 also goes
+/// back over what a chat followed from a place on held before it (`bk`), newest first.
+const STATE_V: i64 = 3;
+/// Saves refused in a row going back over a chat's older messages, after which the older ones
+/// are taken as deleted by Snapchat (viewed and not saved): from there only those someone else
+/// saved, which Snapchat keeps, are tried.
+const BACK_MISSES: i64 = 8;
+
+/// Where going back over a chat's older messages starts: every message the walk from `seq`
+/// on leaves (stored up to `seq`, or older than the walk's floor), from the newest.
+fn back_start(seq: i64) -> Value {
+    json!({ "seq": seq })
+}
+
+/// Whether Snapchat may still hold a message the keeper goes back to: one someone else saved
+/// (kept until they unsave it), else one young enough (an unread chat goes after 30 days, a
+/// read one sooner), until saves going back were refused many times in a row.
+fn may_hold(bk: &Value, content: &Value, ts: i64, now: i64) -> bool {
+    if content["com.omnichat.snap"]["saved_other"].as_bool() == Some(true) {
+        return true;
+    }
+    bk["deep"] != json!(true) && ts >= now - LATER_KEEP_MS
+}
+
+/// A save going back that Snapchat could not make: the message is passed over (counted apart,
+/// never as lost nor refused), and after `BACK_MISSES` in a row the older ones are taken as gone.
+fn back_missed(st: &mut Value, room: &str) {
+    let bk = &mut st["bk"];
+    bk["gone"] = json!(bk["gone"].as_i64().unwrap_or(0) + 1);
+    let misses = bk["misses"].as_i64().unwrap_or(0) + 1;
+    bk["misses"] = json!(misses);
+    if misses >= BACK_MISSES && bk["deep"] != json!(true) {
+        bk["deep"] = json!(true);
+        log::info!("chat keeper {}: {misses} older messages in a row no longer on Snapchat; only those saved by others are tried further back", short(room));
+    }
+}
 
 /// What kind of message was saved, for the log (never what it says).
 fn save_shape(content: &Value) -> &'static str {
@@ -440,10 +479,25 @@ enum One {
 /// arrival, so messages stored after it went by (older pages, late deliveries) are not missed.
 /// A chat that asked for its history is gone over again once (what is already saved or on the
 /// phone is passed over), as older versions could leave messages behind.
+///
+/// Version 3: a chat followed from a place on (the app's setting) also goes back over what it
+/// held before, newest first, so a chat already followed gets its older messages done once.
 fn upgrade_state(st: &mut Value) {
-    if st["v"].as_i64() == Some(STATE_V) {
+    let v = st["v"].as_i64().unwrap_or(1);
+    if v >= STATE_V {
         return;
     }
+    if v < 2 {
+        upgrade_v1(st);
+    }
+    if st["from"] != json!("chat") && !st["bk"].is_object() {
+        st["bk"] = back_start(st["seq"].as_i64().unwrap_or(0));
+    }
+    st["v"] = json!(STATE_V);
+}
+
+/// Version 1 (walking by time) to 2 (by order of arrival).
+fn upgrade_v1(st: &mut Value) {
     let pending = st["pending_gone"].as_i64().unwrap_or(0);
     st["gone"] = json!(st["gone"].as_i64().unwrap_or(0) + pending);
     if st["from"] == json!("chat") {
@@ -461,7 +515,6 @@ fn upgrade_state(st: &mut Value) {
             o.remove(k);
         }
     }
-    st["v"] = json!(STATE_V);
 }
 
 /// Puts a message on the keeper's list to come back to. False when the list is full.
@@ -629,7 +682,20 @@ impl Engine {
     /// Whether the Snapchat account of this chat (not the first one: each chat has its own)
     /// is connected, so a save can go through.
     fn snap_ready(&self, room: &str) -> bool {
+        #[cfg(test)]
+        if tests::SNAPCHAT.with(|s| s.borrow().is_some()) {
+            return true;
+        }
         self.snap_of(room).account().is_some_and(|(_, state)| state == "CONNECTED")
+    }
+
+    /// Saves one message in its Snapchat chat (in tests, Snapchat's answer is the test's).
+    fn keeper_save(&self, room: &str, event_id: &str) -> R<()> {
+        #[cfg(test)]
+        if let Some(answer) = tests::SNAPCHAT.with(|s| s.borrow().as_ref().map(|f| f(event_id))) {
+            return answer.map_err(EngineError::msg);
+        }
+        self.snap_save_message(room.to_string(), event_id.to_string(), true)
     }
 
     /// The newest event of the inbox, in order of arrival.
@@ -665,10 +731,12 @@ impl Engine {
         (seq, ts)
     }
 
-    /// The keeper's state for a chat from now on (its place at the newest message).
+    /// The keeper's state for a chat from now on (its place at the newest message), then back
+    /// over what it holds.
     fn state_from_now(&self, room: &str) -> Value {
         let (ts, _) = self.latest_event(room);
-        json!({ "v": STATE_V, "seq": self.max_rowid(), "floor": ts, "started": now_ms(), "from": "app", "finished": true })
+        let seq = self.max_rowid();
+        json!({ "v": STATE_V, "seq": seq, "floor": ts, "started": now_ms(), "from": "app", "finished": true, "bk": back_start(seq) })
     }
 
     /// As `keeper_tick`, `changed` the messages changed in place since the keeper last looked:
@@ -680,80 +748,91 @@ impl Engine {
         let count = rooms.len();
         let first = NEXT_ROOM.load(Ordering::Relaxed) % count.max(1);
         let mut waiting = false;
-        for k in 0..count {
-            let i = (first + k) % count;
-            let room = &rooms[i];
-            let (media, save) = self.keeper_tasks(room);
-            if !media && !save {
-                continue;
-            }
-            let Some((network, _, portal)) = self.inbox.portal(room) else { continue };
-            let mut st = match self.keeper_state(room) {
-                Some(s) => s,
-                // A chat the app's setting covers, first seen: what came since the setting
-                // was turned on.
-                None => {
-                    let (seq, floor) = self.app_since();
-                    log::info!("chat keeper {}: covered by the app's setting, from when it was turned on", short(room));
-                    json!({ "v": STATE_V, "seq": seq, "floor": floor, "started": now, "from": "app", "finished": false })
+        let opts = self.snap_save_opts();
+        // New messages and those to come back to first, in every chat; only then the older
+        // messages of the chats that go back over them (`bk`), newest first.
+        for back in [false, true] {
+            for k in 0..count {
+                let i = (first + k) % count;
+                let room = &rooms[i];
+                let (media, save) = self.keeper_tasks(room);
+                if !media && !save {
+                    continue;
                 }
-            };
-            if st["v"].as_i64() != Some(STATE_V) {
-                upgrade_state(&mut st);
-                log::info!("chat keeper {}: state upgraded ({})", short(room), st["from"].as_str().unwrap_or("?"));
-                self.keeper_store(room, &st, false);
-            }
-            if st["pause_until"].as_i64().unwrap_or(0) > now {
-                continue;
-            }
-            // Saving waits for this chat's own Snapchat account to be connected: walking on
-            // without it would pass its messages by unsaved.
-            if save && !self.snap_ready(room) {
-                waiting = true;
-                if st["waiting"] != json!("snapchat") {
-                    st["waiting"] = json!("snapchat");
-                    log::info!("chat keeper {}: waiting for its Snapchat account", short(room));
-                    self.keeper_store(room, &st, true);
-                }
-                continue;
-            }
-            if let Some(o) = st.as_object_mut() {
-                o.remove("waiting");
-            }
-            let due = mark_due(&mut st, changed);
-            if due > 0 {
-                log::info!("chat keeper {}: {due} waiting message(s) changed, looked at now", short(room));
-            }
-            let room = room.as_str();
-            match self.keeper_walk(room, &network, &portal, &mut st, media, save) {
-                Walk::Idle => {
-                    if st["finished"] != json!(true) {
-                        st["finished"] = json!(true);
-                        log::info!(
-                            "chat keeper {}: gone over (kept {}, here {}, saved {}, gone {}, refused {}, to come back to {})",
-                            short(&room),
-                            st["kept"].as_i64().unwrap_or(0),
-                            st["here"].as_i64().unwrap_or(0),
-                            st["saved"].as_i64().unwrap_or(0),
-                            st["gone"].as_i64().unwrap_or(0),
-                            st["refused"].as_i64().unwrap_or(0),
-                            st["later"].as_array().map_or(0, Vec::len),
-                        );
+                let Some((network, _, portal)) = self.inbox.portal(room) else { continue };
+                let mut st = match self.keeper_state(room) {
+                    Some(s) => s,
+                    // A chat the app's setting covers, first seen: what came since the setting
+                    // was turned on, then back over what it held before.
+                    None => {
+                        let (seq, floor) = self.app_since();
+                        log::info!("chat keeper {}: covered by the app's setting, from when it was turned on, then back", short(room));
+                        json!({ "v": STATE_V, "seq": seq, "floor": floor, "started": now, "from": "app", "finished": false, "bk": back_start(seq) })
                     }
-                    // Stored even when idle: a "waiting" that ended, the list's next look.
-                    if self.keeper_state(room).as_ref() != Some(&st) {
+                };
+                if st["v"].as_i64() != Some(STATE_V) {
+                    upgrade_state(&mut st);
+                    log::info!("chat keeper {}: state upgraded ({})", short(room), st["from"].as_str().unwrap_or("?"));
+                    self.keeper_store(room, &st, false);
+                }
+                if st["pause_until"].as_i64().unwrap_or(0) > now {
+                    continue;
+                }
+                // Saving waits for this chat's own Snapchat account to be connected: walking on
+                // without it would pass its messages by unsaved.
+                if save && !self.snap_ready(room) {
+                    waiting = true;
+                    if st["waiting"] != json!("snapchat") {
+                        st["waiting"] = json!("snapchat");
+                        log::info!("chat keeper {}: waiting for its Snapchat account", short(room));
                         self.keeper_store(room, &st, true);
                     }
+                    continue;
                 }
-                Walk::Local => {
-                    self.keeper_store(room, &st, true);
-                    NEXT_ROOM.store(i + 1, Ordering::Relaxed);
-                    return Some(Duration::ZERO);
+                if let Some(o) = st.as_object_mut() {
+                    o.remove("waiting");
                 }
-                Walk::Network => {
-                    self.keeper_store(room, &st, true);
-                    NEXT_ROOM.store(i + 1, Ordering::Relaxed);
-                    return Some(pace());
+                if !back {
+                    let due = mark_due(&mut st, changed);
+                    if due > 0 {
+                        log::info!("chat keeper {}: {due} waiting message(s) changed, looked at now", short(room));
+                    }
+                }
+                let room = room.as_str();
+                let step = if back { self.keeper_backlog(room, &network, &mut st, save, &opts) } else { self.keeper_walk(room, &network, &portal, &mut st, media, save) };
+                match step {
+                    Walk::Idle => {
+                        // Gone over once its older messages are too (the second pass).
+                        if (back || !st["bk"].is_object()) && st["finished"] != json!(true) {
+                            st["finished"] = json!(true);
+                            log::info!(
+                                "chat keeper {}: gone over (kept {}, here {}, saved {}, gone {}, refused {}, to come back to {}; older: saved {}, no longer on Snapchat {})",
+                                short(&room),
+                                st["kept"].as_i64().unwrap_or(0),
+                                st["here"].as_i64().unwrap_or(0),
+                                st["saved"].as_i64().unwrap_or(0),
+                                st["gone"].as_i64().unwrap_or(0),
+                                st["refused"].as_i64().unwrap_or(0),
+                                st["later"].as_array().map_or(0, Vec::len),
+                                st["bk"]["saved"].as_i64().unwrap_or(0),
+                                st["bk"]["gone"].as_i64().unwrap_or(0),
+                            );
+                        }
+                        // Stored even when idle: a "waiting" that ended, the list's next look.
+                        if self.keeper_state(room).as_ref() != Some(&st) {
+                            self.keeper_store(room, &st, true);
+                        }
+                    }
+                    Walk::Local => {
+                        self.keeper_store(room, &st, true);
+                        NEXT_ROOM.store(i + 1, Ordering::Relaxed);
+                        return Some(Duration::ZERO);
+                    }
+                    Walk::Network => {
+                        self.keeper_store(room, &st, true);
+                        NEXT_ROOM.store(i + 1, Ordering::Relaxed);
+                        return Some(pace());
+                    }
                 }
             }
         }
@@ -871,6 +950,90 @@ impl Engine {
         Walk::Network
     }
 
+    /// Goes back over the messages a chat held before the keeper's place (`bk`), newest first,
+    /// once its new messages and those to come back to are done, and saves those Snapchat may
+    /// still hold. A save Snapchat can no longer make (a message it deleted once viewed) is
+    /// passed over quietly: never tried again, never counted as lost, refused or failed, and the
+    /// keeper never pauses for it. A message the user took out of the saves stays out.
+    fn keeper_backlog(&self, room: &str, network: &str, st: &mut Value, save: bool, opts: &Value) -> Walk {
+        if !save || network != "snapchat" || !st["bk"].is_object() {
+            return Walk::Idle;
+        }
+        let bk_seq = st["bk"]["seq"].as_i64().unwrap_or(0);
+        let floor = st["floor"].as_i64().unwrap_or(i64::MIN);
+        let at_ts = st["bk"]["ts"].as_i64().unwrap_or(i64::MAX);
+        let at_row = st["bk"]["row"].as_i64().unwrap_or(i64::MAX);
+        let rows: Vec<(i64, String, i64, String, String, bool)> = {
+            let db = self.inbox.db();
+            db.prepare(
+                "SELECT rowid, event_id, ts, sender, content, redacted FROM event
+                 WHERE room_id=?1 AND state_key IS NULL AND (rowid <= ?2 OR ts < ?3) AND (ts < ?4 OR (ts = ?4 AND rowid < ?5))
+                 ORDER BY ts DESC, rowid DESC LIMIT ?6",
+            )
+            .and_then(|mut q| {
+                q.query_map(params![room, bk_seq, floor, at_ts, at_row, LOCAL_BATCH as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default()
+        };
+        if rows.is_empty() {
+            return Walk::Idle;
+        }
+        if st["bk"]["ts"].is_null() {
+            log::info!("chat keeper {}: going back over its older messages, newest first", short(room));
+        }
+        st["finished"] = json!(false);
+        let now = now_ms();
+        let n = |st: &Value, k: &str| st[k].as_i64().unwrap_or(0);
+        for (rowid, event_id, ts, sender, content, redacted) in rows {
+            let content: Value = serde_json::from_str(&content).unwrap_or(json!({}));
+            let (advance, stop) = if !may_hold(&st["bk"], &content, ts, now) {
+                (true, None)
+            } else {
+                let (gone, saved) = (n(st, "gone"), n(st, "saved"));
+                let one = self.keeper_one(room, network, st, &event_id, &sender, &content, redacted, false, true, opts);
+                // Not on Snapchat any more (its answer said so): passed over, as a refusal.
+                let lost = n(st, "gone") > gone;
+                if n(st, "saved") > saved {
+                    st["bk"]["saved"] = json!(n(&st["bk"], "saved") + 1);
+                    st["bk"]["misses"] = json!(0);
+                }
+                let out = match one {
+                    One::Refused => {
+                        // Snapchat answered: the network works.
+                        st["streak"] = json!(0);
+                        st["ok"] = json!(n(st, "ok") + 1);
+                        back_missed(st, room);
+                        (true, Some(Walk::Network))
+                    }
+                    other => {
+                        if lost {
+                            back_missed(st, room);
+                        }
+                        self.settle(room, st, &event_id, ts, other)
+                    }
+                };
+                // What is no longer on Snapchat going back is counted apart (`bk.gone`).
+                let more = n(st, "gone") - gone;
+                if more > 0 {
+                    st["gone"] = json!(gone);
+                    if !lost {
+                        st["bk"]["gone"] = json!(n(&st["bk"], "gone") + more);
+                    }
+                }
+                out
+            };
+            if advance {
+                st["bk"]["ts"] = json!(ts);
+                st["bk"]["row"] = json!(rowid);
+            }
+            if let Some(w) = stop {
+                return w;
+            }
+        }
+        Walk::Local
+    }
+
     /// Keeps the media and saves in chat one message, as the chat asks.
     #[allow(clippy::too_many_arguments)]
     fn keeper_one(&self, room: &str, network: &str, st: &mut Value, event_id: &str, sender: &str, content: &Value, redacted: bool, media: bool, save: bool, opts: &Value) -> One {
@@ -920,7 +1083,7 @@ impl Engine {
                     } else {
                         reached = true;
                         let started = std::time::Instant::now();
-                        match self.snap_save_message(room.to_string(), event_id.to_string(), true) {
+                        match self.keeper_save(room, event_id) {
                             Ok(()) => {
                                 bump(st, "saved");
                                 log::info!("chat keeper {}: saved a {} in {} ms", short(room), save_shape(content), started.elapsed().as_millis());
@@ -1117,12 +1280,17 @@ impl Engine {
         let (media, save) = self.keeper_tasks(room_id);
         let seq = st["seq"].as_i64().unwrap_or(0);
         let floor = st["floor"].as_i64().unwrap_or(i64::MIN);
+        // Going back over the older messages: those it went past are done.
+        let back = save && st["bk"].is_object();
+        let (bk_seq, at_ts, at_row) = (st["bk"]["seq"].as_i64().unwrap_or(0), st["bk"]["ts"].as_i64().unwrap_or(i64::MAX), st["bk"]["row"].as_i64().unwrap_or(i64::MAX));
         let (done, total): (i64, i64) = self
             .inbox
             .db()
             .query_row(
-                "SELECT COALESCE(SUM(rowid <= ?2 OR ts < ?3), 0), COUNT(*) FROM event WHERE room_id=?1 AND state_key IS NULL",
-                params![room_id, seq, floor],
+                "SELECT COALESCE(SUM(CASE WHEN ?4 AND (rowid <= ?5 OR ts < ?3) THEN (ts > ?6 OR (ts = ?6 AND rowid >= ?7))
+                                          ELSE (rowid <= ?2 OR ts < ?3) END), 0), COUNT(*)
+                 FROM event WHERE room_id=?1 AND state_key IS NULL",
+                params![room_id, seq, floor, back, bk_seq, at_ts, at_row],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap_or((0, 0));
@@ -1135,6 +1303,7 @@ impl Engine {
             "done": done, "total": total,
             "fetching_older": fetching,
             "kept": n("kept"), "here": n("here"), "saved": n("saved"),
+            "older_saved": st["bk"]["saved"].as_i64().unwrap_or(0), "older_gone": st["bk"]["gone"].as_i64().unwrap_or(0),
             "gone": n("gone") + n("refused") + n("failed"), "phone_only": n("phone_only"),
             "unopened": later_count(&st, "unopened"),
             "retrying": later_count(&st, "failed") + later_count(&st, "refused"),
@@ -1277,8 +1446,9 @@ impl Engine {
         let was_on = self.snap_save_opts()["on"].as_bool() == Some(true);
         self.inbox.set_setting("snap_auto_save", &opts.to_string());
         if !was_on && opts["on"].as_bool() == Some(true) {
-            // From now on: the chats it covered before start again from here (what came
-            // while it was off is not saved now), and the chats first seen later start here.
+            // From now on first: the chats it covered before start again from here, and the
+            // chats first seen later start here; each then goes back over what it held before
+            // (what came while it was off included), newest first.
             let seq = self.max_rowid();
             self.inbox.set_setting(APP_SINCE, &json!({ "seq": seq, "ts": now_ms() }).to_string());
             let dropped = self
@@ -1297,6 +1467,30 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::inbox::{ChangeListener, NewMessage};
+
+    thread_local! {
+        /// Snapchat as this test has it: connected, answering each save of the keeper (by event).
+        pub(super) static SNAPCHAT: std::cell::RefCell<Option<Box<dyn Fn(&str) -> Result<(), String>>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `f` with a connected Snapchat that answers the keeper's saves with `answer`; returns
+    /// the events it was asked to save, in order.
+    fn with_snapchat(answer: impl Fn(&str) -> Result<(), String> + 'static, f: impl FnOnce()) -> Vec<String> {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let log = asked.clone();
+        SNAPCHAT.with(|s| {
+            *s.borrow_mut() = Some(Box::new(move |e: &str| {
+                log.borrow_mut().push(e.to_string());
+                answer(e)
+            }))
+        });
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        SNAPCHAT.with(|s| *s.borrow_mut() = None);
+        if let Err(p) = out {
+            std::panic::resume_unwind(p);
+        }
+        asked.borrow().clone()
+    }
 
     struct Sink(Mutex<Vec<String>>);
     impl ChangeListener for Sink {
@@ -1641,9 +1835,20 @@ mod tests {
         let mut st = json!({ "c_ts": 5000, "c_id": "$x", "from": "app", "finished": true });
         upgrade_state(&mut st);
         assert_eq!((st["seq"].as_i64(), st["floor"].as_i64(), st["finished"].as_bool()), (Some(0), Some(5000), Some(true)));
+        // Then back over what it held before (older than its floor), newest first.
+        assert_eq!(st["bk"], json!({ "seq": 0 }));
         let again = st.clone();
         upgrade_state(&mut st);
         assert_eq!(st, again);
+        // A chat followed from a place on by version 2: back over what came before its place.
+        let mut st = json!({ "v": 2, "seq": 42, "floor": 7000, "from": "app", "finished": true, "saved": 3, "later": [] });
+        upgrade_state(&mut st);
+        assert_eq!((st["v"].as_i64(), st["seq"].as_i64(), st["floor"].as_i64(), st["saved"].as_i64()), (Some(STATE_V), Some(42), Some(7000), Some(3)));
+        assert_eq!(st["bk"], json!({ "seq": 42 }));
+        // A chat that asked for its whole history walks it already.
+        let mut st = json!({ "v": 2, "seq": 9, "floor": null, "from": "chat" });
+        upgrade_state(&mut st);
+        assert!(st.get("bk").is_none());
     }
 
     #[test]
@@ -1937,6 +2142,156 @@ mod tests {
         assert!(e.keeper_state(&long).unwrap()["gone"].as_i64().unwrap_or(0) < 20);
         while e.keeper_tick().is_some() {}
         assert_eq!(e.keeper_state(&long).unwrap()["gone"].as_i64(), Some(20));
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn snap_text(e: &Engine, room: &str, id: &str, ts: i64, mine: bool, meta: Value) {
+        e.inbox
+            .add_message("snapchat", NewMessage { room, remote_id: id, remote_sender: if mine { "" } else { "bob" }, mine, ts, content: json!({ "msgtype": "m.text", "body": "x", "com.omnichat.snap": meta }), status: "", live: true })
+            .unwrap();
+    }
+
+    fn run_keeper(e: &Engine) {
+        let mut steps = 0;
+        while e.keeper_tick().is_some() {
+            steps += 1;
+            assert!(steps < 200, "the keeper never stops");
+        }
+    }
+
+    /// With the app's save in chat on, a Snapchat chat's messages from before it was turned on
+    /// are saved too: after the new ones, from the newest back. One the user took out of the
+    /// saves, one already saved, and what Snapchat surely no longer has (older than a month,
+    /// saved by no one) are left; one an other saved is still kept by Snapchat, so it is saved.
+    #[test]
+    fn older_messages_are_saved_newest_first_after_the_new_ones() {
+        let (e, dir, _) = engine("snapback-order");
+        crate::premium::with_tier("plus", || {
+            let (room, _) = e.inbox.room_for("snapchat", "", "11111111-2222-3333-4444-888888888888", true, "Ivy");
+            let now = now_ms();
+            let day = 24 * 3600_000;
+            snap_text(&e, &room, "1", now - 60 * day, false, json!({ "saved_other": true, "saved": true }));
+            snap_text(&e, &room, "2", now - 40 * day, false, json!({}));
+            snap_text(&e, &room, "3", now - 3 * day, false, json!({}));
+            snap_text(&e, &room, "4", now - 2 * day, true, json!({}));
+            snap_text(&e, &room, "5", now - 2 * 3600_000, false, json!({ "saved_me": true, "saved": true }));
+            snap_text(&e, &room, "6", now - 3600_000, false, json!({}));
+            let ev = |r: &str| e.inbox.event_of(&room, r).unwrap();
+            e.inbox.set_setting(&unsaved_key(&ev("3")), "1");
+            e.set_snap_auto_save(json!({ "on": true }).to_string()).unwrap();
+            snap_text(&e, &room, "7", now_ms(), false, json!({}));
+            let mut asked = with_snapchat(|_| Ok(()), || {
+                // One step: the new message only.
+                assert!(e.keeper_tick().is_some());
+            });
+            assert_eq!(asked, vec![ev("7")]);
+            asked.extend(with_snapchat(|_| Ok(()), || {
+                // Going back, one save; then a new message comes: it goes first.
+                assert!(e.keeper_tick().is_some());
+                snap_text(&e, &room, "8", now_ms(), false, json!({}));
+                run_keeper(&e);
+            }));
+            assert_eq!(asked, vec![ev("7"), ev("6"), ev("8"), ev("4"), ev("1")]);
+            let st = e.keeper_state(&room).unwrap();
+            assert_eq!((st["saved"].as_i64(), st["bk"]["saved"].as_i64(), st["bk"]["gone"].as_i64()), (Some(5), Some(3), None));
+            assert_eq!((st["finished"].as_bool(), st["gone"].as_i64(), st["refused"].as_i64()), (Some(true), None, None));
+            let p = e.keeper_progress(&room);
+            assert_eq!((p["done"].as_i64(), p["total"].as_i64(), p["running"].as_bool()), (Some(8), Some(8), Some(false)));
+            assert_eq!(p["older_saved"].as_i64(), Some(3));
+            // Gone over: nothing asked again.
+            assert!(with_snapchat(|_| Ok(()), || run_keeper(&e)).is_empty());
+        });
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Older messages Snapchat no longer has (deleted once viewed) are passed over quietly:
+    /// each asked once, never put back to try again, never counted as refused or lost, no pause;
+    /// after a run of them the older ones are taken as gone, but for those someone else saved.
+    #[test]
+    fn older_messages_snapchat_no_longer_has_are_passed_quietly() {
+        let (e, dir, _) = engine("snapback-gone");
+        crate::premium::with_tier("plus", || {
+            let (room, _) = e.inbox.room_for("snapchat", "", "11111111-2222-3333-4444-999999999999", true, "Jon");
+            let now = now_ms();
+            snap_text(&e, &room, "100", now - 20 * 3600_000, false, json!({ "saved_other": true, "saved": true }));
+            for i in 0..12 {
+                snap_text(&e, &room, &(200 + i).to_string(), now - 10 * 3600_000 + i * 60_000, false, json!({}));
+            }
+            snap_text(&e, &room, "300", now - 3600_000, false, json!({}));
+            let ev = |r: &str| e.inbox.event_of(&room, r).unwrap();
+            let kept = ev("100");
+            let lost = ev("211");
+            e.set_snap_auto_save(json!({ "on": true }).to_string()).unwrap();
+            let asked = with_snapchat(
+                move |id| {
+                    if id == kept {
+                        Ok(())
+                    } else if id == lost {
+                        Err("Message not found.".into())
+                    } else {
+                        Err("Snapchat refused the change.".into())
+                    }
+                },
+                || run_keeper(&e),
+            );
+            // The newest, then 211 (not found) and 210 down: misses in a row; then only the one
+            // an other saved.
+            let mut want = vec![ev("300")];
+            want.extend((0..12).rev().take(BACK_MISSES as usize - 1).map(|i| ev(&(200 + i).to_string())));
+            want.push(ev("100"));
+            assert_eq!(asked, want);
+            let st = e.keeper_state(&room).unwrap();
+            assert_eq!((st["bk"]["gone"].as_i64(), st["bk"]["deep"].as_bool(), st["bk"]["saved"].as_i64()), (Some(BACK_MISSES), Some(true), Some(1)));
+            let n = |k: &str| st[k].as_i64().unwrap_or(0);
+            assert_eq!((n("refused"), n("gone"), n("failed")), (0, 0, 0), "not lost, refused nor failed");
+            assert!(st["later"].as_array().is_none_or(Vec::is_empty), "nothing to try again");
+            assert!(st["pause_until"].is_null());
+            let p = e.keeper_progress(&room);
+            assert_eq!((p["gone"].as_i64(), p["retrying"].as_i64(), p["done"].as_i64(), p["total"].as_i64()), (Some(0), Some(0), Some(14), Some(14)));
+            // Never asked again.
+            assert!(with_snapchat(|_| Err("Snapchat refused the change.".into()), || run_keeper(&e)).is_empty());
+            // A new message refused is still tried again later, as before.
+            snap_text(&e, &room, "400", now_ms(), false, json!({}));
+            let asked = with_snapchat(|_| Err("Snapchat refused the change.".into()), || run_keeper(&e));
+            assert_eq!(asked, vec![ev("400")]);
+            assert_eq!(later_count(&e.keeper_state(&room).unwrap(), "refused"), 1);
+        });
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat already followed by the previous version (from its place on, state 2) goes back
+    /// over its older messages once; a save the network didn't answer is put back and tried
+    /// again, as before.
+    #[test]
+    fn a_chat_already_followed_gets_its_older_messages_once() {
+        let (e, dir, _) = engine("snapback-migrate");
+        crate::premium::with_tier("plus", || {
+            let (room, _) = e.inbox.room_for("snapchat", "", "11111111-2222-3333-4444-aaaaaaaaaaaa", true, "Kim");
+            let now = now_ms();
+            snap_text(&e, &room, "1", now - 3 * 3600_000, false, json!({}));
+            snap_text(&e, &room, "2", now - 2 * 3600_000, false, json!({}));
+            e.set_snap_auto_save(json!({ "on": true }).to_string()).unwrap();
+            let seq = e.max_rowid();
+            let old = json!({ "v": 2, "seq": seq, "floor": now - 3600_000, "started": 1, "from": "app", "finished": true });
+            e.inbox.set_setting(&keeper_key(&room), &old.to_string());
+            let ev = |r: &str| e.inbox.event_of(&room, r).unwrap();
+            // The network down: tried, put back, the keeper goes on with what it can.
+            let asked = with_snapchat(|_| Err("operation timed out".into()), || {
+                assert!(e.keeper_tick().is_some());
+            });
+            assert_eq!(asked, vec![ev("2")]);
+            let st = e.keeper_state(&room).unwrap();
+            assert_eq!((st["v"].as_i64(), st["bk"]["seq"].as_i64()), (Some(STATE_V), Some(seq)));
+            assert_eq!(later_count(&st, "failed"), 1);
+            // The list of those to try again goes before the older messages.
+            let asked = with_snapchat(|_| Ok(()), || run_keeper(&e));
+            assert_eq!(asked, vec![ev("2"), ev("1")]);
+            let st = e.keeper_state(&room).unwrap();
+            assert_eq!((st["saved"].as_i64(), st["bk"]["saved"].as_i64(), later_count(&st, "failed")), (Some(2), Some(1), 0));
+        });
         drop(e);
         let _ = std::fs::remove_dir_all(&dir);
     }

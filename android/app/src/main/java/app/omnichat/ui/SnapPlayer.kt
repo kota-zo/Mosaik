@@ -88,7 +88,8 @@ fun SnapPlayer(
     var openedId by remember(snaps) { mutableStateOf<String?>(null) }
     var isVideo by remember(snaps) { mutableStateOf(false) }
     var bitmap by remember(snaps) { mutableStateOf<ImageBitmap?>(null) }
-    var failed by remember(snaps) { mutableStateOf(false) }
+    // The Snap that couldn't be shown (only that one says so; a tap goes on to the next).
+    var failedId by remember(snaps) { mutableStateOf<String?>(null) }
     var dragY by remember(snaps) { mutableFloatStateOf(0f) }
     var savedInChat by remember(snaps, index) {
         mutableStateOf(snaps.getOrNull(index)?.content?.optJSONObject("com.omnichat.snap")?.optBoolean("saved_me") == true)
@@ -104,11 +105,36 @@ fun SnapPlayer(
     }
     val closeDistance = with(LocalDensity.current) { 140.dp.toPx() }
 
+    // The Snap on screen and the next ones, ready before their turn (only their files and
+    // pictures: Snapchat hears of a Snap when it shows, below).
+    val window = remember(snaps) {
+        SnapWindow(snaps.size) { i, full ->
+            val s = snaps[i]
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val p = Preloader.fetchAhead(repo, s.mediaUrl) ?: error("its file couldn't be downloaded")
+            var video = s.msgType == "m.video" || p.endsWith(".mp4", true) || p.endsWith(".mov", true)
+            var bmp: ImageBitmap? = null
+            if (full && !video) {
+                bmp = loadBitmap(p, 2048)
+                if (bmp == null) video = true
+            }
+            android.util.Log.i(
+                "Mosaik",
+                "snap ahead: ${i + 1}/${snaps.size} ${if (full) "ready" else "on disk"} in ${android.os.SystemClock.elapsedRealtime() - t0} ms (${if (video) "video" else "picture"}, ${File(p).length() / 1024} KB)",
+            )
+            SnapReady(p, video, bmp)
+        }
+    }
+    LaunchedEffect(window) { window.run() }
+    val openings = remember(snaps) {
+        // The app's scope: an opening or a closing goes through even once the player is gone.
+        SnapOpenings(app.omnichat.OmniApp.instance.scope, { id -> repo.viewOnceOpen(roomId, id) }, { id -> repo.viewOnceClosed(roomId, id) })
+    }
+
     fun releaseCurrent() {
         val id = openedId ?: return
         openedId = null
-        // The app's scope: the screen's may already be cancelled when this runs on leaving.
-        app.omnichat.OmniApp.instance.scope.launch { repo.viewOnceClosed(roomId, id) }
+        openings.close(id)
     }
 
     fun finish() {
@@ -121,49 +147,53 @@ fun SnapPlayer(
         if (index + 1 < snaps.size) index += 1 else onClose()
     }
 
-    // The next Snaps come down once the one on screen shows (never alongside it, which slowed
-    // the first one down), in order, two ahead, their pictures already decoded: a tap shows the
-    // next one at once. Only the files: Snapchat hears of a Snap when it is watched.
-    var shownIndex by remember(snaps) { mutableIntStateOf(-1) }
-    LaunchedEffect(snaps, shownIndex) {
-        if (shownIndex < 0) return@LaunchedEffect
-        for (s in snaps.drop(shownIndex + 1).take(2)) {
-            val p = runCatching { repo.mediaPath(s.mediaUrl, ahead = true) }.getOrNull() ?: continue
-            if (s.msgType != "m.video" && !p.endsWith(".mp4", true) && !p.endsWith(".mov", true)) loadBitmap(p, 2048)
-        }
-    }
-
     LaunchedEffect(snaps, index) {
         val snap = snaps.getOrNull(index) ?: return@LaunchedEffect
         val started = android.os.SystemClock.elapsedRealtime()
-        path = null
-        bitmap = null
-        failed = false
-        val opened = runCatching { repo.viewOnceOpen(roomId, snap.id) }
-            .onFailure { android.util.Log.w("Mosaik", "snap: couldn't open ${snap.id}: ${it.message}") }
-            .getOrNull()
-        if (opened == null) {
-            failed = true
-            shownIndex = index
-            if (index + 1 < snaps.size) index += 1
-            return@LaunchedEffect
+        window.moveTo(index)
+        val ahead = window.slots.value[index]
+        if (ahead == null) {
+            path = null
+            bitmap = null
         }
-        openedId = snap.id
-        val p = opened.first
-        val engineMs = android.os.SystemClock.elapsedRealtime() - started
-        isVideo = snap.msgType == "m.video" || p.endsWith(".mp4", true) || p.endsWith(".mov", true)
-        if (!isVideo) {
-            val bmp = loadBitmap(p, 2048)
-            if (bmp != null) bitmap = bmp else isVideo = true
+        val slot = try {
+            ahead ?: window.await(index)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Tapped on before it was ready: nothing to say, and Snapchat heard nothing of it.
+            android.util.Log.i("Mosaik", "snap open: ${index + 1}/${snaps.size} passed before it was ready, ${android.os.SystemClock.elapsedRealtime() - started} ms (not opened)")
+            throw e
         }
-        path = p
-        shownIndex = index
-        val total = android.os.SystemClock.elapsedRealtime() - started
-        // Where the time goes from the tap: the engine (its file, fetched now or already here:
-        // its own "snap open" line says which), then decoding the picture; a video's first
-        // frame is logged when it shows.
-        android.util.Log.i("Mosaik", "snap open: ${index + 1}/${snaps.size} engine $engineMs ms, ${if (isVideo) "video handed to the player" else "decode ${total - engineMs} ms"}, total $total ms")
-        if (isVideo) videoAsked = started
+        when (slot) {
+            is SnapWindow.Slot.Failed -> {
+                android.util.Log.w("Mosaik", "snap: couldn't load ${index + 1}/${snaps.size} (${snap.id}): ${slot.error.message}")
+                path = null
+                bitmap = null
+                failedId = snap.id
+            }
+            is SnapWindow.Slot.Ready -> {
+                val s = slot.value
+                isVideo = s.video
+                bitmap = s.bitmap
+                path = s.path
+                failedId = null
+                // On screen: only now is the engine told (and through it Snapchat) it was opened.
+                openedId = snap.id
+                val opening = openings.open(snap.id)
+                android.util.Log.i(
+                    "Mosaik",
+                    "snap open: ${index + 1}/${snaps.size} on screen ${android.os.SystemClock.elapsedRealtime() - started} ms after the tap (${if (ahead != null) "ready ahead" else "loaded now"}${if (s.video) ", video handed to the player" else ""})",
+                )
+                if (s.video) videoAsked = started
+                // The engine's answer (the Snap stays on screen meanwhile); a refusal is shown on it.
+                opening.await().onFailure {
+                    android.util.Log.w("Mosaik", "snap: couldn't open ${snap.id}: ${it.message}")
+                    if (openedId == snap.id) openedId = null
+                    path = null
+                    bitmap = null
+                    failedId = snap.id
+                }
+            }
+        }
     }
 
     DisposableEffect(snaps) {
@@ -201,8 +231,10 @@ fun SnapPlayer(
                                 }
                                 start()
                             }
-                            setOnErrorListener { _, _, _ ->
-                                Banner.error(tr("Couldn't play video"))
+                            setOnErrorListener { _, what, extra ->
+                                // A video left behind by a tap (its file may be gone already) says nothing.
+                                if (tag == path && openedId != null) Banner.error(tr("Couldn't play video"))
+                                else android.util.Log.i("Mosaik", "snap: a video off screen stopped ($what/$extra), nothing shown")
                                 true
                             }
                         }
@@ -211,7 +243,7 @@ fun SnapPlayer(
                     modifier = Modifier.fillMaxSize(),
                 )
                 p != null && bmp != null -> Image(bmp, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                failed -> Text(tr("Couldn't open"), color = Color.White, modifier = Modifier.align(Alignment.Center))
+                failedId != null && failedId == currentSnap?.id -> Text(tr("Couldn't open"), color = Color.White, modifier = Modifier.align(Alignment.Center))
                 else -> CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
             }
 
@@ -313,6 +345,9 @@ fun SnapPlayer(
         }
     }
 }
+
+/** A Snap loaded before its turn: its file, and its picture decoded (null for a video). */
+internal class SnapReady(val path: String, val video: Boolean, val bitmap: ImageBitmap?)
 
 /** Premium: keep the Snap in the gallery, without Snapchat knowing (nothing is sent). */
 @Composable
