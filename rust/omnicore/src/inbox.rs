@@ -188,6 +188,20 @@ fn random_id(n: usize) -> String {
 /// itself, a signal): its value says what it was, for logs and later versions.
 pub const HIDDEN: &str = "com.omnichat.hidden";
 
+/// A chat's latest shown line (event, time): what its list entry shows.
+fn last_shown(db: &rusqlite::Connection, room: &str) -> Option<(String, i64)> {
+    db.query_row(
+        "SELECT event_id, ts FROM event WHERE room_id=? AND state_key IS NULL AND redacted=0
+           AND type IN ('m.room.message', 'm.sticker', 'org.matrix.msc3381.poll.start')
+           AND event_id NOT IN (SELECT event_id FROM hidden) ORDER BY ts DESC, rowid DESC LIMIT 1",
+        [room],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
 /// Whether a content is one the network's app doesn't show (see [HIDDEN]).
 pub fn is_hidden_content(content: &Value) -> bool {
     content.get(HIDDEN).is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
@@ -915,6 +929,35 @@ impl Inbox {
         true
     }
 
+    /// A poll put together from lines goes to the time of its own latest line, earlier as well
+    /// as later (lines once counted in it were another poll's): when it was the chat's last
+    /// line and goes up, the chat's last shown line takes its place.
+    pub fn poll_to_time(&self, room: &str, poll_event: &str, ts: i64) -> bool {
+        let Ok(Some(now)) = self.db().query_row("SELECT ts FROM event WHERE event_id=? AND room_id=? AND redacted=0", params![poll_event, room], |r| r.get::<_, i64>(0)).optional() else {
+            return false;
+        };
+        if ts >= now {
+            return ts > now && self.poll_to_bottom(room, poll_event, ts);
+        }
+        {
+            let mut db = self.db();
+            let Ok(tx) = db.transaction() else { return false };
+            if tx.execute("UPDATE event SET ts=?3 WHERE event_id=?1 AND room_id=?2", params![poll_event, room, ts]).unwrap_or(0) == 0 {
+                return false;
+            }
+            let was_last: bool = tx.query_row("SELECT last_event=? FROM room WHERE room_id=?", params![poll_event, room], |r| r.get(0)).unwrap_or(false);
+            if was_last && let Some((ev, last)) = last_shown(&tx, room) {
+                let _ = tx.execute("UPDATE room SET last_event=?2, last_ts=?3 WHERE room_id=?1", params![room, ev, last]);
+            }
+            if tx.commit().is_err() {
+                return false;
+            }
+        }
+        self.emit("event_update", room, poll_event, "", None);
+        self.emit("room", room, "", "", None);
+        true
+    }
+
     /// Someone's answer to a poll (their latest one counts).
     pub fn poll_response(&self, room: &str, poll_event: &str, sender: &str, answers: &[String], ts: i64) {
         let event = format!("${}:{SERVER}", random_id(32));
@@ -1236,18 +1279,7 @@ impl Inbox {
                 if !last_hidden {
                     continue;
                 }
-                let shown: Option<(String, i64)> = tx
-                    .query_row(
-                        "SELECT event_id, ts FROM event WHERE room_id=? AND state_key IS NULL AND redacted=0
-                           AND type IN ('m.room.message', 'm.sticker', 'org.matrix.msc3381.poll.start')
-                           AND event_id NOT IN (SELECT event_id FROM hidden) ORDER BY ts DESC, rowid DESC LIMIT 1",
-                        [room],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()
-                    .ok()
-                    .flatten();
-                let _ = match shown {
+                let _ = match last_shown(&tx, room) {
                     Some((ev, ts)) => tx.execute("UPDATE room SET last_event=?2, last_ts=?3 WHERE room_id=?1", params![room, ev, ts]),
                     // Nothing else in it: listed as a chat without messages.
                     None => tx.execute("UPDATE room SET last_event='' WHERE room_id=?1", params![room]),

@@ -293,7 +293,9 @@ impl Ig {
             }
         });
         let http = crate::chrome_net::client(browser).redirect(policy).timeout(Duration::from_secs(40)).build().expect("http client");
-        Self { inbox, slot, inner: Arc::new(Mutex::new(Inner::default())), http, net: Arc::new(tokio::sync::watch::channel(0).0) }
+        let ig = Self { inbox, slot, inner: Arc::new(Mutex::new(Inner::default())), http, net: Arc::new(tokio::sync::watch::channel(0).0) };
+        ig.settle_old_polls();
+        ig
     }
 
     /// The phone changed networks: the sockets opened on the old one may be dead without
@@ -1448,11 +1450,16 @@ impl Ig {
             if newest {
                 to = to.max(now_ms() - 30_000);
             }
+            // A poll card sits at its latest vote, not where its "created" line is: out of the
+            // page's span, it isn't unsent for missing from it (ig/poll_log.rs).
+            let mut ids = ids;
+            ids.extend(self.polls_made_outside(room, from, to));
             let gone = self.inbox.redact_missing(room, "mid.", from, to, &ids);
             if gone > 0 {
                 log::info!("instagram: {gone} unsent message(s)");
             }
         }
+        let mut poll_lines = false;
         for e in edges {
             let Some(n) = e.get("node") else { continue };
             let Some(id) = n.get("id").or_else(|| n.get("message_id")).and_then(Value::as_str) else { continue };
@@ -1465,6 +1472,12 @@ impl Ig {
             let ts_of = || n.get("timestamp_ms").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or_else(now_ms);
             // A poll line (made, voted, vote taken back): part of the one poll card.
             if new && n.get("content_type").and_then(Value::as_str) == Some("GROUP_POLL_XMAT") && self.poll_line(room, id, n, sender, mine, ts_of()) {
+                poll_lines = true;
+                continue;
+            }
+            // A poll card taken for unsent before (see above), read again: back.
+            if !new && n.get("content_type").and_then(Value::as_str) == Some("GROUP_POLL_XMAT") && self.poll_card_again(room, id, n, ts_of()) {
+                poll_lines = true;
                 continue;
             }
             if new {
@@ -1540,6 +1553,10 @@ impl Ig {
             if n.get("reactions").is_some() {
                 self.inbox.keep_reactions(room, id, &senders);
             }
+        }
+        // The page's poll lines, given to their polls once for the page (ig/poll_log.rs).
+        if poll_lines {
+            self.settle_polls(room);
         }
         let after = self.inbox.db().query_row("SELECT count(*) FROM event WHERE room_id=?", [room], |r| r.get::<_, i64>(0)).unwrap_or(0);
         (after - before).max(0) as usize
