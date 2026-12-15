@@ -301,6 +301,21 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                                     }
                                                     .padding(6.dp).size(20.dp),
                                             )
+                                            // Instagram on the web client, or signed out for that: logged in again
+                                            // as the app, in place (the web session ends first), chats kept.
+                                            if (!n.paused && (l.web || l.reconnect)) Text(
+                                                tr("Reconnect"),
+                                                color = skin.accent,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                                    scope.launch {
+                                                        val flow = app.omnichat.IgReconnect.flow(n) ?: return@launch
+                                                        if (l.web) runCatching { repo.igEndWebSession(l.id) }.onFailure { error = it.shown }
+                                                        login(n.id, flow)
+                                                    }
+                                                }.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
                                             Text(
                                                 if (phone) tr("Remove") else tr("Log out"),
                                                 color = AppleColors.iosRed(skin.dark),

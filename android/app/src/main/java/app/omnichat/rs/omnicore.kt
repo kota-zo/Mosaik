@@ -1446,6 +1446,8 @@ internal open class UniffiVTableCallbackInterfaceSmsSender(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1620,6 +1622,8 @@ fun uniffi_omnicore_checksum_method_engine_instagram_delete_comment(
 fun uniffi_omnicore_checksum_method_engine_instagram_delete_note(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_instagram_delete_post(
+): Short
+fun uniffi_omnicore_checksum_method_engine_instagram_end_web_session(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_instagram_follow(
 ): Short
@@ -2342,6 +2346,8 @@ fun uniffi_omnicore_fn_method_engine_instagram_delete_comment(`ptr`: Pointer,`lo
 fun uniffi_omnicore_fn_method_engine_instagram_delete_note(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,`noteId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_omnicore_fn_method_engine_instagram_delete_post(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,`mediaId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_omnicore_fn_method_engine_instagram_end_web_session(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_omnicore_fn_method_engine_instagram_follow(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,`userId`: RustBuffer.ByValue,`follow`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -3219,6 +3225,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_instagram_delete_post() != 50506.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_instagram_end_web_session() != 54756.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_instagram_follow() != 27713.toShort()) {
@@ -5711,6 +5720,14 @@ public interface EngineInterface {
     fun `instagramDeletePost`(`loginId`: kotlin.String, `mediaId`: kotlin.String)
     
     /**
+     * The Instagram account stops using its instagram.com session, to log in again as the
+     * Android app: as after an expired session, its chats stay and it is listed with
+     * `"reconnect": true` until logged in again (a new login fills its slot). Nothing for an
+     * account already logged in as the app.
+     */
+    fun `instagramEndWebSession`(`loginId`: kotlin.String)
+    
+    /**
      * Follows someone (their Instagram ID) or unfollows them; unfollowing also withdraws a
      * follow request. Returns `{following, requested, followed_by}` as Instagram has it now:
      * following a private account gives `requested`.
@@ -5943,10 +5960,9 @@ public interface EngineInterface {
     /**
      * Labs: features not tested enough to be on by default, `{name: on}`. Today
      * "messenger_backup": Messenger's older encrypted chats restored from Meta's backup with
-     * the user's PIN (never tried against Meta; wrong tries may lock the backup);
-     * "instagram_native": the Instagram login typed in Mosaik done as the Android app does
-     * (ig/native, its CAA login), the account then running on the app's own API (its DMs
-     * only for now: ig/native_sync.rs), instagram.com refusing the app's session.
+     * the user's PIN (never tried against Meta; wrong tries may lock the backup). (The
+     * Instagram login as the Android app, once "instagram_native" here, is every typed
+     * Instagram login now: `ig_native_login`.)
      */
     fun `labs`(): kotlin.String
     
@@ -7896,6 +7912,24 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * The Instagram account stops using its instagram.com session, to log in again as the
+     * Android app: as after an expired session, its chats stay and it is listed with
+     * `"reconnect": true` until logged in again (a new login fills its slot). Nothing for an
+     * account already logged in as the app.
+     */
+    @Throws(EngineException::class)override fun `instagramEndWebSession`(`loginId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_instagram_end_web_session(
+        it, FfiConverterString.lower(`loginId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Follows someone (their Instagram ID) or unfollows them; unfollowing also withdraws a
      * follow request. Returns `{following, requested, followed_by}` as Instagram has it now:
      * following a private account gives `requested`.
@@ -8587,10 +8621,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     /**
      * Labs: features not tested enough to be on by default, `{name: on}`. Today
      * "messenger_backup": Messenger's older encrypted chats restored from Meta's backup with
-     * the user's PIN (never tried against Meta; wrong tries may lock the backup);
-     * "instagram_native": the Instagram login typed in Mosaik done as the Android app does
-     * (ig/native, its CAA login), the account then running on the app's own API (its DMs
-     * only for now: ig/native_sync.rs), instagram.com refusing the app's session.
+     * the user's PIN (never tried against Meta; wrong tries may lock the backup). (The
+     * Instagram login as the Android app, once "instagram_native" here, is every typed
+     * Instagram login now: `ig_native_login`.)
      */override fun `labs`(): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {

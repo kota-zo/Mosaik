@@ -1,4 +1,4 @@
-//! An account logged in as the Android app (Labs "instagram_native") runs on the app's own API
+//! An account logged in as the Android app (every login typed in Mosaik) runs on the app's own API
 //! (native/direct.rs), not on instagram.com: the website sends the app's session to
 //! /challenge/. Its mode is kept with the account (`ig.mode` = "native"); connecting reads the
 //! DM inbox over i.instagram.com, then again every 30 s or so (only now and then while the
@@ -26,7 +26,7 @@ use crate::engine::EngineError;
 use crate::inbox::{Inbox, NewMessage, now_ms};
 
 /// What a web-only action says for an account logged in as the app.
-pub(crate) const NATIVE_ONLY: &str = "Not available yet with the Android app login (Labs)";
+pub(crate) const NATIVE_ONLY: &str = "Not available yet for Instagram in Mosaik";
 
 /// The account's mode setting's value for an account logged in as the app.
 const MODE_NATIVE: &str = "native";
@@ -990,9 +990,20 @@ pub(super) fn native_content(it: &NItem) -> Option<Value> {
             Some(url) => json!({ "msgtype": "m.image", "type": "m.sticker", "body": "GIF", "url": url, "info": { "mimetype": if url.contains(".webp") { "image/webp" } else { "image/gif" } } }),
             None => text("GIF"),
         }),
-        "clip" => Some(shared("🎬 Shared a reel", s("/clip/clip/code").map(|c| format!("https://www.instagram.com/reel/{c}/")))),
-        "media_share" => Some(shared("Shared a post", s("/media_share/code").map(|c| format!("https://www.instagram.com/p/{c}/")))),
+        // Shared reels and posts: the web client's card (author, caption, picture), filled in
+        // and kept fresh by the same reads (`Ig::refresh_room_shares`).
+        "clip" => Some(match raw.pointer("/clip/clip").and_then(|m| media_share_card(m, "reel")) {
+            Some(card) => card,
+            None => shared("🎬 Shared a reel", s("/clip/clip/code").map(|c| format!("https://www.instagram.com/reel/{c}/"))),
+        }),
+        "media_share" => Some(match raw.get("media_share").and_then(|m| media_share_card(m, "p")) {
+            Some(card) => card,
+            None => shared("Shared a post", s("/media_share/code").map(|c| format!("https://www.instagram.com/p/{c}/"))),
+        }),
         "felix_share" => Some(text("🎬 Shared a video")),
+        // A story that mentions the user: the web client's story card, which offers to add it
+        // to the user's own story while it lasts.
+        "reel_share" if s("/reel_share/type").as_deref() == Some("mention") && story_mention_card(raw).is_some() => story_mention_card(raw),
         "reel_share" => Some(text(&match (s("/reel_share/type").as_deref(), s("/reel_share/text")) {
             (Some("mention"), _) => "Mentioned in a story".to_string(),
             (Some("reaction"), Some(t)) => format!("Reacted to a story: {t}"),
@@ -1017,6 +1028,9 @@ pub(super) fn native_content(it: &NItem) -> Option<Value> {
         // or an instagram:// one, which only the app opens).
         k if k.starts_with("xma") => {
             let card = raw.get(k).and_then(|v| v.as_array().and_then(|a| a.first()).or(Some(v)));
+            if let Some(c) = card.and_then(xma_card) {
+                return Some(c);
+            }
             let link = card.and_then(|c| c.get("target_url")).and_then(Value::as_str).filter(|u| u.starts_with("http")).map(str::to_string);
             let what = match k {
                 "xma_clip" | "xma_reel_share" => "🎬 Shared a reel",
@@ -1027,12 +1041,89 @@ pub(super) fn native_content(it: &NItem) -> Option<Value> {
             Some(shared(what, link))
         }
         k if k.contains("share") => Some(text("Shared a post")),
-        _ => Some(notice("Message not shown in Mosaik yet")),
+        // Its shape logged once per kind and run, as the web client does (never its words).
+        other => {
+            super::note_unknown(&format!("app:{other}"), raw);
+            Some(notice("Message not shown in Mosaik yet"))
+        }
     }
 }
 
 fn text(body: &str) -> Value {
     json!({ "msgtype": "m.text", "body": body })
+}
+
+/// A shared post or reel's card out of its media (`path`: "p" or "reel"), as the web client
+/// makes it (`share_content`): its link as the text, the author and their photo, the caption,
+/// the first picture. None without a code.
+fn media_share_card(m: &Value, path: &str) -> Option<Value> {
+    let code = m.get("code").and_then(Value::as_str).filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))?;
+    let url = format!("https://www.instagram.com/{path}/{code}/");
+    let shown = m.pointer("/carousel_media/0").unwrap_or(m);
+    let list = shown.pointer("/image_versions2/candidates").and_then(Value::as_array).cloned().unwrap_or_default();
+    let image = best_candidate(&list);
+    let str_at = |p: &str| m.pointer(p).and_then(Value::as_str).unwrap_or("").to_string();
+    let (author, caption) = (str_at("/user/username"), str_at("/caption/text"));
+    let mut card = serde_json::Map::new();
+    card.insert("author".into(), json!(author));
+    card.insert("author_avatar".into(), json!(str_at("/user/profile_pic_url")));
+    card.insert("caption".into(), json!(caption));
+    card.insert("image".into(), json!(if image.starts_with("https://") { image.as_str() } else { "" }));
+    for (k, from) in [("w", "original_width"), ("h", "original_height")] {
+        if let Some(n) = shown.get(from).and_then(Value::as_i64).filter(|n| *n > 0) {
+            card.insert(k.into(), json!(n));
+        }
+    }
+    let mut preview = serde_json::Map::new();
+    preview.insert("og:title".into(), json!(author));
+    preview.insert("og:description".into(), json!(caption));
+    preview.insert("og:image".into(), card["image"].clone());
+    Some(super::share_content(&url, card, preview, ""))
+}
+
+/// A story mention's card, as the web client makes it from its `MONTAGE_SHARE_XMA`: the story's
+/// link (`/stories/<author>/<pk>/?reel_id=<owner>`, what the app's story actions read), the
+/// author, the picture, `mention` set. None without the story's ids.
+fn story_mention_card(raw: &Value) -> Option<Value> {
+    let r = raw.get("reel_share")?;
+    let m = r.get("media")?;
+    let id = |v: Option<&Value>| v.and_then(|x| x.as_str().map(str::to_string).or_else(|| x.as_u64().map(|n| n.to_string()))).filter(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()));
+    let pk = id(m.get("pk")).or_else(|| m.get("id").and_then(Value::as_str).and_then(|i| i.split('_').next()).and_then(|p| id(Some(&json!(p)))))?;
+    let owner = id(r.get("reel_owner_id")).or_else(|| id(m.pointer("/user/pk")))?;
+    let author = m.pointer("/user/username").and_then(Value::as_str).filter(|u| !u.is_empty() && u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'))?;
+    let list = m.pointer("/image_versions2/candidates").and_then(Value::as_array).cloned().unwrap_or_default();
+    let image = best_candidate(&list);
+    let mut card = serde_json::Map::new();
+    card.insert("author".into(), json!(author));
+    card.insert("author_avatar".into(), json!(m.pointer("/user/profile_pic_url").and_then(Value::as_str).unwrap_or("")));
+    card.insert("image".into(), json!(if image.starts_with("https://") { image.as_str() } else { "" }));
+    let mut preview = serde_json::Map::new();
+    preview.insert("og:title".into(), json!(author));
+    preview.insert("og:image".into(), card["image"].clone());
+    let mut c = super::share_content(&format!("https://www.instagram.com/stories/{author}/{pk}/?reel_id={owner}"), card, preview, "");
+    c[super::SHARE]["mention"] = json!(true);
+    Some(c)
+}
+
+/// A shared card (XMA) as the web client shows it: a web link (posts, reels, profiles, outside
+/// links) with its picture, header and words. None when its link is not a web one (an
+/// `instagram://` link only the app opens).
+fn xma_card(x: &Value) -> Option<Value> {
+    let s = |k: &str| x.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+    let url = s("target_url").map(|u| super::plain_link(&u)).filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+    let image = s("preview_url").filter(|u| u.starts_with("https://")).unwrap_or_default();
+    let title = s("header_title_text").or_else(|| s("title_text")).unwrap_or_default();
+    let caption = s("caption_body_text").or_else(|| s("subtitle_text")).unwrap_or_default();
+    let mut card = serde_json::Map::new();
+    card.insert("author".into(), json!(s("header_title_text").unwrap_or_default()));
+    card.insert("author_avatar".into(), json!(s("header_icon_url").filter(|u| u.starts_with("https://")).unwrap_or_default()));
+    card.insert("caption".into(), json!(caption));
+    card.insert("image".into(), json!(image));
+    let mut preview = serde_json::Map::new();
+    preview.insert("og:title".into(), json!(title));
+    preview.insert("og:description".into(), json!(caption));
+    preview.insert("og:image".into(), json!(image));
+    Some(super::share_content(&url, card, preview, ""))
 }
 
 fn notice(body: &str) -> Value {
@@ -1532,9 +1623,27 @@ mod tests {
         let a = c(json!({ "item_type": "voice_media", "voice_media": { "media": { "audio": { "audio_src": "https://example.invalid/a.m4a", "duration": 3000, "waveform_data": [0.5] } } } })).unwrap();
         assert_eq!((a["msgtype"].as_str(), a["info"]["duration"].as_i64(), a["org.matrix.msc1767.audio"]["waveform"][0].as_i64()), (Some("m.audio"), Some(3000), Some(512)));
         assert_eq!(c(json!({ "item_type": "voice_media" })).unwrap()["body"], "🎤 Voice message");
-        assert_eq!(c(json!({ "item_type": "clip", "clip": { "clip": { "code": "AbC" } } })).unwrap()["body"], "🎬 Shared a reel: https://www.instagram.com/reel/AbC/");
-        assert_eq!(c(json!({ "item_type": "media_share", "media_share": { "code": "XyZ" } })).unwrap()["body"], "Shared a post: https://www.instagram.com/p/XyZ/");
+        // Shared reels and posts: the web client's card, its link the text.
+        let reel = c(json!({ "item_type": "clip", "clip": { "clip": { "code": "AbC", "user": { "username": "ann", "profile_pic_url": "https://example.invalid/a.jpg" },
+            "caption": { "text": "hello" }, "original_width": 720, "original_height": 1280,
+            "image_versions2": { "candidates": [{ "url": "https://example.invalid/c.jpg", "width": 720 }] } } } })).unwrap();
+        assert_eq!(reel["body"], "https://www.instagram.com/reel/AbC/");
+        let card = &reel[crate::ig::SHARE];
+        assert_eq!((card["kind"].as_str(), card["code"].as_str(), card["author"].as_str(), card["caption"].as_str()), (Some("reel"), Some("AbC"), Some("ann"), Some("hello")));
+        assert_eq!((card["image"].as_str(), card["w"].as_i64(), card["author_avatar"].as_str()), (Some("https://example.invalid/c.jpg"), Some(720), Some("https://example.invalid/a.jpg")));
+        assert_eq!(reel["com.beeper.linkpreviews"][0]["og:url"], "https://www.instagram.com/reel/AbC/");
+        let post = c(json!({ "item_type": "media_share", "media_share": { "code": "XyZ", "carousel_media": [{ "image_versions2": { "candidates": [{ "url": "https://example.invalid/1.jpg" }] } }] } })).unwrap();
+        assert_eq!((post["body"].as_str(), post[crate::ig::SHARE]["kind"].as_str(), post[crate::ig::SHARE]["image"].as_str()), (Some("https://www.instagram.com/p/XyZ/"), Some("post"), Some("https://example.invalid/1.jpg")));
+        // Without a code: the line as before.
+        assert_eq!(c(json!({ "item_type": "media_share", "media_share": {} })).unwrap()["body"], "Shared a post");
         assert_eq!(c(json!({ "item_type": "reel_share", "reel_share": { "type": "reply", "text": "nice" } })).unwrap()["body"], "Replied to a story: nice");
+        // A mention: the story card the app offers to add to the user's story.
+        let m = c(json!({ "item_type": "reel_share", "reel_share": { "type": "mention", "reel_owner_id": 77, "media": { "pk": "3456", "user": { "pk": 77, "username": "ann" },
+            "image_versions2": { "candidates": [{ "url": "https://example.invalid/s.jpg" }] } } } })).unwrap();
+        let card = &m[crate::ig::SHARE];
+        assert_eq!((card["kind"].as_str(), card["code"].as_str(), card["mention"].as_bool()), (Some("story"), Some("3456"), Some(true)));
+        assert_eq!(card["url"], "https://www.instagram.com/stories/ann/3456/?reel_id=77");
+        assert_eq!(c(json!({ "item_type": "reel_share", "reel_share": { "type": "mention" } })).unwrap()["body"], "Mentioned in a story");
         assert_eq!(c(json!({ "item_type": "raven_media" })).unwrap()["body"], "📷 Disappearing photo or video");
         let log = c(json!({ "item_type": "action_log", "action_log": { "description": "Alice named the group Friends" } })).unwrap();
         assert_eq!((log["msgtype"].as_str(), log["body"].as_str()), (Some("m.notice"), Some("Alice named the group Friends")));
@@ -1543,7 +1652,9 @@ mod tests {
         let call = c(json!({ "item_type": "video_call_event", "video_call_event": { "description": "Video chat ended" } })).unwrap();
         assert_eq!((call["msgtype"].as_str(), call["body"].as_str()), (Some("m.notice"), Some("📞 Video chat ended")));
         assert_eq!(c(json!({ "item_type": "video_call_event" })).unwrap()["body"], "📞 Call");
-        assert_eq!(c(json!({ "item_type": "xma_clip", "xma_clip": [{ "target_url": "https://www.instagram.com/reel/AbC/" }] })).unwrap()["body"], "🎬 Shared a reel: https://www.instagram.com/reel/AbC/");
+        let x = c(json!({ "item_type": "xma_clip", "xma_clip": [{ "target_url": "https://www.instagram.com/reel/AbC/", "preview_url": "https://example.invalid/p.jpg", "header_title_text": "ann" }] })).unwrap();
+        assert_eq!((x["body"].as_str(), x[crate::ig::SHARE]["kind"].as_str(), x[crate::ig::SHARE]["image"].as_str(), x[crate::ig::SHARE]["author"].as_str()),
+                   (Some("https://www.instagram.com/reel/AbC/"), Some("reel"), Some("https://example.invalid/p.jpg"), Some("ann")));
         assert_eq!(c(json!({ "item_type": "xma_link", "xma_link": [{ "target_url": "instagram://x" }] })).unwrap()["body"], "🔗 Shared a link");
         assert_eq!(c(json!({ "item_type": "xma_story_share" })).unwrap()["body"], "Shared a story");
         // View-once: watchable once or twice, an ordinary photo when kept in the chat.

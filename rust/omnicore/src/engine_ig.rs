@@ -1122,6 +1122,48 @@ impl Engine {
     pub(crate) fn ghost_on(&self, key: &str) -> bool {
         self.ghost_flag(key)
     }
+
+    /// The Instagram accounts of the account list: those logged in, then those whose web
+    /// session was ended for the login as the app (to reconnect, their chats kept), unless
+    /// the same account is logged in again in another slot.
+    pub(crate) fn ig_listed(&self) -> Vec<ig::Ig> {
+        let mut list = self.ig.paired();
+        for a in self.ig.all().into_iter().filter(|a| a.web_ended()) {
+            if !list.iter().any(|l| l.me() == a.me()) {
+                list.push(a);
+            }
+        }
+        list
+    }
+
+    /// An Instagram account as the account list gives it. `"web": true` while it runs on
+    /// instagram.com's web client (the app invites it to log in again as the Android app);
+    /// `"reconnect": true`, signed out, once its web session was ended for that.
+    pub(crate) fn ig_login_entry(&self, ig: &ig::Ig) -> Value {
+        let id = ig.me().unwrap_or_else(|| "instagram".into());
+        let name = ig.my_name();
+        let mut l = json!({ "id": id, "name": if name.is_empty() { "Instagram".to_string() } else { name }, "state": ig.bridge_state() });
+        if ig.web_ended() {
+            l["state"] = json!("BAD_CREDENTIALS");
+            l["reconnect"] = json!(true);
+        } else if !ig.native_mode() {
+            l["web"] = json!(true);
+        }
+        l
+    }
+}
+
+#[uniffi::export]
+impl Engine {
+    /// The Instagram account stops using its instagram.com session, to log in again as the
+    /// Android app: as after an expired session, its chats stay and it is listed with
+    /// `"reconnect": true` until logged in again (a new login fills its slot). Nothing for an
+    /// account already logged in as the app.
+    pub fn instagram_end_web_session(&self, login_id: String) -> R<()> {
+        let ig = self.ig.known(&login_id).ok_or_else(|| EngineError::msg("unknown Instagram account"))?;
+        ig.end_web_session();
+        Ok(())
+    }
 }
 
 // ---- Chat management on Instagram (the shared chat calls hand Instagram rooms here) ----

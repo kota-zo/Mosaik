@@ -125,6 +125,7 @@ import app.omnichat.GitHubRelease
 import app.omnichat.GitHubUpdater
 import app.omnichat.Networks
 import app.omnichat.OmniApp
+import app.omnichat.IgReconnect
 import app.omnichat.Prefs
 import app.omnichat.Repo
 import app.omnichat.Room
@@ -224,7 +225,7 @@ data class IgView(
 
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
-fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> Unit, openSettings: () -> Unit, openAccounts: () -> Unit, newChat: (network: String) -> Unit = {}, openList: (ChatList, String, String) -> Unit = { _, _, _ -> }, openFolders: () -> Unit = {}, openBroadcast: (List<String>) -> Unit = {}) {
+fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> Unit, openSettings: () -> Unit, openAccounts: () -> Unit, newChat: (network: String) -> Unit = {}, openList: (ChatList, String, String) -> Unit = { _, _, _ -> }, openFolders: () -> Unit = {}, openBroadcast: (List<String>) -> Unit = {}, reconnect: (network: String, flow: String) -> Unit = { _, _ -> }) {
     var rooms by InboxMemory.rooms
     // Snaps opened from Snapchat's list play here, above the list.
     SnapListPlayer(repo, openRoom)
@@ -323,6 +324,23 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
     var focusTick by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(60_000); focusTick++ } }
     val focusOn = remember(focusVer, focusTick) { Focus.active(context) }
+    // Instagram accounts on the web client: invited to reconnect as the app, then made to once
+    // the deadline has passed (IgReconnect). Looked at again each minute.
+    var igInviteVer by remember { mutableStateOf(0) }
+    LaunchedEffect(logins, focusTick) {
+        logins["instagram"].orEmpty().filter { it.web && IgReconnect.stage(context, it.id) == IgReconnect.Stage.FORCED }.forEach { l ->
+            runCatching { repo.igEndWebSession(l.id) }.onFailure { android.util.Log.w("omni-ig", "end web session: ${it.message}") }
+        }
+    }
+    // Reconnect: the web session ends (so the login fills the account's own slot, its chats
+    // kept), then Instagram's login opens.
+    fun igReconnect(l: app.omnichat.Login) {
+        scope.launch {
+            val flow = IgReconnect.flow(runCatching { repo.networks() }.getOrNull()?.firstOrNull { it.id == "instagram" }) ?: return@launch openAccounts()
+            if (l.web) runCatching { repo.igEndWebSession(l.id) }
+            reconnect("instagram", flow)
+        }
+    }
     var focusAsk by remember { mutableStateOf(false) }
     focusOn?.takeIf { focusAsk }?.let { f ->
         ConfirmSheet(
@@ -894,6 +912,14 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
                             modifier = Modifier.size(18.dp).clickable { phoneNotesClosed = PhoneNote.close(context, quietPhones) },
                         )
                     }
+                }
+                val igLogins = logins["instagram"].orEmpty()
+                val igInvites = remember(igLogins, igInviteVer, focusTick) { igLogins.filter { it.web && IgReconnect.stage(context, it.id) == IgReconnect.Stage.INVITE } }
+                if (!searching) igInvites.forEach { l ->
+                    IgReconnectCard(l, several = igLogins.size > 1, onReconnect = { igReconnect(l) }, onDismiss = { IgReconnect.dismiss(context, l.id); igInviteVer++ })
+                }
+                if (!searching) igLogins.filter { it.reconnect }.forEach { l ->
+                    IgReconnectCard(l, several = igLogins.size > 1, onReconnect = { igReconnect(l) }, onDismiss = null)
                 }
                 if (!searching) problems.forEach { (network, text) ->
                     Row(
@@ -2684,7 +2710,8 @@ internal object PhoneNote {
 /** Accounts that need the user: signed out by the network, or failing to connect. */
 private fun accountProblems(nets: List<app.omnichat.NetworkInfo>): List<Pair<String, String>> =
     nets.flatMap { n ->
-        n.logins.mapNotNull { l ->
+        // An Instagram account to reconnect as the app has its own card (IgReconnectCard).
+        n.logins.filter { !it.reconnect }.mapNotNull { l ->
             when (l.state) {
                 "BAD_CREDENTIALS", "LOGGED_OUT" -> n.id to tr("signed out, log in again")
                 "UNKNOWN_ERROR" -> n.id to tr("can't connect")
@@ -2693,6 +2720,48 @@ private fun accountProblems(nets: List<app.omnichat.NetworkInfo>): List<Pair<Str
         }
     }.distinct()
 
+
+/** An Instagram account on instagram.com's web client, invited to log in again as the app: what
+ *  it brings and from when it is needed, a Reconnect button, and a close one ([onDismiss], back
+ *  in 24 h). Once that day has passed ([app.omnichat.Login.reconnect]): signed out, to reconnect,
+ *  no close button. */
+@Composable
+private fun IgReconnectCard(l: app.omnichat.Login, several: Boolean, onReconnect: () -> Unit, onDismiss: (() -> Unit)?) {
+    val skin = LocalSkin.current
+    val context = LocalContext.current
+    val forced = l.reconnect
+    // Shown: the deadline counts from the first time, on this phone.
+    val deadline = remember(l.id, forced) { if (forced) 0L else IgReconnect.deadline(IgReconnect.shown(context, l.id), System.currentTimeMillis()) }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (forced) AppleColors.iosRed(skin.dark).copy(alpha = 0.15f) else skin.accent.copy(alpha = 0.12f))
+            .clickable(onClick = onReconnect)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (forced) {
+            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AppleColors.iosRed(skin.dark))
+            Spacer(Modifier.width(10.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            val text = if (forced) tr("Instagram needs you to reconnect. Your chats stay.") else tr("Reconnect Instagram to get polls, calls and more — your chats stay.")
+            Text(if (several) tr("%1\$s: %2\$s", l.name.ifEmpty { l.id }, text) else text, style = MaterialTheme.typography.bodyMedium)
+            if (!forced) Text(
+                tr("From %1\$s, Instagram will need you to reconnect.", java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(deadline))),
+                style = MaterialTheme.typography.bodySmall, color = skin.textDim,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            tr("Reconnect"), color = skin.accent, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clip(CircleShape).clickable(onClick = onReconnect).padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        if (onDismiss != null) Icon(
+            Icons.Default.Close, contentDescription = tr("Dismiss"), tint = skin.textDim,
+            modifier = Modifier.padding(start = 4.dp).size(18.dp).clickable(onClick = onDismiss),
+        )
+    }
+}
 
 /** The chats kept out of the inbox, each kind on its own screen. */
 enum class ChatList { ARCHIVED, REQUESTS }

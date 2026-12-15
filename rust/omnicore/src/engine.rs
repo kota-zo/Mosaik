@@ -41,11 +41,29 @@ type R<T> = Result<T, EngineError>;
 const TAG_FAVOURITE: &str = "m.favourite";
 
 /// The Labs features (`Engine::labs`), all off until the user turns them on.
-const LABS: &[&str] = &["messenger_backup", "instagram_native"];
+const LABS: &[&str] = &["messenger_backup"];
 pub(crate) const TAG_ARCHIVED: &str = "fi.omnichat.archived";
 
 /// The networks this engine runs, in the order the app lists them.
 const NETWORKS: &[(&str, &str)] = &[("whatsapp", "WhatsApp"), ("instagram", "Instagram"), ("messenger", "Messenger"), ("telegram", "Telegram"), ("discord", "Discord"), ("snapchat", "Snapchat"), ("tiktok", "TikTok"), ("linkedin", "LinkedIn"), ("signal", "Signal"), ("sms", "SMS"), ("rcs", "RCS")];
+
+/// The flow of an Instagram login as the app that waits for a code (`ig_native_code_step`).
+const NATIVE_CODE: &str = "native_code";
+
+/// The step that asks for the code a login as the Instagram app wants: the web login's
+/// two-factor step's shape ("2fa"), so the app shows its own code form.
+fn ig_native_code_step(kind: &crate::ig::native::PendingKind) -> Value {
+    use crate::ig::native::PendingKind;
+    match kind {
+        PendingKind::TwoStep { method, .. } => json!({ "type": "user_input", "step_id": "2fa",
+            "instructions": if method == "sms" { "The code Instagram sent you by text message, or a backup code." }
+                else { "The code from your authenticator app, or a backup code." },
+            "user_input": { "fields": [{ "type": "2fa_code", "id": "code", "name": "Code", "backup": true }] } }),
+        PendingKind::ProfileCode { .. } => json!({ "type": "user_input", "step_id": "2fa",
+            "instructions": "The code Instagram sent to your email or phone.",
+            "user_input": { "fields": [{ "type": "2fa_code", "id": "code", "name": "Code" }] } }),
+    }
+}
 
 /// A login whose account slot is gone (logged out, or the same account found twice): it is
 /// never continued on another account (the first one's, say), it starts again.
@@ -83,6 +101,17 @@ pub struct Engine {
     sessions: Mutex<HashMap<String, LoginSession>>,
     /// Instagram logins typed in the app, by login session (see ig_login.rs).
     ig_logins: Mutex<HashMap<String, Arc<crate::ig_login::IgLogin>>>,
+    /// Instagram logins as the Android app waiting for a code, by login session.
+    ig_native_logins: Mutex<HashMap<String, NativeLogin>>,
+}
+
+/// An Instagram login as the Android app that waits for a code: its client (and the cookies
+/// it was given), what the code goes with, and the username typed.
+#[derive(Clone)]
+struct NativeLogin {
+    native: Arc<crate::ig::native::Native>,
+    pending: crate::ig::native::Pending,
+    user: String,
 }
 
 pub(crate) fn session_id() -> String {
@@ -188,7 +217,7 @@ impl Engine {
         });
         let link = crate::link::Link::new(inbox.clone(), rt.handle().clone());
         let gm = crate::gm::Gm::new(inbox.clone());
-        let engine = Arc::new(Self { inbox, rt, dir, wa, ig, tg, dc, snap, tt, li, msgr, sg, gm, link, sessions: Mutex::new(HashMap::new()), ig_logins: Mutex::new(HashMap::new()) });
+        let engine = Arc::new(Self { inbox, rt, dir, wa, ig, tg, dc, snap, tt, li, msgr, sg, gm, link, sessions: Mutex::new(HashMap::new()), ig_logins: Mutex::new(HashMap::new()), ig_native_logins: Mutex::new(HashMap::new()) });
         engine.link.attach(&engine);
         crate::engine_chat::migrate(&engine.inbox);
         // A scheduled message being sent when the app stopped: failed, to be sent again or
@@ -200,10 +229,9 @@ impl Engine {
 
     /// Labs: features not tested enough to be on by default, `{name: on}`. Today
     /// "messenger_backup": Messenger's older encrypted chats restored from Meta's backup with
-    /// the user's PIN (never tried against Meta; wrong tries may lock the backup);
-    /// "instagram_native": the Instagram login typed in Mosaik done as the Android app does
-    /// (ig/native, its CAA login), the account then running on the app's own API (its DMs
-    /// only for now: ig/native_sync.rs), instagram.com refusing the app's session.
+    /// the user's PIN (never tried against Meta; wrong tries may lock the backup). (The
+    /// Instagram login as the Android app, once "instagram_native" here, is every typed
+    /// Instagram login now: `ig_native_login`.)
     pub fn labs(&self) -> String {
         Value::Object(LABS.iter().map(|n| (n.to_string(), json!(self.lab(n)))).collect()).to_string()
     }
@@ -411,10 +439,8 @@ impl Engine {
                     ])
                 }
                 "instagram" => {
-                    for ig in self.ig.paired() {
-                        let id = ig.me().unwrap_or_else(|| "instagram".into());
-                        let name = ig.my_name();
-                        logins.push(json!({ "id": id, "name": if name.is_empty() { "Instagram".to_string() } else { name }, "state": ig.bridge_state() }));
+                    for ig in self.ig_listed() {
+                        logins.push(self.ig_login_entry(&ig));
                     }
                     // One way in: typed in Mosaik's form, done on Instagram's own page behind it
                     // (the app's assisted login). The direct API login (ig_login.rs) isn't offered:
@@ -818,33 +844,29 @@ impl Engine {
                 self.rt.spawn(async move { wa.connect(Some(digits)).await });
                 self.next_login_step(&session_id)
             }
-            "instagram" if self.session_flow(&session_id) != "cookies" => {
+            // The code a login as the Android app asked for.
+            "instagram" if self.session_flow(&session_id) == NATIVE_CODE => {
+                let code = input.get("code").cloned().unwrap_or_default();
+                let login = self.ig_native_logins.lock().unwrap().get(&session_id).cloned().ok_or_else(|| EngineError::msg("Login cancelled."))?;
+                let (native, pending) = (login.native.clone(), login.pending.clone());
+                // A code Instagram didn't take is an error: the same step asks again.
+                let outcome = self.rt.block_on(async move { native.submit_code(&pending, &code).await })?;
+                let step = self.ig_native_outcome(&session_id, slot, login.native, &login.user, outcome)?;
+                Ok(json!({ "session_id": session_id, "network": "instagram", "step": step }).to_string())
+            }
+            // A typed login is the Android app's (one try, never followed by the web one).
+            "instagram" if self.session_flow(&session_id) != "cookies" && self.session_flow(&session_id) != "2fa" => {
                 let get = |k: &str| input.get(k).cloned().unwrap_or_default();
-                let login = if self.session_flow(&session_id) == "2fa" {
-                    self.ig_logins.lock().unwrap().get(&session_id).cloned().ok_or_else(|| EngineError::msg("Login cancelled."))?
-                } else {
-                    let browser = self.ig.slot(self.session_slot(&session_id)).map(|a| a.browser());
-                    let l = Arc::new(browser.map(crate::ig_login::IgLogin::new_as).unwrap_or_default());
-                    self.ig_logins.lock().unwrap().insert(session_id.clone(), l.clone());
-                    l
-                };
-                // Labs: the native app's login (one try, never followed by the web one).
-                if self.session_flow(&session_id) != "2fa" && self.lab("instagram_native") {
-                    self.ig_logins.lock().unwrap().remove(&session_id);
-                    let step = self.ig_native_login(&session_id, slot, &get("username"), &get("password"))?;
-                    return Ok(json!({ "session_id": session_id, "network": "instagram", "step": step }).to_string());
-                }
-                let l = login.clone();
-                let step = if self.session_flow(&session_id) == "2fa" {
-                    let code = get("code");
-                    self.rt.block_on(async move { l.two_factor(&code).await })
-                } else {
-                    let (user, pw) = (get("username"), get("password"));
-                    // The same browser device as this account's (or this slot's) last login.
-                    l.seed(&crate::ig::device::for_login(&self.inbox, slot, Some(&user)));
-                    self.rt.block_on(async move { l.start(&user, &pw).await })
-                }
-                .map_err(EngineError::msg)?;
+                let step = self.ig_native_login(&session_id, slot, &get("username"), &get("password"))?;
+                Ok(json!({ "session_id": session_id, "network": "instagram", "step": step }).to_string())
+            }
+            // The web login's two-factor code (ig_login.rs). No typed login starts the web one
+            // now; it is kept, with its steps, as the way back should the app's login fail
+            // everyone.
+            "instagram" if self.session_flow(&session_id) == "2fa" => {
+                let login = self.ig_logins.lock().unwrap().get(&session_id).cloned().ok_or_else(|| EngineError::msg("Login cancelled."))?;
+                let code = input.get("code").cloned().unwrap_or_default();
+                let step = self.rt.block_on(async move { login.two_factor(&code).await }).map_err(EngineError::msg)?;
                 let step = self.ig_step(&session_id, slot, step)?;
                 Ok(json!({ "session_id": session_id, "network": "instagram", "step": step }).to_string())
             }
@@ -1080,6 +1102,7 @@ impl Engine {
             }
             "instagram" => {
                 self.ig_logins.lock().unwrap().remove(&session_id);
+                self.ig_native_logins.lock().unwrap().remove(&session_id);
                 self.ig.drop_unpaired(s.slot)
             }
             "telegram" => self.tg.drop_unpaired(s.slot),
@@ -3290,6 +3313,7 @@ impl Engine {
                 // Instagram's page goes on from where its server stopped, with this login's cookies.
                 log::info!("instagram login: on to instagram.com ({reason})");
                 self.ig_logins.lock().unwrap().remove(session_id);
+                self.ig_native_logins.lock().unwrap().remove(session_id);
                 let field = |name: &str, required: bool| json!({ "id": name, "required": required, "sources": [{ "type": "cookie", "name": name, "cookie_domain": "instagram.com" }] });
                 let initial: Vec<Value> = cookies.iter().map(|(k, v)| json!({ "domain": ".instagram.com", "name": k, "value": v })).collect();
                 // The page opens as the browser that started the login: the cookies were made for
@@ -3315,23 +3339,48 @@ impl Engine {
     /// An Instagram login connected: the login session ends and the account is added.
     fn ig_complete(&self, session_id: &str, slot: u32) -> R<Value> {
         self.sessions.lock().unwrap().remove(session_id);
+        self.ig_native_logins.lock().unwrap().remove(session_id);
         let id = self.finish_login("instagram", slot)?;
         Ok(json!({ "type": "complete", "step_id": "done", "complete": { "user_login_id": id } }))
     }
 
-    /// Labs "instagram_native": the login typed in Mosaik done as the Android app does (CAA).
-    /// The native token is kept (ig/native) and the account runs on the app's API (its mode
-    /// set to native, ig/native_sync.rs): instagram.com refuses the app's session. What the
-    /// native login can't finish yet (a code, a check, a session refused right away) goes on
-    /// on Instagram's own page, never with a second password try.
+    /// The Instagram login typed in Mosaik, done as the Android app does (CAA): every typed
+    /// login. The native token is kept (ig/native) and the account runs on the app's API (its
+    /// mode set to native, ig/native_sync.rs): instagram.com refuses the app's session. A code
+    /// it asks for (two-factor, or one sent to check the device) is asked for here
+    /// (`NATIVE_CODE`); what it can't finish (another check, a session refused right away, a
+    /// login that broke before an answer) goes on on Instagram's own page, never with a second
+    /// password try.
     fn ig_native_login(&self, session_id: &str, slot: u32, user: &str, pw: &str) -> R<Value> {
-        use crate::ig::native::{LoginOutcome, Native};
-        use crate::ig_login::Step;
-        let native = Native::new(self.inbox.clone(), slot)?;
-        let (user_c, pw_c) = (user.to_string(), pw.to_string());
-        let outcome = self.rt.block_on(async move { native.login_caa(&user_c, &pw_c).await })?;
-        let device = crate::ig::device::for_login(&self.inbox, slot, Some(user));
-        let page = |reason: &str| Step::Web { url: "https://www.instagram.com/accounts/login/".into(), cookies: device.clone(), reason: reason.into() };
+        use crate::ig::native::Native;
+        let native = Arc::new(Native::new(self.inbox.clone(), slot)?);
+        let (n, user_c, pw_c) = (native.clone(), user.to_string(), pw.to_string());
+        let outcome = match self.rt.block_on(async move { n.login_caa(&user_c, &pw_c).await }) {
+            Ok(o) => o,
+            // No connection: tried again from the same form.
+            Err(e) if connection_error(&e.to_string()) => return Err(e),
+            Err(e) => {
+                log::warn!("instagram native login: {e}");
+                return self.ig_step(session_id, slot, self.ig_login_page(slot, user, "native login failed"));
+            }
+        };
+        self.ig_native_outcome(session_id, slot, native, user, outcome)
+    }
+
+    /// Instagram's login page, for what the login as the app can't finish: as the browser
+    /// device of this account's (or this slot's) last login.
+    fn ig_login_page(&self, slot: u32, user: &str, reason: &str) -> crate::ig_login::Step {
+        let cookies = crate::ig::device::for_login(&self.inbox, slot, Some(user).filter(|u| !u.is_empty()));
+        crate::ig_login::Step::Web { url: "https://www.instagram.com/accounts/login/".into(), cookies, reason: reason.into() }
+    }
+
+    /// What a login as the app (or the code it asked for) ended as, as the app shows it: the
+    /// account connected on the app's API, a code to type, Instagram's page, or its refusal.
+    fn ig_native_outcome(&self, session_id: &str, slot: u32, native: Arc<crate::ig::native::Native>, user: &str, outcome: crate::ig::native::LoginOutcome) -> R<Value> {
+        use crate::ig::native::LoginOutcome;
+        if !matches!(outcome, LoginOutcome::Code(_)) {
+            self.ig_native_logins.lock().unwrap().remove(session_id);
+        }
         match outcome {
             LoginOutcome::Done(_) => {
                 let ig = self.ig.slot(slot).ok_or_else(login_gone)?;
@@ -3342,12 +3391,21 @@ impl Engine {
                     Err(e) => {
                         log::warn!("instagram native login: the app's API refused the new session ({e})");
                         ig.set_native_mode(false);
-                        self.ig_step(session_id, slot, page("native session refused"))
+                        self.ig_step(session_id, slot, self.ig_login_page(slot, user, "native session refused"))
                     }
                 }
             }
-            LoginOutcome::TwoFactor { .. } => self.ig_step(session_id, slot, page("native login: two-factor")),
-            LoginOutcome::Checkpoint { .. } => self.ig_step(session_id, slot, page("native login: checkpoint")),
+            LoginOutcome::Code(pending) => {
+                let step = ig_native_code_step(&pending.kind);
+                self.ig_native_logins.lock().unwrap().insert(session_id.to_string(), NativeLogin { native, pending, user: user.to_string() });
+                if let Some(s) = self.sessions.lock().unwrap().get_mut(session_id) {
+                    s.flow = NATIVE_CODE.into();
+                }
+                Ok(step)
+            }
+            LoginOutcome::Checkpoint { .. } => self.ig_step(session_id, slot, self.ig_login_page(slot, user, "native login: checkpoint")),
+            // The same form again (its flow unchanged), with Instagram's words.
+            LoginOutcome::Refused(msg) => Err(EngineError::msg(msg)),
         }
     }
 
@@ -4016,8 +4074,9 @@ mod tests {
     fn labs_are_off_until_turned_on_and_odd_json_is_refused() {
         let dir = std::env::temp_dir().join(format!("omnicore-test-{}", session_id()));
         let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink(Mutex::new(vec![])))).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&e.labs()).unwrap(), json!({"messenger_backup": false, "instagram_native": false}));
-        assert!(!e.lab("instagram_native"));
+        // The login as the Instagram app is no longer a Labs feature: every typed login is one.
+        assert_eq!(serde_json::from_str::<Value>(&e.labs()).unwrap(), json!({"messenger_backup": false}));
+        assert!(e.set_lab("instagram_native".into(), true).is_err());
         assert!(!e.lab("messenger_backup"));
         e.set_lab("messenger_backup".into(), true).unwrap();
         assert!(e.lab("messenger_backup"));
@@ -4240,6 +4299,56 @@ mod tests {
         // Taken or maybe taken: never sent twice.
         assert!(!super::connection_error("operation timed out"));
         assert!(!super::connection_error("Discord: Missing Permissions"));
+    }
+
+    #[test]
+    fn instagram_login_as_the_app_asks_for_its_codes_in_the_app() {
+        use crate::ig::native::{LoginOutcome, Native, Pending, PendingKind};
+        let dir = std::env::temp_dir().join(format!("omnicore-test-{}", session_id()));
+        let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink(Mutex::new(vec![])))).unwrap();
+        let v: Value = serde_json::from_str(&e.start_login("instagram".into(), "".into()).unwrap()).unwrap();
+        let sid = v["session_id"].as_str().unwrap().to_string();
+        let slot = e.session_slot(&sid);
+        let native = || Arc::new(Native::new(e.inbox.clone(), slot).unwrap());
+        // Two-factor by text: the web login's code step, its flow the app's.
+        let two_step = Pending::for_test(PendingKind::TwoStep { context: "c".into(), method: "sms".into() });
+        let step = e.ig_native_outcome(&sid, slot, native(), "someone", LoginOutcome::Code(two_step)).unwrap();
+        assert_eq!(step["step_id"], "2fa");
+        assert_eq!(step["user_input"]["fields"][0]["type"], "2fa_code");
+        assert_eq!(step["user_input"]["fields"][0]["backup"], true);
+        assert!(step["instructions"].as_str().unwrap().contains("text message"));
+        assert_eq!(e.session_flow(&sid), NATIVE_CODE);
+        // An empty code: refused before anything is sent, the same step stays.
+        let err = e.submit_login(sid.clone(), json!({"code": " "}).to_string()).unwrap_err();
+        assert!(err.to_string().contains("Enter the code"));
+        assert_eq!(e.session_flow(&sid), NATIVE_CODE);
+        assert!(e.ig_native_logins.lock().unwrap().contains_key(&sid));
+        // The authenticator app's code; a code sent by email has no backup code.
+        let totp = ig_native_code_step(&PendingKind::TwoStep { context: "c".into(), method: "totp".into() });
+        assert!(totp["instructions"].as_str().unwrap().contains("authenticator"));
+        let emailed = Pending::for_test(PendingKind::ProfileCode { context: "p".into() });
+        let step = e.ig_native_outcome(&sid, slot, native(), "someone", LoginOutcome::Code(emailed)).unwrap();
+        assert_eq!(step["step_id"], "2fa");
+        assert!(step["user_input"]["fields"][0].get("backup").is_none());
+        assert!(matches!(e.ig_native_logins.lock().unwrap()[&sid].pending.kind, PendingKind::ProfileCode { .. }));
+        // A check the app can't take: Instagram's page, the pending code forgotten.
+        let step = e.ig_native_outcome(&sid, slot, native(), "someone", LoginOutcome::Checkpoint { raw: json!({}) }).unwrap();
+        assert_eq!(step["type"], "cookies");
+        assert_eq!(step["cookies"]["url"], "https://www.instagram.com/accounts/login/");
+        assert_eq!(e.session_flow(&sid), "cookies");
+        assert!(!e.ig_native_logins.lock().unwrap().contains_key(&sid));
+        // Instagram's refusal: its words, the form as it was.
+        let v: Value = serde_json::from_str(&e.start_login("instagram".into(), "".into()).unwrap()).unwrap();
+        let sid = v["session_id"].as_str().unwrap().to_string();
+        let err = e.ig_native_outcome(&sid, slot, native(), "someone", LoginOutcome::Refused("Wrong password.".into())).unwrap_err();
+        assert_eq!(err.to_string(), "Wrong password.");
+        assert_eq!(e.session_flow(&sid), "password");
+        // A code step left behind: cancelling the login forgets it.
+        let p = Pending::for_test(PendingKind::ProfileCode { context: "p".into() });
+        e.ig_native_outcome(&sid, slot, native(), "someone", LoginOutcome::Code(p)).unwrap();
+        e.cancel_login(sid.clone());
+        assert!(!e.ig_native_logins.lock().unwrap().contains_key(&sid));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

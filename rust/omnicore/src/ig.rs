@@ -40,7 +40,7 @@ pub(crate) mod device;
 /// A native Instagram Android client (i.instagram.com, IGT:2 token), next to the web one.
 /// Behind its own flag while it is built, so web sessions keep working.
 pub(crate) mod native;
-/// An account logged in as the Android app (Labs), run on the app's API instead of the web.
+/// An account logged in as the Android app (a login typed in Mosaik), run on the app's API instead of the web.
 mod native_sync;
 /// Muted, pinned and "unread", both ways.
 pub(crate) mod chat_state;
@@ -364,7 +364,7 @@ impl Ig {
     }
 
     /// Connects with the cookies of an instagram.com login ("name=value; …"), or the saved ones.
-    /// An account logged in as the Android app (Labs) connects on the app's API instead.
+    /// An account logged in as the Android app (a login typed in Mosaik) connects on the app's API instead.
     pub async fn connect(&self, cookies: Option<String>) -> R<()> {
         // A new login starts its count of failed pages again.
         if cookies.as_ref().is_some_and(|c| !c.trim().is_empty()) {
@@ -551,7 +551,7 @@ impl Ig {
             // The native login's session and mode go too.
             &[
                 "cookies", "user_id", "username", "mypic", "fbid", "device", "rt_device", "browser", "older_threads_at", "posts", "reels",
-                "native.token", "native.mid", "native.rur", "native.www_claim", "native.older_inbox", "mode",
+                "native.token", "native.mid", "native.rur", "native.www_claim", "native.older_inbox", "mode", "web_ended",
             ],
             &["repost"],
         );
@@ -647,6 +647,35 @@ impl Ig {
         }
         self.changed();
         self.connect_later();
+    }
+
+    /// The account leaves instagram.com's web client for the login as the Android app: its web
+    /// session is no longer used. As after an expired session ([verify_required]), it stops,
+    /// its chats and its ID stay, and a new login fills its slot again; until then the account
+    /// list shows it as to reconnect ([web_ended]). False (nothing done) for an account
+    /// logged in as the app, or without an ID.
+    pub fn end_web_session(&self) -> bool {
+        if self.native_mode() || self.me().is_none() {
+            return false;
+        }
+        log::info!("instagram: web session ended, to log in again as the app");
+        {
+            let mut i = self.lock();
+            i.session = None;
+            i.stopped = true;
+            i.error = "Instagram asked to log in again".into();
+        }
+        self.inbox.set_setting(&self.skey("cookies"), "");
+        self.inbox.set_setting(&self.skey("web_ended"), "1");
+        self.changed();
+        true
+    }
+
+    /// Whether the account's web session was ended ([end_web_session]) and it is not logged in
+    /// now. The mark stays until a logout: a login that fails halfway leaves the account
+    /// listed, still to reconnect, rather than gone from the list.
+    pub fn web_ended(&self) -> bool {
+        !self.paired() && self.me().is_some() && self.inbox.setting(&self.skey("web_ended")).as_deref() == Some("1")
     }
 
     /// instagram.com wants the account checked by its owner ([is_verification_url]): every
@@ -3310,6 +3339,33 @@ mod shared_post_tests {
         // The account that opened someone's stories is the one a ghost view is filed under.
         a.opened_stories(&["owner3".into()]);
         assert!(a.opened_stories_at("owner3") > 0 && b.opened_stories_at("owner3") == 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ended_web_session_keeps_the_account_to_reconnect() {
+        let (dir, a, b) = two_accounts("web-ended");
+        a.inbox.set_setting(&a.skey("cookies"), "sessionid=s; csrftoken=c; ds_user_id=111");
+        a.inbox.set_setting(&a.skey("username"), "alice");
+        b.inbox.set_setting(&b.skey("cookies"), "sessionid=t; ds_user_id=222");
+        assert!(a.paired() && !a.web_ended());
+        assert!(a.end_web_session());
+        // Signed out as after an expired session: no web session, the same ID and name.
+        assert!(!a.paired() && a.web_ended() && a.lock().stopped);
+        assert_eq!((a.me().as_deref(), a.my_name().as_str()), (Some("111"), "alice"));
+        assert_eq!(a.bridge_state(), "BAD_CREDENTIALS");
+        assert!(b.paired() && !b.web_ended(), "only its own account");
+        // Logged in again (as the app): no longer to reconnect.
+        a.set_native_mode(true);
+        a.inbox.set_setting(&a.skey("native.token"), "tok");
+        assert!(a.paired() && !a.web_ended());
+        assert!(!a.end_web_session(), "an account logged in as the app keeps its session");
+        assert!(a.paired());
+        // A logout forgets the mark with the rest.
+        a.set_native_mode(false);
+        a.end_web_session();
+        a.logout();
+        assert!(!a.web_ended() && a.inbox.setting(&a.skey("web_ended")).unwrap_or_default().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

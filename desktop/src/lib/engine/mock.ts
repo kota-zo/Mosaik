@@ -114,7 +114,7 @@ export function mockCall(method: string, args: Record<string, any>): unknown {
     case "instagram_story_poll_vote":
       return JSON.stringify([13, 8]);
     case "labs":
-      return JSON.stringify({ messenger_backup: false, instagram_native: false });
+      return JSON.stringify({ messenger_backup: false });
     case "default_account":
       return networks.find((n) => n.id === args.network)?.logins[0]?.id ?? "";
     case "referral_status":

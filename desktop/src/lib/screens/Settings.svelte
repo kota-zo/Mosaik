@@ -80,10 +80,6 @@
       tk("Restore Messenger chats with your PIN"),
       tk("At login, your Messenger PIN brings back older encrypted chats. Wrong tries may lock the backup."),
     ],
-    instagram_native: [
-      tk("Log in to Instagram as its Android app"),
-      tk("Your Instagram account runs the way Instagram's Android app does. For now only messages: reading them, and sending texts."),
-    ],
   };
   $effect(() => {
     if (section === "labs") api.labs().then((s) => (labs = parse(s, {})));

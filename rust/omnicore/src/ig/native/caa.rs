@@ -9,6 +9,16 @@
 //!   3. the answer carries the `IGT:2` token inside `layout.bloks_payload.action`, a Bloks
 //!      string with an embedded JSON object whose `headers` hold `IG-Set-Authorization`.
 //!
+//! When the password is taken but the account wants more, the answer names the next Bloks
+//! screen instead of a token: a two-factor code (`two_step_verification`, its context and the
+//! methods on), or a code Instagram sends to check a new device (`ap.two_step_verification`,
+//! "we sent a code to your email"). Both are carried on here as the app does, the code being
+//! asked for in Mosaik's own form ([Pending], [Native::submit_code]); any other check is left
+//! to Instagram's page. The screens' names and params, and the reading of a Bloks map's static
+//! params, follow instagram-cli (`source/utils/caa-login.ts`, MIT, (c) 2025 Jet Chiang and
+//! James Zheng) and instagrapi (`mixins/bloks.py`, MIT, (c) 2023-2026 subzeroid and
+//! contributors), the two agreeing.
+//!
 //! Written from the app's calls and reference clients read only as a spec, never copied.
 
 use serde_json::{Value, json};
@@ -23,6 +33,206 @@ const CAA_DOMAIN: &str = "i.instagram.com";
 const OFFLINE_GROUP: &str = "caa_iteration_v3_perf_ig_4";
 /// The persisted-query doc id for the USDID registration mutation.
 const USDID_DOC_ID: &str = "124930351917786857261002920888";
+/// The login's latency marker, as the app's params carry it.
+const LATENCY_MARKER: i64 = 36707139;
+
+// The code steps' Bloks screens ("apps") and actions ("async_action").
+/// A code sent to the account's email or phone, to check a new device: its entry, its screen,
+/// and the action that takes the code.
+const AP_ENTRYPOINT: &str = "com.bloks.www.ap.two_step_verification.entrypoint_async";
+const AP_CODE_ENTRY: &str = "com.bloks.www.ap.two_step_verification.code_entry";
+const AP_CODE_ENTRY_ASYNC: &str = "com.bloks.www.ap.two_step_verification.code_entry_async";
+/// Two-factor: its entry, the method picker and picking one, the backup code's screen, and
+/// the action that takes the code.
+const TWO_STEP_ENTRYPOINT: &str = "com.bloks.www.two_step_verification.entrypoint";
+const TWO_STEP_PICKER: &str = "com.bloks.www.two_step_verification.method_picker";
+const TWO_STEP_PICK: &str = "com.bloks.www.two_step_verification.method_picker.navigation.async";
+const TWO_STEP_BACKUP: &str = "com.bloks.www.two_factor_login.enter_backup_code";
+const TWO_STEP_VERIFY: &str = "com.bloks.www.two_step_verification.verify_code.async";
+
+/// What a login still needs before its session: a code, and what sending it takes (the
+/// login's machine id and account access context, the screen's context).
+#[derive(Clone, Debug)]
+pub struct Pending {
+    mid: String,
+    aac: String,
+    pub kind: PendingKind,
+}
+
+#[cfg(test)]
+impl Pending {
+    pub(crate) fn for_test(kind: PendingKind) -> Self {
+        Self { mid: "mid".into(), aac: "aac".into(), kind }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PendingKind {
+    /// A two-factor code: from the authenticator app ("totp") or sent by text ("sms"); a
+    /// backup code is taken either way.
+    TwoStep { context: String, method: String },
+    /// A code Instagram sent to the account's email or phone to check this device.
+    ProfileCode { context: String },
+}
+
+/// The device's ids as the code steps send them: `device_id` is the Android id in some
+/// params and the device uuid in others, as the app sends them.
+struct Ids {
+    android_id: String,
+    uuid: String,
+    family_device_id: String,
+    mid: String,
+}
+
+/// Where a login answer without a token goes on.
+#[derive(Debug, PartialEq)]
+enum Route {
+    /// A code sent by email or text: the entry screen's context.
+    ProfileCode(String),
+    /// Two-factor: its context, and the method to ask for (None: WhatsApp alone, not known
+    /// here).
+    TwoStep { context: String, method: Option<&'static str> },
+    /// A check on Instagram's own screens.
+    Checkpoint,
+    /// Instagram refused the login itself (a wrong password, say): its words.
+    Refused(String),
+    Unknown,
+}
+
+/// Reads a login answer without a token: a code by email first (the app's order), then
+/// two-factor, then a check; Instagram's own refusal; or nothing known.
+fn route(body: &Value) -> Route {
+    let strings = all_strings(body);
+    if strings.iter().any(|s| s.contains(AP_ENTRYPOINT)) {
+        let entry = app_parameter(body, AP_ENTRYPOINT, "context_data").unwrap_or_default();
+        return if entry.is_empty() { Route::Checkpoint } else { Route::ProfileCode(entry) };
+    }
+    if let Some(context) = two_step_context(body) {
+        return Route::TwoStep { context, method: two_step_method(body) };
+    }
+    let action = body.pointer("/layout/bloks_payload/action").and_then(|a| a.as_str()).unwrap_or("");
+    if ["challenge", "checkpoint", "two_step_verification", "two_factor"].iter().any(|k| action.contains(k))
+        || strings.iter().any(|s| s.contains("challenge_required") || s.contains("checkpoint_required"))
+    {
+        return Route::Checkpoint;
+    }
+    if let Some(msg) = login_error_message(body) {
+        return Route::Refused(msg);
+    }
+    // The marker of a login the server turned back to its home (a wrong password, mostly).
+    if strings.iter().any(|s| s.contains("CAA_LOGIN_FALLBACK:")) {
+        return Route::Refused("Instagram refused this login: check the username and the password.".into());
+    }
+    Route::Unknown
+}
+
+/// The two-factor context out of an answer: a plain value somewhere in it, or the static
+/// param of the two-factor entry the action opens.
+fn two_step_context(body: &Value) -> Option<String> {
+    if let Some(Value::String(s)) = find_value(body, "two_step_verification_context") {
+        let s = s.trim();
+        if !s.is_empty() {
+            return Some(s.to_string());
+        }
+    }
+    let action = body.pointer("/layout/bloks_payload/action")?;
+    app_parameter(&json!({ "action": action }), TWO_STEP_ENTRYPOINT, "two_step_verification_context").map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The method to ask a two-factor code by: the authenticator app when it is on, else a text
+/// when that is on, else the authenticator app (what the app falls back to when the answer
+/// says neither). WhatsApp alone: None (its method's name is not known here).
+fn two_step_method(body: &Value) -> Option<&'static str> {
+    let (totp, sms, whatsapp) = (flag(body, "totp_two_factor_on"), flag(body, "sms_two_factor_on"), flag(body, "whatsapp_two_factor_on"));
+    if totp {
+        Some("totp")
+    } else if sms {
+        Some("sms")
+    } else if whatsapp {
+        None
+    } else {
+        Some("totp")
+    }
+}
+
+/// A backup code: eight digits (spaces and dashes taken out already).
+fn is_backup_code(code: &str) -> bool {
+    code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The two-factor screens' server params.
+fn two_step_server(ids: &Ids, context: &str, entry: bool) -> Value {
+    let mut p = json!({
+        "device_id": ids.android_id,
+        "two_step_verification_context": context,
+        "flow_source": "two_factor_login",
+    });
+    if entry {
+        p["should_fallback_to_sms"] = json!(0);
+        p["family_device_id"] = json!(ids.family_device_id);
+    }
+    p
+}
+
+/// Picking a two-factor method ("totp", "sms", "backup_codes").
+fn pick_method_params(ids: &Ids, context: &str, method: &str) -> Value {
+    json!({
+        "client_input_params": {"selected_method": method, "cloud_trust_token": Value::Null, "network_bssid": Value::Null},
+        "server_params": {
+            "should_fallback_to_sms": 0,
+            "device_id": ids.android_id,
+            "spectra_reg_login_data": Value::Null,
+            "two_step_verification_context": context,
+            "flow_source": "two_factor_login",
+        },
+    })
+}
+
+/// A two-factor code, sent with the method it is from; the device is trusted, as the app's
+/// "trust this device" does by default.
+fn verify_code_params(ids: &Ids, context: &str, challenge: &str, code: &str) -> Value {
+    json!({
+        "client_input_params": {
+            "auth_secure_device_id": "",
+            "block_store_machine_id": "",
+            "code": code,
+            "should_trust_device": 1,
+            "family_device_id": ids.family_device_id,
+            "device_id": ids.android_id,
+            "cloud_trust_token": Value::Null,
+            "network_bssid": Value::Null,
+            "machine_id": ids.mid,
+        },
+        "server_params": {
+            "should_fallback_to_sms": 0,
+            "device_id": ids.android_id,
+            "spectra_reg_login_data": Value::Null,
+            "challenge": challenge,
+            "two_step_verification_context": context,
+            "flow_source": "two_factor_login",
+        },
+    })
+}
+
+/// A code sent by email or text, with the code screen's submit context.
+fn profile_code_params(ids: &Ids, context: &str, aac: &str, code: &str) -> Value {
+    json!({
+        "client_input_params": {
+            "auth_secure_device_id": "",
+            "aac": aac,
+            "code": code,
+            "family_device_id": ids.family_device_id,
+            "device_id": ids.android_id,
+            "machine_id": ids.mid,
+        },
+        "server_params": {
+            "context_data": context,
+            "INTERNAL__latency_qpl_marker_id": LATENCY_MARKER,
+            "INTERNAL__latency_qpl_instance_id": crate::inbox::now_ms(),
+            "device_id": ids.uuid,
+        },
+    })
+}
 
 impl Native {
     /// Runs the CAA/Bloks login. Returns a typed outcome; 2FA and checkpoints are reported so
@@ -41,40 +251,172 @@ impl Native {
         let non_ascii = (!password.is_ascii()).to_string();
         let resp = self.caa_send_login_request(&aac, &enc_password, username, &mid, &waterfall_id, &non_ascii, &attest_nonce).await?;
 
-        // The token can come either in a response header (as the legacy endpoint does) or inside
-        // the Bloks body under `login_response`. Try the header first.
+        match self.session_from(&resp, &mid) {
+            Some(session) => Ok(LoginOutcome::Done(session)),
+            None => self.after_password(&resp, &mid, &aac).await,
+        }
+    }
+
+    /// The session a Bloks answer carries, saved: the token comes either in a response header
+    /// (as the legacy endpoint does) or inside the Bloks body under `login_response`.
+    fn session_from(&self, resp: &BloksResponse, mid: &str) -> Option<Session> {
         let from_header = resp.auth.as_deref().filter(|a| a.contains("IGT:2")).map(|a| (a.to_string(), resp.rur.clone().unwrap_or_default(), resp.set_mid.clone()));
-        let token = from_header.or_else(|| resp.body.as_ref().and_then(extract_login_token));
-        if let Some((auth, rur, set_mid)) = token {
-            let mut session = Session::from_authorization(&auth).ok_or_else(|| err("CAA login token could not be read"))?;
-            if !rur.is_empty() {
-                session.rur = rur;
+        let (auth, rur, set_mid) = from_header.or_else(|| resp.body.as_ref().and_then(extract_login_token))?;
+        let Some(mut session) = Session::from_authorization(&auth) else {
+            log::warn!("instagram CAA login: a token that could not be read");
+            return None;
+        };
+        if !rur.is_empty() {
+            session.rur = rur;
+        }
+        session.mid = set_mid.filter(|m| !m.is_empty()).unwrap_or_else(|| mid.to_string());
+        self.save_session(&session);
+        Some(session)
+    }
+
+    /// The password was taken but the answer asks for more: a code Instagram sent (to check a
+    /// new device), a two-factor code, or a check it runs on its own screens.
+    async fn after_password(&self, resp: &BloksResponse, mid: &str, aac: &str) -> R<LoginOutcome> {
+        let Some(body) = resp.body.as_ref() else {
+            return Err(err(format!(
+                "CAA login returned no token (HTTP {}, content-type '{}', {} bytes, auth header {}); body starts: {:?}",
+                resp.status,
+                resp.content_type,
+                resp.raw_len,
+                if resp.auth.is_some() { "present" } else { "absent" },
+                resp.snippet
+            )));
+        };
+        let pending = |kind| LoginOutcome::Code(Pending { mid: mid.to_string(), aac: aac.to_string(), kind });
+        match route(body) {
+            Route::ProfileCode(entry) => Ok(match self.open_profile_code(&entry, mid, aac).await {
+                Some(context) => pending(PendingKind::ProfileCode { context }),
+                None => LoginOutcome::Checkpoint { raw: body.clone() },
+            }),
+            Route::TwoStep { context, method: Some(method) } => {
+                self.open_two_step(&context, method, mid).await?;
+                Ok(pending(PendingKind::TwoStep { context, method: method.to_string() }))
             }
-            session.mid = set_mid.filter(|m| !m.is_empty()).unwrap_or(mid);
-            self.save_session(&session);
+            // WhatsApp alone, or a step not known here: Instagram's own screens.
+            Route::TwoStep { method: None, .. } | Route::Checkpoint => Ok(LoginOutcome::Checkpoint { raw: body.clone() }),
+            Route::Refused(msg) => Ok(LoginOutcome::Refused(msg)),
+            Route::Unknown => Err(err(format!(
+                "CAA login returned no token (HTTP {}, content-type '{}', {} bytes); body starts: {:?}",
+                resp.status, resp.content_type, resp.raw_len, resp.snippet
+            ))),
+        }
+    }
+
+    /// Sends the code a login asked for ([LoginOutcome::Code]). Done, or a further step (a
+    /// code sent by email after the two-factor one, a check); a code Instagram did not take
+    /// is an error, and the same `pending` can be tried again.
+    pub async fn submit_code(&self, p: &Pending, code: &str) -> R<LoginOutcome> {
+        // Codes have no spaces or dashes; "123 456" is how one is often typed.
+        let code: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+        if code.is_empty() {
+            return Err(err("Enter the code."));
+        }
+        let ids = self.ids(&p.mid);
+        let resp = match &p.kind {
+            PendingKind::TwoStep { context, method } => {
+                let backup = is_backup_code(&code);
+                let challenge = if backup { "backup_codes" } else { method.as_str() };
+                if backup {
+                    // The app's way to a backup code: pick it as the method, open its screen.
+                    self.bloks_call("async_action", TWO_STEP_PICK, pick_method_params(&ids, context, "backup_codes"), &p.mid, None).await?;
+                    self.bloks_call("apps", TWO_STEP_BACKUP, json!({"server_params": two_step_server(&ids, context, false)}), &p.mid, None).await?;
+                }
+                self.bloks_call("async_action", TWO_STEP_VERIFY, verify_code_params(&ids, context, challenge, &code), &p.mid, None).await?
+            }
+            PendingKind::ProfileCode { context } => self.bloks_call("async_action", AP_CODE_ENTRY_ASYNC, profile_code_params(&ids, context, &p.aac, &code), &p.mid, None).await?,
+        };
+        if let Some(session) = self.session_from(&resp, &p.mid) {
             return Ok(LoginOutcome::Done(session));
         }
+        if let Some(body) = resp.body.as_ref() {
+            match route(body) {
+                // A two-factor code taken, then a code to check the device.
+                Route::ProfileCode(entry) if matches!(p.kind, PendingKind::TwoStep { .. }) => {
+                    return Ok(match self.open_profile_code(&entry, &p.mid, &p.aac).await {
+                        Some(context) => LoginOutcome::Code(Pending { mid: p.mid.clone(), aac: p.aac.clone(), kind: PendingKind::ProfileCode { context } }),
+                        None => LoginOutcome::Checkpoint { raw: body.clone() },
+                    });
+                }
+                Route::Checkpoint => return Ok(LoginOutcome::Checkpoint { raw: body.clone() }),
+                _ => {}
+            }
+        }
+        log::info!("instagram CAA login: the code was not taken (HTTP {})", resp.status);
+        Err(err("Instagram did not accept this code. Check it and try again."))
+    }
 
-        // Known interruptions the Bloks answer can carry.
-        let action = resp.body.as_ref().and_then(|b| b.pointer("/layout/bloks_payload/action")).and_then(|a| a.as_str()).unwrap_or("");
-        if action.contains("two_step_verification") || action.contains("two_factor") {
-            return Ok(LoginOutcome::TwoFactor { identifier: String::new(), raw: resp.body.clone().unwrap_or_default() });
+    /// Opens the two-factor screens as the app does (entry, method picker), then picks
+    /// `method`: picking SMS is what sends the text.
+    async fn open_two_step(&self, context: &str, method: &str, mid: &str) -> R<()> {
+        let ids = self.ids(mid);
+        let entry = json!({
+            "client_input_params": {"device_id": ids.android_id, "is_whatsapp_installed": 0, "machine_id": ids.mid},
+            "server_params": two_step_server(&ids, context, true),
+        });
+        self.bloks_call("apps", TWO_STEP_ENTRYPOINT, entry, mid, None).await?;
+        let picker = json!({"client_input_params": {"is_whatsapp_installed": 0}, "server_params": {
+            "should_fallback_to_sms": 0,
+            "device_id": ids.android_id,
+            "two_step_verification_context": context,
+            "flow_source": "two_factor_login",
+        }});
+        self.bloks_call("apps", TWO_STEP_PICKER, picker, mid, None).await?;
+        let picked = self.bloks_call("async_action", TWO_STEP_PICK, pick_method_params(&ids, context, method), mid, None).await?;
+        if picked.status != 200 {
+            log::warn!("instagram CAA two-factor: picking {method} answered HTTP {}", picked.status);
         }
-        if action.contains("challenge") || action.contains("checkpoint") {
-            return Ok(LoginOutcome::Checkpoint { raw: resp.body.clone().unwrap_or_default() });
+        Ok(())
+    }
+
+    /// The screens before an emailed (or texted) code: the entry, then the code's screen,
+    /// whose submit context the code is sent with. None when an answer lacks its context.
+    async fn open_profile_code(&self, entry_context: &str, mid: &str, aac: &str) -> Option<String> {
+        let ids = self.ids(mid);
+        let entry = json!({
+            "client_input_params": {
+                "auth_secure_device_id": "",
+                "accounts_list": [],
+                "has_whatsapp_installed": 0,
+                "family_device_id": ids.family_device_id,
+                "machine_id": ids.mid,
+            },
+            "server_params": {
+                "use_open_instead_of_push": 0,
+                "context_data": entry_context,
+                "INTERNAL__latency_qpl_marker_id": LATENCY_MARKER,
+                "INTERNAL__latency_qpl_instance_id": crate::inbox::now_ms(),
+                "device_id": ids.uuid,
+                "use_close_instead_of_back": 0,
+            },
+        });
+        let entry = self.bloks_call("async_action", AP_ENTRYPOINT, entry, mid, None).await.ok()?.body?;
+        let code_context = app_parameter(&entry, AP_CODE_ENTRY, "context_data").filter(|c| !c.is_empty())?;
+        let screen = json!({
+            "client_input_params": {"aac": aac},
+            "server_params": {
+                "context_data": code_context,
+                "show_close_button": 0,
+                "device_id": ids.uuid,
+                "INTERNAL_INFRA_screen_id": "generic_code_entry",
+                "is_dismissable": 1,
+            },
+        });
+        let screen = self.bloks_call("apps", AP_CODE_ENTRY, screen, mid, None).await.ok()?.body?;
+        let submit = app_parameter(&screen, AP_CODE_ENTRY_ASYNC, "context_data").filter(|c| !c.is_empty());
+        if submit.is_none() {
+            log::warn!("instagram CAA login: the code screen came without its submit context");
         }
-        // Surface a login error message from the body if there is one, else the HTTP shape.
-        if let Some(msg) = resp.body.as_ref().and_then(login_error_message) {
-            return Err(err(format!("Instagram CAA login: {msg}")));
-        }
-        Err(err(format!(
-            "CAA login returned no token (HTTP {}, content-type '{}', {} bytes, auth header {}); body starts: {:?}",
-            resp.status,
-            resp.content_type,
-            resp.raw_len,
-            if resp.auth.is_some() { "present" } else { "absent" },
-            resp.snippet
-        )))
+        submit
+    }
+
+    /// The device's ids as the code steps send them.
+    fn ids(&self, mid: &str) -> Ids {
+        Ids { android_id: self.device.android_id.clone(), uuid: self.device.device_id.clone(), family_device_id: self.device.phone_id.clone(), mid: mid.to_string() }
     }
 
     /// Step 1: open the login home, keep the server `aac`.
@@ -378,19 +720,25 @@ impl Native {
         self.bloks_async_action_full_with(action, params, mid, None).await
     }
 
-    /// A raw Bloks async action POST (form `params/_uuid/bk_client_context/bloks_versioning_id`),
-    /// on the CAA host, pre-login (no Authorization). Returns the status, the `ig-set-*` response
-    /// headers (a CAA login can hand the token back there, like the legacy endpoint), and the
-    /// JSON body when there is one. `attest` sets `X-IG-Attest-Params` when the action needs it.
+    /// A Bloks async action (`bloks/async_action/`), with the attestation header when given.
     async fn bloks_async_action_full_with(&self, action: &str, params: Value, mid: &str, attest: Option<&str>) -> R<BloksResponse> {
+        self.bloks_call("async_action", action, params, mid, attest).await
+    }
+
+    /// A raw Bloks POST (form `params/_uuid/bk_client_context/bloks_versioning_id`) on the CAA
+    /// host, pre-login (no Authorization): `route` is "async_action" (an action) or "apps" (a
+    /// screen opened). Returns the status, the `ig-set-*` response headers (a CAA login can hand
+    /// the token back there, like the legacy endpoint), and the JSON body when there is one.
+    /// `attest` sets `X-IG-Attest-Params` when the action needs it.
+    async fn bloks_call(&self, route: &str, action: &str, params: Value, mid: &str, attest: Option<&str>) -> R<BloksResponse> {
         let form = [
             ("params".to_string(), params.to_string()),
             ("_uuid".to_string(), self.device.device_id.clone()),
             ("bk_client_context".to_string(), json!({"bloks_version": BLOKS_VERSION_ID, "styles_id": "instagram"}).to_string()),
             ("bloks_versioning_id".to_string(), BLOKS_VERSION_ID.to_string()),
         ];
-        let url = format!("https://{CAA_DOMAIN}/api/v1/bloks/async_action/{action}/");
-        let mut rb = self.http.post(url).header("X-FB-Friendly-Name", format!("IgApi: bloks/async_action/{action}/"));
+        let url = format!("https://{CAA_DOMAIN}/api/v1/bloks/{route}/{action}/");
+        let mut rb = self.http.post(url).header("X-FB-Friendly-Name", format!("IgApi: bloks/{route}/{action}/"));
         for (k, v) in self.base_headers() {
             rb = rb.header(k, v);
         }
@@ -571,6 +919,196 @@ fn token_from_inner(inner: &str) -> Option<(String, String, Option<String>)> {
     Some((auth, rur, mid))
 }
 
+// ---- Reading Bloks answers ----
+
+/// Every string in a JSON value.
+fn all_strings(v: &Value) -> Vec<&str> {
+    fn walk<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::String(s) => out.push(s),
+            Value::Array(a) => a.iter().for_each(|c| walk(c, out)),
+            Value::Object(o) => o.values().for_each(|c| walk(c, out)),
+            _ => {}
+        }
+    }
+    let mut out = vec![];
+    walk(v, &mut out);
+    out
+}
+
+/// The first set value of `key` (not null, false, 0 or empty), depth first, looking into
+/// strings that hold JSON too (short ones that name the key).
+fn find_value(v: &Value, key: &str) -> Option<Value> {
+    let set = |v: &Value| match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    };
+    match v {
+        Value::Object(o) => {
+            if let Some(found) = o.get(key).filter(|x| set(x)) {
+                return Some(found.clone());
+            }
+            o.values().find_map(|c| find_value(c, key))
+        }
+        Value::Array(a) => a.iter().find_map(|c| find_value(c, key)),
+        Value::String(s) if s.len() < 10_000 && s.contains(key) => serde_json::from_str::<Value>(s).ok().and_then(|inner| find_value(&inner, key)),
+        _ => None,
+    }
+}
+
+/// A flag of the answer ("1", "true", true, 1).
+fn flag(body: &Value, key: &str) -> bool {
+    match find_value(body, key) {
+        Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
+        Some(Value::Bool(b)) => b,
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        _ => false,
+    }
+}
+
+/// The JSON string literal at `start` (a `"`) and the index past it.
+fn string_at(text: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate().skip(start + 1) {
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            return serde_json::from_str::<String>(&text[start..=i]).ok().map(|s| (s, i + 1));
+        }
+    }
+    None
+}
+
+/// The balanced `( … )` Bloks expression at `start`, strings respected; empty when it is not
+/// closed.
+fn parenthesized(text: &str, start: usize) -> &str {
+    let (mut depth, mut in_string, mut escaped) = (0i32, false, false);
+    for (i, &b) in text.as_bytes().iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[start..=i];
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
+/// The operands of a Bloks expression `(op a "b" (c …))`, as written; empty when it does not
+/// read.
+fn expression_items(expr: &str) -> Vec<&str> {
+    let bytes = expr.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'(' || bytes[bytes.len() - 1] != b')' {
+        return vec![];
+    }
+    let mut items = vec![];
+    let mut i = 1;
+    while i < bytes.len() - 1 {
+        let c = bytes[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let item = match c {
+            b'(' => parenthesized(expr, i),
+            b'"' => string_at(expr, i).map(|(_, end)| &expr[i..end]).unwrap_or(""),
+            _ => {
+                let len = bytes[i..].iter().take_while(|b| !b.is_ascii_whitespace() && !matches!(b, b'(' | b')' | b'"')).count();
+                &expr[i..i + len]
+            }
+        };
+        if item.is_empty() {
+            return vec![];
+        }
+        items.push(item);
+        i += item.len();
+    }
+    items
+}
+
+/// `key` in a Bloks map `(f4i (dkc "k1" "k2" …) (dkc v1 v2 …))` (keys and values in two
+/// arrays), looking into its `server_params` map. Some("") when the value is an expression:
+/// only literal strings are taken, never anything to evaluate.
+fn map_parameter(map: &str, key: &str) -> Option<String> {
+    let mut expr = map;
+    loop {
+        let items = expression_items(expr);
+        if items.len() != 3 || items[0] != "f4i" {
+            return None;
+        }
+        let (keys, values) = (expression_items(items[1]), expression_items(items[2]));
+        if keys.first() != Some(&"dkc") || values.first() != Some(&"dkc") || keys.len() != values.len() {
+            return None;
+        }
+        let mut inner = None;
+        for (k, v) in keys.iter().zip(values.iter()).skip(1) {
+            let Ok(name) = serde_json::from_str::<String>(k) else { continue };
+            if name == key {
+                return Some(if v.starts_with('"') { serde_json::from_str::<String>(v).unwrap_or_default() } else { String::new() });
+            }
+            if name == "server_params" {
+                inner = Some(*v);
+            }
+        }
+        expr = inner?;
+    }
+}
+
+/// Where the next `com.bloks.…` app name starts at or after `from` (not inside a longer word).
+fn next_app_name(text: &str, from: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(p) = text[at..].find("com.bloks.") {
+        let i = at + p;
+        if i == 0 || !text.as_bytes()[i - 1].is_ascii_alphanumeric() && text.as_bytes()[i - 1] != b'_' {
+            return Some(i);
+        }
+        at = i + 1;
+    }
+    None
+}
+
+/// A literal static param (`key`) of the map an answer passes to the app `app_id`: the map
+/// right after the app's name, when no other app's name comes between them.
+fn app_parameter(result: &Value, app_id: &str, key: &str) -> Option<String> {
+    let anchor = serde_json::to_string(app_id).ok()?;
+    for text in all_strings(result) {
+        let mut from = 0;
+        while let Some(p) = text[from..].find(&anchor) {
+            let after = from + p + anchor.len();
+            if let Some(map_start) = text[after..].find("(f4i").map(|m| after + m) {
+                if next_app_name(text, after).is_none_or(|n| n >= map_start) {
+                    if let Some(v) = map_parameter(parenthesized(text, map_start), key) {
+                        return Some(v);
+                    }
+                }
+            }
+            from = after;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,5 +1159,109 @@ mod tests {
     fn strips_safety_prefix() {
         assert_eq!(strip_safety_prefix("for (;;);{\"a\":1}"), "{\"a\":1}");
         assert_eq!(strip_safety_prefix("{\"a\":1}"), "{\"a\":1}");
+    }
+    /// A Bloks action that opens `app` with its static server params (keys and values).
+    fn open_app(app: &str, keys: &[&str], values: &[&str]) -> String {
+        let q = |v: &[&str]| v.iter().map(|x| if x.starts_with('(') { x.to_string() } else { serde_json::to_string(x).unwrap() }).collect::<Vec<_>>().join(" ");
+        format!("(bk.action.bloks.OpenApp \"{app}\" (f4i (dkc \"server_params\") (dkc (f4i (dkc {}) (dkc {})))) (bk.action.core.Nop))", q(keys), q(values))
+    }
+
+    #[test]
+    fn two_factor_answer_gives_its_context_and_method() {
+        // The context in the entry's static params; the methods in a JSON string elsewhere.
+        let action = open_app(TWO_STEP_ENTRYPOINT, &["two_step_verification_context", "flow_source"], &["CTX(1)\"x", "two_factor_login"]);
+        let info = json!({"sms_two_factor_on": true, "totp_two_factor_on": false}).to_string();
+        let body = json!({"layout": {"bloks_payload": {"action": action, "data": [{"data": {"initial": info}}]}}});
+        assert_eq!(route(&body), Route::TwoStep { context: "CTX(1)\"x".into(), method: Some("sms") });
+        // A plain context; the authenticator app first when both are on.
+        let body = json!({"two_step_verification_context": " abc ", "sms_two_factor_on": "1", "totp_two_factor_on": 1});
+        assert_eq!(route(&body), Route::TwoStep { context: "abc".into(), method: Some("totp") });
+        // Neither said: the authenticator app, as the app falls back to.
+        assert_eq!(route(&json!({"two_step_verification_context": "c"})), Route::TwoStep { context: "c".into(), method: Some("totp") });
+        // WhatsApp alone: not asked for here.
+        let body = json!({"two_step_verification_context": "c", "whatsapp_two_factor_on": true});
+        assert_eq!(route(&body), Route::TwoStep { context: "c".into(), method: None });
+    }
+
+    #[test]
+    fn emailed_code_answer_gives_the_entry_context() {
+        let action = open_app(AP_ENTRYPOINT, &["context_data", "flow"], &["ENTRY-CTX", "(bk.action.i32.Const 1)"]);
+        let body = json!({"layout": {"bloks_payload": {"action": action}}});
+        assert_eq!(route(&body), Route::ProfileCode("ENTRY-CTX".into()));
+        // Named but without its context: Instagram's page.
+        let body = json!({"layout": {"bloks_payload": {"action": format!("(x \"{AP_ENTRYPOINT}\")")}}});
+        assert_eq!(route(&body), Route::Checkpoint);
+        // The code screen's submit context, read the same way.
+        let screen = json!({"layout": {"bloks_payload": {"tree": open_app(AP_CODE_ENTRY_ASYNC, &["context_data"], &["SUBMIT"])}}});
+        assert_eq!(app_parameter(&screen, AP_CODE_ENTRY_ASYNC, "context_data").as_deref(), Some("SUBMIT"));
+    }
+
+    #[test]
+    fn app_params_are_the_named_apps_own_and_literal() {
+        // Another app's name before the map: that map is not this app's.
+        let text = format!("(a \"{AP_CODE_ENTRY}\" \"com.bloks.www.other\" (f4i (dkc \"context_data\") (dkc \"WRONG\")))");
+        assert_eq!(app_parameter(&json!([text]), AP_CODE_ENTRY, "context_data"), None);
+        // An expression, never evaluated: found, but empty.
+        let text = open_app(AP_CODE_ENTRY, &["context_data"], &["(bk.action.f32.Const 1)"]);
+        assert_eq!(app_parameter(&json!({"a": text}), AP_CODE_ENTRY, "context_data").as_deref(), Some(""));
+        // A longer app name holding this one's is not it.
+        let text = open_app(&format!("{AP_CODE_ENTRY}_async"), &["context_data"], &["OTHER"]);
+        assert_eq!(app_parameter(&json!(text), AP_CODE_ENTRY, "context_data"), None);
+        assert_eq!(expression_items("(f4i \"a)\" (b c) d)"), vec!["f4i", "\"a)\"", "(b c)", "d"]);
+        assert!(expression_items("(f4i (b c)").is_empty() || expression_items("(f4i (b c)").len() < 3);
+        assert_eq!(parenthesized("x (a (b) \")\") y", 2), "(a (b) \")\")");
+    }
+
+    #[test]
+    fn other_answers_are_a_check_a_refusal_or_unknown() {
+        let body = json!({"layout": {"bloks_payload": {"action": "(bk.action.bloks.OpenApp \"com.instagram.challenge.navigation.take_challenge\")"}}});
+        assert_eq!(route(&body), Route::Checkpoint);
+        assert_eq!(route(&json!({"message": "challenge_required"})), Route::Checkpoint);
+        assert_eq!(route(&json!({"error_message": "The password you entered is incorrect."})), Route::Refused("The password you entered is incorrect.".into()));
+        let body = json!({"layout": {"bloks_payload": {"data": [{"data": {"key": "CAA_LOGIN_FALLBACK:x"}}]}}});
+        assert!(matches!(route(&body), Route::Refused(_)));
+        assert_eq!(route(&json!({"layout": {}})), Route::Unknown);
+    }
+
+    #[test]
+    fn code_params_are_the_apps() {
+        let ids = Ids { android_id: "android-1".into(), uuid: "uuid-1".into(), family_device_id: "fam-1".into(), mid: "MID".into() };
+        let v = verify_code_params(&ids, "CTX", "sms", "123456");
+        assert_eq!(v["client_input_params"]["code"], "123456");
+        assert_eq!(v["client_input_params"]["should_trust_device"], 1);
+        assert_eq!(v["client_input_params"]["device_id"], "android-1");
+        assert_eq!(v["client_input_params"]["family_device_id"], "fam-1");
+        assert_eq!(v["client_input_params"]["machine_id"], "MID");
+        assert_eq!(v["server_params"]["challenge"], "sms");
+        assert_eq!(v["server_params"]["two_step_verification_context"], "CTX");
+        assert_eq!(v["server_params"]["flow_source"], "two_factor_login");
+        let p = pick_method_params(&ids, "CTX", "backup_codes");
+        assert_eq!(p["client_input_params"]["selected_method"], "backup_codes");
+        let entry = two_step_server(&ids, "CTX", true);
+        assert_eq!(entry["family_device_id"], "fam-1");
+        assert!(two_step_server(&ids, "CTX", false).get("family_device_id").is_none());
+        let c = profile_code_params(&ids, "SUB", "AAC", "654321");
+        assert_eq!(c["client_input_params"]["aac"], "AAC");
+        assert_eq!(c["client_input_params"]["device_id"], "android-1");
+        assert_eq!(c["server_params"]["device_id"], "uuid-1");
+        assert_eq!(c["server_params"]["context_data"], "SUB");
+        assert!(is_backup_code("12345678"));
+        assert!(!is_backup_code("123456"));
+        assert!(!is_backup_code("1234567a"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_code_is_refused_before_sending() {
+        let dir = std::env::temp_dir().join(format!("omnicore-caa-{}", crate::engine::session_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        struct Quiet;
+        impl crate::inbox::ChangeListener for Quiet {
+            fn on_change(&self, _: String) {}
+        }
+        let inbox = std::sync::Arc::new(crate::inbox::Inbox::open(&dir, std::sync::Arc::new(Quiet)).unwrap());
+        let n = Native::new(inbox, 0).unwrap();
+        let p = Pending::for_test(PendingKind::TwoStep { context: "c".into(), method: "totp".into() });
+        assert!(n.submit_code(&p, " - ").await.unwrap_err().to_string().contains("Enter the code"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

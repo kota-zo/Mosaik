@@ -201,6 +201,7 @@ class RustEngine(val engine: Engine) : EngineApi {
     override fun defaultAccount(network: String): String = engine.defaultAccount(network)
     override fun setDefaultAccount(network: String, loginID: String): Unit = engine.setDefaultAccount(network, loginID)
     override fun snapUseHere(loginID: String): Unit = engine.snapUseHere(loginID)
+    override fun instagramEndWebSession(loginID: String): Unit = engine.instagramEndWebSession(loginID)
     override fun setPinned(roomID: String, pinned: Boolean): Unit = engine.setPinned(roomID, pinned)
     override fun setRoomAvatar(roomID: String, path: String): Unit = engine.setRoomAvatar(roomID, path)
     override fun setRoomName(roomID: String, name: String): Unit = engine.setRoomName(roomID, name)

@@ -46,6 +46,7 @@ pub(crate) mod stories;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod calls;
 pub(crate) use device::Device;
+pub use caa::{Pending, PendingKind};
 
 /// The private API the logged-in app talks to.
 const API: &str = "https://i.instagram.com/api/v1/";
@@ -332,12 +333,10 @@ impl Native {
             return Ok(LoginOutcome::Done(session));
         }
 
-        // Known non-success shapes.
-        if v.get("two_factor_required").and_then(|b| b.as_bool()).unwrap_or(false) {
-            let ctx = v.pointer("/two_factor_info/two_factor_identifier").and_then(|s| s.as_str()).unwrap_or_default().to_string();
-            return Ok(LoginOutcome::TwoFactor { identifier: ctx, raw: v });
-        }
-        if v.get("error_type").and_then(|e| e.as_str()) == Some("checkpoint_challenge_required")
+        // Known non-success shapes. This endpoint's two-factor (`accounts/two_factor_login/`)
+        // is not carried on: Instagram's page takes it, as a check.
+        if v.get("two_factor_required").and_then(|b| b.as_bool()).unwrap_or(false)
+            || v.get("error_type").and_then(|e| e.as_str()) == Some("checkpoint_challenge_required")
             || v.get("message").and_then(|m| m.as_str()) == Some("challenge_required")
         {
             return Ok(LoginOutcome::Checkpoint { raw: v });
@@ -533,14 +532,19 @@ pub(crate) fn new_uuid() -> String {
 
 /// What a login attempt ended as.
 #[derive(Debug)]
-#[allow(dead_code)] // The engine goes on on Instagram's page for a code or a check, not with these.
 pub enum LoginOutcome {
     /// Logged in: the session is ready and saved.
     Done(Session),
-    /// Two-factor needed: `identifier` is the context to send the code with.
-    TwoFactor { identifier: String, raw: Value },
-    /// A checkpoint/challenge must be cleared first.
-    Checkpoint { raw: Value },
+    /// A code is needed (two-factor, or one Instagram sent to check this device): typed by
+    /// the user, it goes to [Native::submit_code] with this.
+    Code(Pending),
+    /// A check only Instagram's own screens take (the raw answer, for a live check's notes).
+    Checkpoint {
+        #[cfg_attr(not(test), allow(dead_code))]
+        raw: Value,
+    },
+    /// Instagram refused the login itself: its words (a wrong password, say).
+    Refused(String),
 }
 
 /// `jazoest`: the app prefixes "2" to the sum of the bytes of the phone id.
@@ -742,7 +746,8 @@ mod tests {
                     println!("LOGIN OK: user_id={}", s.user_id);
                     web_session_check(&s).await;
                 }
-                Ok(LoginOutcome::TwoFactor { identifier, .. }) => println!("LOGIN needs 2FA (identifier set: {})", !identifier.is_empty()),
+                Ok(LoginOutcome::Code(p)) => println!("LOGIN needs a code: {}", if matches!(p.kind, PendingKind::TwoStep { .. }) { "two-factor" } else { "sent by email or text" }),
+                Ok(LoginOutcome::Refused(msg)) => println!("LOGIN refused: {msg}"),
                 Ok(LoginOutcome::Checkpoint { raw }) => {
                     println!("LOGIN needs a checkpoint");
                     checkpoint_summary(&raw);

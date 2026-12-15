@@ -739,6 +739,7 @@ object I18nPt {
         "Username, email or phone number" to "Usuário, e-mail ou número de telefone",
         "The code Instagram sent you on WhatsApp, or a backup code." to "O código que o Instagram enviou pelo WhatsApp, ou um código de backup.",
         "The code Instagram sent you by text message, or a backup code." to "O código que o Instagram enviou por SMS, ou um código de backup.",
+        "The code Instagram sent to your email or phone." to "O código que o Instagram enviou para o seu e-mail ou telefone.",
         "Instagram wants to check this login on its own page." to "O Instagram quer verificar este login na própria página.",
         "This code isn't right. Check it and try again." to "Este código não está certo. Confira e tente de novo.",
         "Instagram asks to wait a few minutes before trying again." to "O Instagram pede para esperar alguns minutos antes de tentar de novo.",
@@ -2353,8 +2354,6 @@ object I18nPt {
         "Show more networks (Discord, Slack, LINE, Teams…). They are less tested." to "Mostra mais redes (Discord, Slack, LINE, Teams…). São menos testadas.",
         "Restore Messenger chats with your PIN" to "Restaurar conversas do Messenger com o seu PIN",
         "At login, your Messenger PIN brings back older encrypted chats. Wrong tries may lock the backup." to "Ao entrar, o seu PIN do Messenger recupera conversas cifradas antigas. Tentativas erradas podem bloquear o backup.",
-        "Log in to Instagram as its Android app" to "Entrar no Instagram como o app Android dele",
-        "Your Instagram account runs the way Instagram's Android app does. For now only messages: reading them, and sending texts." to "Sua conta do Instagram funciona como o app Android do Instagram. Por enquanto, só as mensagens: lê-las e enviar textos.",
         // Polls (ui/PollCard.kt and the engine's poll messages, engine_poll.rs, polls.rs).
         "Poll closed" to "Enquete encerrada",
         "Quiz" to "Quiz",
@@ -2716,5 +2715,10 @@ object I18nPt {
         "Until %1\$s" to "Até %1\$s",
         "Also on %1\$s" to "Também em %1\$s",
         "In Mosaik only" to "Só no Mosaik",
+        // Instagram: reconnecting an account on the web client as the app.
+        "Reconnect Instagram to get polls, calls and more — your chats stay." to "Reconecte o Instagram para ter enquetes, chamadas e mais — suas conversas ficam.",
+        "From %1\$s, Instagram will need you to reconnect." to "A partir de %1\$s, você precisará reconectar o Instagram.",
+        "Instagram needs you to reconnect. Your chats stay." to "Você precisa reconectar o Instagram. Suas conversas ficam.",
+        "Reconnect" to "Reconectar",
     )
 }

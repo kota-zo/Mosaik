@@ -203,7 +203,12 @@ data class StatusGroup(
 
 /** One account on a network. [isDefault]: the one used when no account is chosen (new chats,
  *  stories, notes, profiles…), set on the Accounts screen. */
-data class Login(val id: String, val name: String, val state: String, val isDefault: Boolean = false, val warning: String = "", val phoneSeen: Long = 0L)
+/** An account. [web]: an Instagram account still on instagram.com's web client (invited to log in
+ *  again as the app); [reconnect]: one whose web session was ended for that, signed out, chats kept. */
+data class Login(
+    val id: String, val name: String, val state: String, val isDefault: Boolean = false, val warning: String = "", val phoneSeen: Long = 0L,
+    val web: Boolean = false, val reconnect: Boolean = false,
+)
 data class Flow(val id: String, val name: String, val description: String, val kind: String, val recommended: Boolean)
 data class NetworkInfo(val id: String, val name: String, val note: String, val setupError: String, val logins: List<Login>, val flows: List<Flow>, val paused: Boolean = false)
 
@@ -399,7 +404,7 @@ class Repo private constructor(
         return list.objects().filter { (BuildConfig.SNAPCHAT || it.getString("id") != "snapchat") && (BuildConfig.SMS || it.getString("id") != "sms") }.map { n ->
             NetworkInfo(
                 n.getString("id"), n.getString("name"), n.optString("note"), n.optString("setup_error"),
-                n.optJSONArray("logins").objects().map { Login(it.getString("id"), it.optString("name"), it.optString("state"), it.optBoolean("default"), it.optString("warning"), it.optLong("phone_seen")) },
+                n.optJSONArray("logins").objects().map { Login(it.getString("id"), it.optString("name"), it.optString("state"), it.optBoolean("default"), it.optString("warning"), it.optLong("phone_seen"), it.optBoolean("web"), it.optBoolean("reconnect")) },
                 n.optJSONArray("flows").objects().map {
                     Flow(it.getString("id"), it.optString("name"), it.optString("description"), it.optString("kind"), it.optBoolean("recommended"))
                 },
@@ -457,10 +462,11 @@ class Repo private constructor(
     suspend fun removeSticker(packId: String, url: String = "") = withContext(Dispatchers.IO) { core.removeSticker(packId, url) }
     // --- end of sticker packs ---
 
-    /** Sends a GIF (.gif or .mp4); WhatsApp gets an MP4 made from a .gif. */
+    /** Sends a GIF (.gif or .mp4); WhatsApp and Instagram get an MP4 made from a .gif (Instagram's
+     *  app login takes no .gif upload, only MP4 videos). */
     suspend fun sendGif(roomId: String, network: String, path: String) = withContext(Dispatchers.IO) {
         val f = java.io.File(path)
-        if (f.extension.equals("gif", true) && network == "whatsapp") {
+        if (f.extension.equals("gif", true) && (network == "whatsapp" || network == "instagram")) {
             val r = GifToMp4.convert(f, java.io.File(f.parentFile, f.nameWithoutExtension + ".mp4"))
             core.sendGIF(roomId, r.file.absolutePath, r.durationMs.toLong())
         } else {
@@ -1423,6 +1429,10 @@ class Repo private constructor(
 
     /** Snapchat: reads this account's chats here again when another session (Snapchat Web, or
      *  Mosaik logged in on its own elsewhere) took the key that reads them. */
+    /** The Instagram account stops using its instagram.com session, to log in again as the app
+     *  (signed out until then, chats kept). */
+    suspend fun igEndWebSession(loginId: String) = withContext(Dispatchers.IO) { core.instagramEndWebSession(loginId) }
+
     suspend fun snapUseHere(loginId: String) {
         withContext(Dispatchers.IO) { core.snapUseHere(loginId) }
         OmniApp.instance.accountsChanged()
@@ -1512,6 +1522,13 @@ object Prefs {
         p.edit().putLong("first_seen", now).apply()
         return now
     }
+
+    /** When the invitation to reconnect an Instagram account on the web client was first shown
+     *  here, and last dismissed (0: never); see [IgReconnect]. */
+    fun igReconnectShown(context: Context, loginId: String) = prefs(context).getLong("ig_reconnect_shown_$loginId", 0L)
+    fun setIgReconnectShown(context: Context, loginId: String, at: Long) = prefs(context).edit().putLong("ig_reconnect_shown_$loginId", at).apply()
+    fun igReconnectDismissed(context: Context, loginId: String) = prefs(context).getLong("ig_reconnect_dismissed_$loginId", 0L)
+    fun setIgReconnectDismissed(context: Context, loginId: String, at: Long) = prefs(context).edit().putLong("ig_reconnect_dismissed_$loginId", at).apply()
 
     /** The plans were offered once already (never again). */
     fun offerShown(context: Context) = prefs(context).getBoolean("offer_shown", false)

@@ -608,6 +608,7 @@ class MainActivity : ComponentActivity() {
                 openList = { kind, network, account -> screen.value = Screen.ChatList(kind, network, account) },
                 openFolders = { screen.value = Screen.Folders(Screen.Inbox) },
                 openBroadcast = { ids -> screen.value = Screen.Broadcast("", ids, Screen.Inbox) },
+                reconnect = { net, flow -> screen.value = Screen.Login(net, flow, Screen.Inbox) },
             )
             is Screen.ChatList -> app.omnichat.ui.SkinTheme(current.network) { app.omnichat.ui.ChatListScreen(
                 repo, current.kind, current.network, current.account, back = { screen.value = Screen.Inbox },
