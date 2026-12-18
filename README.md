@@ -57,7 +57,7 @@ npx -y mosaik-mcp setup
 ```
 
 Then ask your assistant to connect WhatsApp or Instagram. Reading is free; replying, calls and
-automations are paid plans. Everything else is in [mosaik-mcp's guide](rust/mosaik-mcp/README.md)
+automations are paid plans. Everything else is in [mosaik-mcp's guide](rust/mosaik-mcp/docs/guide.md)
 and on [its page](https://kota-zo.github.io/Mosaik/mcp/).
 
 ## Networks

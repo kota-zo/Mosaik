@@ -1,213 +1,303 @@
-// Mosaik's page motion: things come out of a blur as they reach the screen, the headline word
-// by word, big lines turn white word by word as the page scrolls, the phone beside the steps
-// shows each step's screen, the FAQ opens softly. Light on purpose: the page scrolls on its own,
-// one pass per frame for the effects, only transforms, opacity and colours, no blur while
-// scrolling. Nothing moves for people who asked their
-// device for less motion.
-(function () {
-  window.mosaikMotion = true;
-  var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var root = document.documentElement;
+function switcher(buttons, select) {
+  buttons.forEach(button => button.addEventListener("click", () => {
+    buttons.forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+    select(button);
+  }));
+}
 
-  // The headline, word by word.
-  var headline = document.querySelector(".headline");
-  if (headline) {
-    headline.querySelectorAll(".w").forEach(function (w, i) { w.style.setProperty("--d", (0.08 + i * 0.07) + "s"); });
-    // After one paint (so the words start hidden), even when frames are held back.
-    var go = function () { headline.classList.add("in"); };
-    requestAnimationFrame(function () { requestAnimationFrame(go); });
-    setTimeout(go, 120);
+// Keep the phone, caption and sliding control on the same transition.
+document.querySelectorAll(".story-grid").forEach(story => {
+  const buttons = [...story.querySelectorAll("[data-view]")];
+  const pictures = [...story.querySelectorAll("[data-screen]")];
+  const captions = [...story.querySelectorAll(".captions > div")];
+  const phone = story.querySelector(".story-device");
+  let current = 0;
+  function select(index) {
+    const next = Math.max(0, Math.min(buttons.length - 1, index));
+    if (next === current) return;
+    story.style.setProperty("--direction", Math.sign(next - current));
+    story.style.setProperty("--index", next);
+    buttons.forEach((button, i) => {
+      button.setAttribute("aria-pressed", String(i === next));
+      pictures[i].classList.toggle("on", i === next);
+      pictures[i].setAttribute("aria-hidden", String(i !== next));
+      captions[i].setAttribute("aria-hidden", String(i !== next));
+    });
+    current = next;
   }
-
-  // Out of the blur, a little after one another when they come in together.
-  var items = document.querySelectorAll(".reveal");
-  if (still || !("IntersectionObserver" in window)) {
-    items.forEach(function (el) { el.classList.add("in"); });
-  } else {
-    var seen = new IntersectionObserver(function (entries) {
-      var n = 0;
-      entries.forEach(function (en) {
-        if (!en.isIntersecting) return;
-        var el = en.target;
-        if (!el.style.getPropertyValue("--d")) el.style.setProperty("--d", (n++ * 0.08) + "s");
-        el.classList.add("in");
-        seen.unobserve(el);
-      });
-    }, { rootMargin: "0px 0px -8% 0px", threshold: 0.12 });
-    items.forEach(function (el) { seen.observe(el); });
-  }
-  // The hero's first lines show at once (they are in view on arrival).
-  document.querySelectorAll(".hero .reveal").forEach(function (el, i) {
-    el.style.setProperty("--d", (0.45 + i * 0.12) + "s");
-    el.classList.add("in");
-  });
-
-  // The steps: the one in the middle of the screen lights up and the phone shows its screen.
-  var steps = document.querySelectorAll(".step");
-  var phone = document.querySelector(".story-device");
-  if (steps.length && phone) {
-    var show = function (step) {
-      steps.forEach(function (s) { s.classList.toggle("active", s === step); });
-      var name = step.getAttribute("data-screen");
-      phone.querySelectorAll("img").forEach(function (img) { img.classList.toggle("on", img.getAttribute("data-screen") === name); });
+  buttons.forEach((button, i) => {
+    pictures[i].loading = "eager";
+    pictures[i].setAttribute("aria-hidden", String(i !== current));
+    button.onclick = () => select(i);
+    button.onkeydown = e => {
+      const target = {ArrowLeft:i-1, ArrowRight:i+1, Home:0, End:buttons.length-1}[e.key];
+      if (target === undefined) return;
+      e.preventDefault();
+      select(target);
+      buttons[current].focus({preventScroll:true});
     };
-    show(steps[0]);
-    if ("IntersectionObserver" in window) {
-      var middle = new IntersectionObserver(function (entries) {
-        entries.forEach(function (en) { if (en.isIntersecting) show(en.target); });
-      }, { rootMargin: "-45% 0px -45% 0px", threshold: 0 });
-      steps.forEach(function (s) { middle.observe(s); });
+  });
+  let start;
+  phone.onpointerdown = e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    start = {x:e.clientX, y:e.clientY};
+    phone.setPointerCapture(e.pointerId);
+  };
+  phone.onpointermove = e => {
+    if (!start || !e.isPrimary) return;
+    const dx = e.clientX - start.x;
+    if (Math.abs(dx) < Math.abs(e.clientY - start.y)) return;
+    phone.classList.add("dragging");
+    phone.style.setProperty("--drag", Math.max(-32,Math.min(32,dx*.38)) + "px");
+  };
+  phone.onlostpointercapture = () => {
+    start = null;
+    phone.classList.remove("dragging");
+    phone.style.removeProperty("--drag");
+  };
+  phone.onpointerup = e => {
+    if (!start || !e.isPrimary) return;
+    const dx = e.clientX - start.x;
+    if (Math.abs(dx) > Math.max(30,Math.abs(e.clientY - start.y))) select(current - Math.sign(dx));
+  };
+});
+
+document.querySelectorAll(".lang").forEach(menu => {
+  document.addEventListener("click", e => { if (!menu.contains(e.target)) menu.open = false; });
+  menu.onkeydown = e => {
+    if (e.key === "Escape") {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+    }
+  };
+});
+document.querySelectorAll(".commands").forEach(box => {
+  const code = box.querySelector("code");
+  const copy = box.querySelector("[data-copy]");
+  const initial = copy.textContent;
+  box.querySelector(".switch").hidden = false;
+  switcher(box.querySelectorAll(".switch button"), button => {
+    code.textContent = button.dataset.code;
+    box.querySelector("small").hidden = button.textContent !== "Cursor";
+    copy.textContent = initial;
+  });
+});
+document.querySelectorAll("[data-copy]").forEach(copy => {
+  const code = copy.parentElement.querySelector("[data-content]");
+  const initial = copy.textContent;
+  copy.hidden = false;
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      copy.textContent = copy.dataset.done;
+      setTimeout(() => { copy.textContent = initial; }, 1800);
+    } catch {
+      // On HTTP mobile previews the Clipboard API may be unavailable.
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+    }
+  };
+});
+
+// One seekable timeline for the responsive demo and the silent film export.
+// All text comes from the page. No account, microphone or live call is involved.
+document.querySelectorAll("#demo").forEach(figure => {
+  const get = selector => figure.querySelector(selector);
+  const toggle = get(".toggle"), seek = get("input");
+  const prompt = get(".input span:last-child"), reply = get(".reply"), result = get(".result");
+  const ring = get(".ring"), status = get(".contact small span"), tool = get(".tool");
+  const lines = [...figure.querySelectorAll(".exchange p")];
+  const levels = [...figure.querySelectorAll(".signal i")];
+  const data = new Map([prompt, reply, result, status].map(el => [el, el.textContent]));
+  const duration = Number(seek.max);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let time = 0, previous = 0, frame = 0, visible = false, playing = !reduced;
+  // The background's own clock: it never goes back, so a new round doesn't make it jump.
+  let drift = 0;
+  const clock = t => "0:" + String(Math.floor(t)).padStart(2, "0");
+  function type(el, start, length) {
+    const text = data.get(el);
+    const part = text.slice(0, Math.round(text.length * Math.max(0, (time - start) / length)));
+    if (el.textContent !== part) el.textContent = part;
+  }
+  const silk = get(".silk");
+  const ramp = (start, length) => Math.min(1, Math.max(0, (time - start) / length));
+  const ease = x => 1 - Math.pow(1 - x, 3);
+  function draw(t) {
+    time = Math.min(duration, Math.max(0, t));
+    if (!reduced) {
+      silk.style.transform = `translate3d(${4 * Math.sin(drift * .53)}%,${3 * Math.cos(drift * .7)}%,0) rotate(${drift * .85}deg)`;
+    }
+    type(prompt, .04, .86);
+    prompt.classList.toggle("typing", time < 1.13);
+    reply.hidden = time < 1.13;
+    type(reply, 1.13, .46);
+    ring.hidden = time < 1.9 || time >= 9.35;
+    if (!ring.hidden) {
+      const progress = reduced ? 1 : ease(ramp(1.9, .42)) * (1 - ramp(9.05, .3) ** 2);
+      ring.style.transform = `translateY(${(1-progress)*15}px) scale(${.94+.06*progress})`;
+      ring.style.opacity = progress;
+      status.textContent = time < 2.9 ? data.get(status) : clock(time - 2.9);
+      lines.forEach((line, i) => {
+        const start = [2.9, 4.15, 6.96][i];
+        const amount = reduced ? Number(time >= start) : ease(ramp(start, .36));
+        line.style.gridTemplateRows = amount + "fr";
+        line.style.marginTop = (amount * 10) + "px";
+        line.style.opacity = amount;
+        line.style.transform = `translateY(${(1-amount)*7}px)`;
+        line.style.visibility = amount ? "visible" : "hidden";
+      });
+      levels.forEach((bar, i) => {
+        const wave = Math.sin(time * 8 + i * 2.3) ** 2;
+        bar.style.transform = `scaleY(${reduced ? .6 : .2 + wave * (time < 2.9 ? .32 : .8)})`;
+      });
+    }
+    tool.hidden = time < 9.35;
+    tool.classList.add("done");
+    tool.style.opacity = reduced ? 1 : ease(ramp(9.35, .3));
+    result.hidden = time < 9.56;
+    type(result, 9.56, .58);
+    seek.value = time;
+    seek.style.setProperty("--played", 100 * time / duration + "%");
+    get("time").textContent = clock(time) + " / " + clock(duration);
+  }
+  function tick(now) {
+    if (previous) {
+      const step = Math.min(now - previous, 100) / 1000;
+      drift += step;
+      draw(time + step);
+    }
+    previous = now;
+    if (time >= duration) {
+      if (reduced) { playing = false; update(); } else hold();
+    } else frame = requestAnimationFrame(tick);
+  }
+  // At the end, the last image stays 5 seconds, then the demo starts again (while it plays and
+  // is on screen; a pause or another tab stops the wait).
+  let again = 0;
+  function hold() {
+    clearTimeout(again);
+    again = setTimeout(() => {
+      // The last image fades away, the window empties, and the next round fades in.
+      const shell = get(".shell"), ease = "cubic-bezier(.2,.75,.2,1)";
+      const out = shell.animate([{opacity: 1, transform: "none"}, {opacity: 0, transform: "translateY(-10px)"}],
+        {duration: 420, easing: "ease-in", fill: "forwards"});
+      out.onfinish = () => {
+        draw(0);
+        const inn = shell.animate([{opacity: 0, transform: "translateY(10px)"}, {opacity: 1, transform: "none"}],
+          {duration: 520, easing: ease, fill: "both"});
+        inn.onfinish = () => { out.cancel(); inn.cancel(); };
+        setTimeout(update, 180);
+      };
+    }, 5000);
+  }
+  function update() {
+    cancelAnimationFrame(frame);
+    clearTimeout(again);
+    previous = 0;
+    toggle.classList.toggle("playing", playing);
+    toggle.setAttribute("aria-label", playing ? toggle.dataset.pause : toggle.dataset.play);
+    if (visible && playing && !document.hidden) {
+      if (time >= duration) hold(); else frame = requestAnimationFrame(tick);
     }
   }
+  toggle.onclick = () => {
+    if (time >= duration) draw(0);
+    playing = !playing;
+    update();
+  };
+  get(".restart").onclick = () => { draw(0); playing = true; update(); };
+  seek.oninput = () => { draw(Number(seek.value)); previous = 0; };
+  document.addEventListener("visibilitychange", update);
+  get(".playback").hidden = false;
+  figure.classList.add("ready");
+  draw(reduced ? 8 : 0);
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting && entry.intersectionRatio >= .3;
+    update();
+  }, {threshold: [0, .3]}).observe(figure);
+});
 
-  // One pass per frame while the page scrolls: words light up, the steps' line runs down, the
-  // bar gets its line. Reads first, then writes. (Nothing that moves with the page itself: Chrome
-  // scrolls on its own thread, and a script-moved element would trail it by a frame and shake.)
-  var bar = document.querySelector(".bar");
-  var hero = document.querySelector(".hero-device");
-  var stepList = document.querySelector(".steps");
-  var lits = [];
-  document.querySelectorAll(".lit").forEach(function (el) {
-    var ws = el.querySelectorAll(".lw");
-    if (ws.length) lits.push({ el: el, words: ws, top: el.getAttribute("data-lit") === "top", count: -1 });
-  });
-  var frame = function () {
-    var vh = window.innerHeight, y = window.scrollY;
-    var atEnd = y + vh >= document.documentElement.scrollHeight - 4;
-    var counts = lits.map(function (l) {
-      var p;
-      if (still) p = 1;
-      else if (l.top) p = y / (vh * 0.3);
-      else {
-        var r = l.el.getBoundingClientRect(), from = vh * 0.88, to = vh * 0.38;
-        if (r.top > vh || r.bottom < 0) return r.top > vh ? 0 : l.words.length;
-        p = (from - r.top) / (from - to + r.height);
-        if (atEnd) p = 1;
-      }
-      return Math.round(Math.max(0, Math.min(1, p)) * l.words.length);
-    });
-    var stepP = null;
-    if (stepList && !still) {
-      var sr = stepList.getBoundingClientRect();
-      stepP = Math.max(0, Math.min(1, (vh * 0.5 - sr.top) / sr.height));
+// Reveal each section once. Keep the static layout available without scripting.
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const appear = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting) continue;
+      appear.unobserve(target);
+      if (target.getBoundingClientRect().top < 0) continue;
+      target.animate([{opacity:0, transform:"translateY(22px)"}, {opacity:1, transform:"none"}],
+        {duration:580, easing:"cubic-bezier(.2,.75,.2,1)"});
     }
-    lits.forEach(function (l, i) {
-      if (counts[i] === l.count) return;
-      l.words.forEach(function (w, j) { w.classList.toggle("on", j < counts[i]); });
-      l.count = counts[i];
-    });
-    if (stepP !== null) stepList.style.setProperty("--p", stepP.toFixed(4));
-    if (bar) bar.classList.toggle("moved", y > 8);
-  };
-  var queued = false;
-  var onScroll = function () {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(function () { queued = false; frame(); });
-  };
-  window.addEventListener("scroll", onScroll, { passive: true });
-  window.addEventListener("resize", onScroll, { passive: true });
-  frame();
+  }, {rootMargin:"0px 0px 24px"});
+  document.querySelectorAll(".section:not(.pitch),.networks,.doc article").forEach(el => appear.observe(el));
+}
 
-  // The scrolling itself is the browser's own: it already smooths each notch of a wheel on its
-  // own thread, which no script can match (a script that takes the wheel over makes Chrome wait
-  // for it, and mixes badly with wheels that send uneven steps). Only the effects above ease.
-
-  // The hero phone leans a little towards the mouse (not on touch screens).
-  if (hero && !still && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
-    setTimeout(function () { hero.classList.add("settled"); }, 1800);
-    var heroBox = document.querySelector(".hero");
-    var leaning = false, lx = 0, ly = 0;
-    heroBox.addEventListener("pointermove", function (ev) {
-      lx = ev.clientX / window.innerWidth - 0.5;
-      ly = ev.clientY / window.innerHeight - 0.5;
-      if (leaning) return;
-      leaning = true;
-      requestAnimationFrame(function () {
-        hero.style.setProperty("--ry", (lx * 10).toFixed(2) + "deg");
-        hero.style.setProperty("--rx", (-ly * 6).toFixed(2) + "deg");
-        leaning = false;
+// The demo's assistant, named in turn (Claude, Codex, Cursor…): title, window and call together.
+// A name is shown only where it fits: one that would add a line to a title on this screen is
+// skipped. The word's box follows each name's width, so the line never jumps.
+{
+  const spots = [...document.querySelectorAll("[data-agents]")];
+  const names = spots.length ? spots[0].dataset.agents.split("|") : [];
+  const listOf = el => el.dataset.agents.split("|");
+  for (const el of spots) {
+    const word = document.createElement("span");
+    word.className = "agent-word";
+    word.textContent = el.textContent;
+    el.replaceChildren(word);
+  }
+  const titles = [...new Set(spots.map(el => el.closest("h1,h2")).filter(Boolean))];
+  let usable = names.map((_, i) => i);
+  const fit = () => {
+    const keep = [];
+    names.forEach((_, i) => {
+      const ok = titles.every(t => {
+        const el = t.querySelector("[data-agents]"), w = el.firstChild, was = w.textContent;
+        el.style.width = "";
+        const lines = () => Math.round(t.getBoundingClientRect().height);
+        w.textContent = listOf(el)[0]; const base = lines();
+        w.textContent = listOf(el)[i]; const now = lines();
+        w.textContent = was;
+        return now <= base;
       });
+      if (ok) keep.push(i);
     });
-    heroBox.addEventListener("pointerleave", function () {
-      hero.style.setProperty("--ry", "0deg");
-      hero.style.setProperty("--rx", "0deg");
-    });
-  }
-
-  // The menu's highlight: on the current page, sliding to the link under the pointer.
-  var pill = document.querySelector(".pill");
-  if (pill) {
-    var mark = document.createElement("span");
-    mark.className = "mark";
-    pill.insertBefore(mark, pill.firstChild);
-    var current = pill.querySelector('a[aria-current="page"]');
-    var put = function (a) {
-      pill.querySelectorAll("a").forEach(function (x) { x.classList.toggle("under", x === a); });
-      if (!a || !a.offsetWidth) { pill.classList.remove("marked"); return; }
-      mark.style.width = a.offsetWidth + "px";
-      mark.style.transform = "translateX(" + a.offsetLeft + "px)";
-      pill.classList.add("marked");
-    };
-    put(current);
-    pill.querySelectorAll("a").forEach(function (a) {
-      a.addEventListener("pointerenter", function (ev) { if (ev.pointerType === "mouse") put(a); });
-    });
-    pill.addEventListener("pointerleave", function () { put(current); });
-    window.addEventListener("resize", function () { put(current); });
-  }
-
-  // The networks light up one after another, only while they are on screen.
-  var names = document.querySelectorAll(".names li");
-  if (names.length && !still && "IntersectionObserver" in window) {
-    var turn = 0, timer = null;
-    var next = function () {
-      names.forEach(function (li, i) { li.classList.toggle("on", i === turn % names.length); });
-      turn++;
-    };
-    new IntersectionObserver(function (entries) {
-      if (entries[0].isIntersecting) { if (!timer) { next(); timer = setInterval(next, 1100); } }
-      else if (timer) { clearInterval(timer); timer = null; }
-    }).observe(names[0].parentNode);
-  }
-
-  // The FAQ opens and closes at its own height, instead of jumping.
-  document.querySelectorAll("details").forEach(function (d) {
-    var summary = d.querySelector("summary");
-    var body = d.querySelector("summary + div");
-    if (!summary || !body || still || !body.animate) return;
-    summary.addEventListener("click", function (ev) {
-      ev.preventDefault();
-      if (d.dataset.moving) return;
-      d.dataset.moving = "1";
-      if (d.open) {
-        var h = body.offsetHeight;
-        var close = body.animate([{ height: h + "px", opacity: 1 }, { height: "0px", opacity: 0 }], { duration: 280, easing: "cubic-bezier(0.2,0.7,0.2,1)" });
-        close.onfinish = function () { d.open = false; delete d.dataset.moving; };
-      } else {
-        d.open = true;
-        var full = body.offsetHeight;
-        var open = body.animate([{ height: "0px", opacity: 0 }, { height: full + "px", opacity: 1 }], { duration: 360, easing: "cubic-bezier(0.2,0.7,0.2,1)" });
-        open.onfinish = function () { delete d.dataset.moving; };
-      }
-    });
-  });
-
-  // Docs pages: the side list follows the question being read.
-  var links = document.querySelectorAll(".side a");
-  if (links.length && "IntersectionObserver" in window) {
-    var byId = {};
-    links.forEach(function (a) { byId[a.getAttribute("href").slice(1)] = a; });
-    var reading = new IntersectionObserver(function (entries) {
-      entries.forEach(function (en) {
-        if (!en.isIntersecting) return;
-        links.forEach(function (a) { a.classList.remove("here"); });
-        var a = byId[en.target.id];
-        if (a) a.classList.add("here");
+    usable = keep.length ? keep : [0];
+  };
+  fit();
+  addEventListener("resize", () => { fit(); spots.forEach(el => el.style.width = ""); });
+  const widthOf = (el, text) => {
+    const probe = el.firstChild.cloneNode();
+    probe.textContent = text;
+    probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";
+    el.appendChild(probe);
+    const w = probe.getBoundingClientRect().width;
+    probe.remove();
+    return w;
+  };
+  if (spots.length > 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    let at = 0;
+    const ease = "cubic-bezier(.2,.75,.2,1)";
+    setInterval(() => {
+      if (document.hidden || usable.length < 2) return;
+      at = (at + 1) % usable.length;
+      const i = usable[at];
+      spots.forEach(el => {
+        const word = el.firstChild, next = listOf(el)[i % listOf(el).length];
+        const from = el.getBoundingClientRect().width, to = widthOf(el, next);
+        el.style.width = from + "px";
+        const out = word.animate([{opacity: 1, transform: "none"}, {opacity: 0, transform: "translateY(-.32em)"}],
+          {duration: 220, easing: "ease-in", fill: "forwards"});
+        out.onfinish = () => {
+          word.textContent = next;
+          el.animate([{width: from + "px"}, {width: to + "px"}], {duration: 380, easing: ease}).onfinish = () => { el.style.width = ""; };
+          el.style.width = to + "px";
+          const inn = word.animate([{opacity: 0, transform: "translateY(.38em)"}, {opacity: 1, transform: "none"}],
+            {duration: 420, delay: 60, easing: ease, fill: "both"});
+          inn.onfinish = () => { out.cancel(); inn.cancel(); };
+        };
       });
-    }, { rootMargin: "-20% 0px -70% 0px" });
-    document.querySelectorAll(".doc article[id]").forEach(function (art) { reading.observe(art); });
+    }, 2800);
   }
-
-  root.classList.add("motion-ready");
-})();
+}

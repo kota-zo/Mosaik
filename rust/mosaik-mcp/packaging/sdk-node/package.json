@@ -8,6 +8,6 @@
   "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" } },
   "files": ["index.js", "index.d.ts", "README.md"],
   "engines": { "node": ">=18" },
-  "license": "SEE LICENSE IN ../../LICENSE.md",
+  "license": "PolyForm-Strict-1.0.0",
   "private": true
 }

@@ -146,3 +146,9 @@ The fastest set-up: Deepgram for the speech to text (live), a fast model (Groq, 
 Claude Haiku, Gemini Flash), and the system's voice or a cloud one. The local speech to text keeps
 the sound on the computer, at the cost of time on a modest processor (several seconds a turn on a
 4-core laptop from 2018).
+
+With a single free key, Gemini does all three: `voice set` with `gemini` for `speech_to_text`,
+`text_to_speech` and `ai` (key in `GEMINI_API_KEY` or `GOOGLE_API_KEY`, from
+aistudio.google.com/apikey). Measured on its free tier: about 1 to 2 s to transcribe a turn,
+0.4 to 1 s for `gemini-3.1-flash-lite` to start answering, 0.5 s to the voice's first sound. Its
+larger models are often overloaded on the free tier: the lite ones suit calls.

@@ -19,6 +19,7 @@ Mosaik is an independent app for Android, Windows and Linux (not affiliated with
 - [Privacy](https://kota-zo.github.io/Mosaik/privacy/): how data is handled
 - [Compare](https://kota-zo.github.io/Mosaik/compare/): Mosaik, Beeper and Chesly side by side
 - [For AI agents](https://kota-zo.github.io/Mosaik/mcp/): mosaik-mcp, an MCP server giving AI assistants the user's messaging apps
+- [Mosaik MCP guide](https://kota-zo.github.io/Mosaik/mcp/docs/): everything mosaik-mcp can do (plain text: https://kota-zo.github.io/Mosaik/mcp/docs.md)
 - [Accueil (français)](https://kota-zo.github.io/Mosaik/fr/)
 - [Questions (français)](https://kota-zo.github.io/Mosaik/fr/faq/)
 - [mosaik-mcp (Français)](https://kota-zo.github.io/Mosaik/fr/mcp/)
@@ -39,7 +40,7 @@ WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok. 
 
 ### Is Mosaik free?
 
-Yes. The free version has every network, one account per network and no ads. Optional plans add features: Plus ($5.99 a month or $49 a year), Premium ($9.99 a month or $89 a year) and Extra Privacy ($12.99 a month or $119 a year). Prices are in euros in the euro area and in Swiss francs in Switzerland.
+Yes. One account per network is free, without ads. The app shows local prices for Plus, Premium and Extra Privacy before checkout.
 
 ### Can Mosaik read my messages?
 

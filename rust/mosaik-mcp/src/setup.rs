@@ -379,11 +379,12 @@ pub fn run(data: &Path, auto: bool, login: &dyn Fn(&str, &str) -> i32) -> i32 {
             &format!("\n{}", i18n::t("Voices for calls and voice notes")),
             &[
                 ("local", i18n::t("on this computer (free; a 60 MB model downloads when first needed)")),
+                ("gemini", i18n::t("Gemini: listening, voice and answers with one Google AI Studio key (free tier)")),
                 ("openai", i18n::t("OpenAI or a compatible API (your key)")),
                 ("elevenlabs", i18n::t("ElevenLabs natural voice, with listening on this computer (your key)")),
                 ("later", i18n::t("decide later")),
             ],
-            3,
+            4,
         );
         let mut s = crate::voice::Settings::load(data);
         match voice.as_str() {
@@ -394,6 +395,16 @@ pub fn run(data: &Path, auto: bool, login: &dyn Fn(&str, &str) -> i32) -> i32 {
                 for p in [&mut s.speech_to_text, &mut s.text_to_speech] {
                     p.provider = "openai".into();
                     p.base_url = base.clone();
+                    if !key.is_empty() {
+                        p.api_key = key.clone();
+                    }
+                }
+            }
+            "gemini" => {
+                print!("{} ", i18n::t("Gemini API key, from aistudio.google.com/apikey (leave empty to use GEMINI_API_KEY or GOOGLE_API_KEY):"));
+                let key = read_secret().unwrap_or_default().trim().to_string();
+                for p in [&mut s.speech_to_text, &mut s.text_to_speech, &mut s.ai] {
+                    *p = crate::voice::Provider { provider: "gemini".into(), ..Default::default() };
                     if !key.is_empty() {
                         p.api_key = key.clone();
                     }

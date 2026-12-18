@@ -2,6 +2,7 @@
 name = "mosaik-mcp"
 version = "0.1.0"
 edition = "2024"
+license = "PolyForm-Strict-1.0.0"
 publish = false
 description = "Mosaik's messaging networks for AI agents: an MCP server (stdio) and a small CLI around the omnicore engine"
 # Licence: PolyForm Strict 1.0.0 (LICENSE at the repository root). Same rule as the engine:

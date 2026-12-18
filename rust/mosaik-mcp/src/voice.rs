@@ -27,9 +27,10 @@ use crate::core::Core;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 pub struct Provider {
-    /// Speech to text: local, openai, groq, mistral, together, fireworks, deepgram, google,
-    /// elevenlabs, azure or compatible. Text to speech: system, openai, elevenlabs, google,
-    /// deepgram, azure or compatible. The thinking model (ai): openai, anthropic, google, mistral,
+    /// Speech to text: local, openai, groq, mistral, together, fireworks, gemini, deepgram,
+    /// google (Cloud), elevenlabs, azure or compatible. Text to speech: system, openai, gemini,
+    /// elevenlabs, cartesia, google (Cloud), deepgram, azure or compatible. The thinking model (ai):
+    /// openai, anthropic, gemini, google, mistral,
     /// groq, openrouter, deepseek, xai, together, fireworks, ollama, compatible, or off.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub provider: String,
@@ -98,6 +99,8 @@ impl Provider {
             "deepgram" if self.base_url.is_empty() => "api.deepgram.com".into(),
             // Speech goes to Cloud's own hosts, the model to Gemini's: all under googleapis.com.
             "google" => "speech.googleapis.com".into(),
+            "gemini" => "generativelanguage.googleapis.com".into(),
+            "cartesia" => "api.cartesia.ai".into(),
             "azure" => format!("{}.stt.speech.microsoft.com", if self.region.is_empty() { "region" } else { &self.region }),
             _ => host(&self.base()),
         }
@@ -118,7 +121,7 @@ impl Provider {
         }
         let vars: Vec<&str> = if !self.api_key_env.is_empty() {
             vec![self.api_key_env.as_str()]
-        } else if self.provider == "google" {
+        } else if self.provider == "google" || self.provider == "gemini" {
             vec!["GOOGLE_API_KEY", "GEMINI_API_KEY"]
         } else {
             match crate::providers::preset(&self.provider).map(|p| p.env).filter(|e| !e.is_empty()) {
@@ -145,6 +148,14 @@ impl Provider {
         }
         if moved && o.api_key_env.is_empty() {
             self.api_key_env.clear();
+        }
+        // Another service: the address, model, voice and region of the old one don't fit it.
+        if !o.provider.is_empty() && o.provider != self.provider {
+            for (mine, given) in [(&mut self.base_url, &o.base_url), (&mut self.model, &o.model), (&mut self.voice, &o.voice), (&mut self.region, &o.region)] {
+                if given.is_empty() {
+                    mine.clear();
+                }
+            }
         }
         let set = |mine: &mut String, theirs: String| {
             if theirs == "-" {
@@ -433,7 +444,7 @@ pub fn transcribe(core: &Core, calls: &Calls, audio: Audio, language: &str) -> R
         };
         let call = p.call(&s.trusted_env, |x| x.stt_model);
         // Services that take raw speech only: the file decoded here first.
-        let native = matches!(call.service, "deepgram" | "google" | "azure");
+        let native = matches!(call.service, "deepgram" | "gemini" | "google" | "azure");
         let pcm = if native { match audio_kind(&bytes, &name) {
             Some(path) => {
                 let r = decode_file(&path);
@@ -675,6 +686,19 @@ mod tests {
         let mut a = Provider { model: "x".into(), ..Default::default() };
         a.merge(Provider { model: "-".into(), voice: "nova".into(), ..Default::default() });
         assert!(a.model.is_empty() && a.voice == "nova");
+    }
+
+    /// Moving to another service leaves the old one's address and model behind (a local
+    /// server's address kept for Gemini sent nothing to Google).
+    #[test]
+    fn another_service_starts_clean() {
+        let mut a = Provider { provider: "compatible".into(), base_url: "http://127.0.0.1:8080/v1".into(), model: "local".into(), ..Default::default() };
+        a.merge(Provider { provider: "google".into(), ..Default::default() });
+        assert!(a.base_url.is_empty() && a.model.is_empty() && a.base().starts_with("https://generativelanguage"));
+        a.merge(Provider { provider: "groq".into(), model: "llama".into(), ..Default::default() });
+        assert_eq!(a.model, "llama");
+        a.merge(Provider { model: "other".into(), ..Default::default() });
+        assert_eq!((a.provider.as_str(), a.model.as_str()), ("groq", "other"));
     }
 }
 

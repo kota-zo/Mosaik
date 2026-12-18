@@ -4,6 +4,9 @@
 agents.** One MCP server, one binary, no cloud: it links this computer to your accounts as a
 device, the way the [Mosaik](https://github.com/kota-zo/Mosaik) app does, with the same engine.
 
+New here? [The guide](docs/guide.md) says everything it can do, in plain words (also on
+[the site](https://kota-zo.github.io/Mosaik/mcp/docs/)). This README is the full reference.
+
 ```bash
 npx -y mosaik-mcp setup      # finds your AI apps (Claude Code, Claude Desktop, Codex, Cursor, Windsurf) and adds Mosaik
 ```
@@ -559,15 +562,20 @@ is really there. The voices are piper's models trained on SIWIS (French) and Lib
 ## Your own keys: speech, voices and a model that answers
 
 Any service you already pay for plugs in by its name, its key read from its usual variable (or
-`--key-env`), its default model changeable with `--model`:
+`--key-env`), its default model changeable with `--model`. One Gemini key (free at aistudio.google.com/apikey) covers all three: listening,
+voice and answers. `google` is Google Cloud (Speech-to-Text, Text-to-Speech), which needs a
+billed Cloud project:
 
 | What | Services |
 |---|---|
-| Speech to text (`stt`) | `local` (whisper here), `openai`, `groq`, `mistral` (Voxtral), `together`, `fireworks`, `deepgram`, `google` (Cloud Speech), `elevenlabs` (Scribe), `azure` (`--region`), `compatible` (`--base-url`) |
-| Text to speech (`tts`) | `system` (this computer), `openai`, `elevenlabs`, `google` (Cloud TTS), `deepgram` (Aura), `azure`, `compatible` |
-| A model that answers (`ai`) | `openai`, `anthropic`, `google` (Gemini), `mistral`, `groq`, `openrouter`, `deepseek`, `xai`, `together`, `fireworks`, `ollama` (on this computer), `compatible`, `off` |
+| Speech to text (`stt`) | `local` (whisper here), `openai`, `groq`, `mistral` (Voxtral), `together`, `fireworks`, `gemini`, `deepgram`, `google` (Cloud Speech), `elevenlabs` (Scribe), `azure` (`--region`), `compatible` (`--base-url`) |
+| Text to speech (`tts`) | `system` (this computer), `openai`, `gemini`, `elevenlabs`, `cartesia` (`--voice <id>`), `mistral` (Voxtral, `--voice <voice_id>`), `groq` (Orpheus, English), `google` (Cloud TTS), `deepgram` (Aura), `azure`, `compatible` |
+| A model that answers (`ai`) | `openai`, `anthropic`, `gemini`, `mistral`, `groq`, `openrouter`, `deepseek`, `xai`, `together`, `fireworks`, `ollama` (on this computer), `compatible`, `off` |
 
 ```bash
+mosaik-mcp voice set stt gemini              # GEMINI_API_KEY or GOOGLE_API_KEY (aistudio.google.com/apikey, free tier)
+mosaik-mcp voice set tts gemini              # the same key: Gemini's voices (Kore by default, --voice Puck…)
+mosaik-mcp voice set ai gemini               # and the model that answers
 mosaik-mcp voice set stt deepgram            # DEEPGRAM_API_KEY
 mosaik-mcp voice set tts google --voice fr-FR-Neural2-A   # GOOGLE_API_KEY
 mosaik-mcp voice set ai anthropic            # ANTHROPIC_API_KEY

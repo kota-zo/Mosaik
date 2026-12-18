@@ -84,8 +84,8 @@ T = {
         "desk_more": "Other formats",
         "desk_soon": "Available very soon.",
         "desk_apple": "iPhone and Mac: coming soon.",
-        "story_title": "Everything your apps do.",
-        "story_sub": "In one place, for every network.",
+        "story_title": "Explore Mosaik.",
+        "story_sub": "Choose a feature to preview it.",
         "story": [
             ("One inbox", "Every chat from every network in one list. Filter by network, sort into folders, and search all your messages at once.", "inbox"),
             ("More than messages", "Voice and video calls, voice messages, Snaps, stories and reels. What each network does, without leaving Mosaik.", "chat"),
@@ -107,11 +107,11 @@ T = {
         "plans_title": "Free, with optional plans",
         "plans": [
             ("Free", "Every network, chats, calls and search, one account per network, no ads."),
-            ("Plus", "$5.99 a month or $49 a year (€5.99 / €49 in the euro area, CHF 5.90 / CHF 49 in Switzerland): up to 3 accounts per network, scheduled messages, reminders, read without being seen."),
-            ("Premium", "$9.99 a month or $89 a year (€9.99 / €89, CHF 9.90 / CHF 89): unlimited accounts, full ghost mode, saving media, voice messages to text, statistics."),
-            ("Extra Privacy", "$12.99 a month or $119 a year (€12.99 / €119, CHF 12.90 / CHF 119): everything in Premium, hidden and locked chats, links and photos cleaned of trackers, no usage counts."),
+            ("Plus", "Up to 3 accounts per network, scheduled messages, reminders, read without being seen."),
+            ("Premium", "Unlimited accounts, full ghost mode, saving media, voice messages to text, statistics."),
+            ("Extra Privacy", "Everything in Premium, hidden and locked chats, links and photos cleaned of trackers, no usage counts."),
         ],
-        "plans_note": "Plans are bought inside the app. Prices may change; the app shows the current ones.",
+        "plans_note": "Prices depend on your country. Open the app to see your monthly and annual prices. MCP Pro and MCP Agent include Premium. App subscriptions do not unlock MCP features.",
         "disclaimer": (
             "Mosaik is not made by, affiliated with or endorsed by Meta, WhatsApp, Instagram, Messenger, "
             "Snap, Telegram, Discord, Signal or TikTok. Their names are only used to say which networks "
@@ -128,7 +128,7 @@ T = {
             ("Which messaging apps does Mosaik support?",
              "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal and TikTok. You can connect one or all of them."),
             ("Is Mosaik free?",
-             "Yes. The free version has every network, one account per network and no ads. Optional plans add features: Plus ($5.99 a month or $49 a year), Premium ($9.99 a month or $89 a year) and Extra Privacy ($12.99 a month or $119 a year). Prices are in euros in the euro area and in Swiss francs in Switzerland."),
+             "Yes. One account per network is free, without ads. The app shows local prices for Plus, Premium and Extra Privacy before checkout."),
             ("Can Mosaik read my messages?",
              "No. Mosaik connects to each network straight from your phone, like the network's own app. It has no messaging server: your messages never reach Mosaik, they are stored only on your phone."),
             ("Can I use several accounts of the same network?",
@@ -193,7 +193,7 @@ T = {
         "mcp_title": "Mosaik for AI agents: an MCP server for your messaging apps",
         "mcp_description": "mosaik-mcp gives ChatGPT, Cursor or any AI app that speaks MCP your WhatsApp, Telegram, Signal, Instagram, Messenger and Discord: read, search, reply, call and automate, from your own computer.",
         "mcp_install": "Install",
-        "mcp_install_text": "One command finds the AI apps on your computer (desktop assistants and coding agents such as Codex, Cursor or Windsurf) and adds Mosaik to them. Then ask your assistant to connect an account: it shows the QR code or the pairing code in the chat, and networks that sign in on their web page open a browser window where you sign in as usual.",
+        "mcp_install_text": "Setup finds your AI apps and lets you link an account in your browser. Run mosaik-mcp login to add another account.",
         "mcp_install_more": "Desktop AI apps that take MCP bundles also install it in one click from the release's .mcpb file. mosaik-mcp http also serves the same tools over HTTP (Streamable HTTP with MCP Pro, a REST API with MCP Agent) behind access tokens, on this machine only unless you choose otherwise.",
         "mcp": [
             ("What your assistant can do",
@@ -234,11 +234,11 @@ T = {
              "5 accounts, one per network.",
              "5 accounts, one per app."),
             ("Several accounts per network",
-             "Plus: 3 per network, $5.99 a month or $49 a year.",
+             "Plus, up to 3 per network. See local prices in the app.",
              "Plus: 3 per network, 10 in all, $9.99 a month or $99.99 a year.",
              "Plus: 3 of the same app, 10 in all, $9.99 a month or $99.99 a year."),
             ("Unlimited accounts",
-             "Premium: $9.99 a month or $89 a year.",
+             "Premium. See local prices in the app.",
              "Plus Plus: $49.99 a month or $499.99 a year.",
              "Plus stops at 10 accounts."),
             ("Read without being seen",
@@ -255,7 +255,7 @@ T = {
              "iPhone, iPad, Android, Mac and the web."),
         ],
         "compare_table": "Side by side",
-        "compare_note": "As each app describes itself on 8 December 2026 (sources below). Prices in US dollars; they may have changed since.",
+        "compare_note": "As each app describes itself on 8 December 2026 (sources below). Competitor prices in US dollars; they may have changed since.",
         "compare_why": "Why Mosaik",
         "compare_points": [
             ("Nobody in between",
@@ -263,7 +263,7 @@ T = {
             ("Calls included, for free",
              "Answer and make your WhatsApp, Instagram, Messenger, Telegram and Discord calls in Mosaik, with the free version."),
             ("More for free, less when you pay",
-             "All 8 networks in the free version. Several accounts per network cost $5.99 a month instead of $9.99, and unlimited accounts $9.99 instead of $49.99."),
+             "All eight networks are free with one account each. Plus allows three accounts per network and Premium removes the account limit."),
             ("Your own connection",
              "Each network sees your device and your internet connection, as with its own app, not a company's servers."),
         ],
@@ -325,8 +325,8 @@ T = {
         "desk_more": "Autres formats",
         "desk_soon": "Disponible très bientôt.",
         "desk_apple": "iPhone et Mac : bientôt.",
-        "story_title": "Tout ce que font vos apps.",
-        "story_sub": "Au même endroit, pour chaque réseau.",
+        "story_title": "Explorez Mosaik.",
+        "story_sub": "Choisissez une fonction pour voir son écran.",
         "story": [
             ("Une seule boîte", "Toutes les discussions de tous les réseaux dans une liste. Filtrez par réseau, rangez en dossiers, et cherchez dans tous vos messages à la fois.", "inbox"),
             ("Bien plus que des messages", "Appels audio et vidéo, messages vocaux, Snaps, stories et reels. Ce que fait chaque réseau, sans quitter Mosaik.", "chat"),
@@ -348,11 +348,11 @@ T = {
         "plans_title": "Gratuit, avec des offres en option",
         "plans": [
             ("Gratuit", "Tous les réseaux, discussions, appels et recherche, un compte par réseau, sans publicité."),
-            ("Plus", "5,99 € par mois ou 49 € par an (5,90 CHF ou 49 CHF en Suisse, 5,99 $ ou 49 $ ailleurs) : jusqu'à 3 comptes par réseau, messages programmés, rappels, lire sans être vu."),
-            ("Premium", "9,99 € par mois ou 89 € par an (9,90 CHF ou 89 CHF en Suisse) : comptes illimités, mode fantôme complet, enregistrement des médias, messages vocaux en texte, statistiques."),
-            ("Extra Privacy", "12,99 € par mois ou 119 € par an (12,90 CHF ou 119 CHF en Suisse) : tout Premium, discussions cachées et verrouillées, liens et photos nettoyés des traceurs, aucune statistique d'usage."),
+            ("Plus", "Jusqu'à 3 comptes par réseau, messages programmés, rappels, lire sans être vu."),
+            ("Premium", "Comptes illimités, mode fantôme complet, enregistrement des médias, messages vocaux en texte, statistiques."),
+            ("Extra Privacy", "Tout Premium, discussions cachées et verrouillées, liens et photos nettoyés des traceurs, aucune statistique d'usage."),
         ],
-        "plans_note": "Les offres s'achètent dans l'app. Les prix peuvent changer ; l'app affiche les prix actuels.",
+        "plans_note": "Les tarifs varient selon votre pays. Consultez les prix mensuels et annuels dans l’application. MCP Pro et MCP Agent incluent Premium. Les abonnements à l’application ne débloquent pas les fonctions payantes du MCP.",
         "disclaimer": (
             "Mosaik n'est ni fait par Meta, WhatsApp, Instagram, Messenger, Snap, Telegram, Discord, Signal "
             "ou TikTok, ni affilié à eux, ni approuvé par eux. Leurs noms servent seulement à dire à quels "
@@ -369,7 +369,7 @@ T = {
             ("Quelles messageries Mosaik prend-il en charge ?",
              "WhatsApp, Instagram, Messenger, Snapchat, Telegram, Discord, Signal et TikTok. Vous pouvez en connecter un seul ou tous."),
             ("Mosaik est-il gratuit ?",
-             "Oui. La version gratuite a tous les réseaux, un compte par réseau et aucune publicité. Des offres en option ajoutent des fonctions : Plus (5,99 € par mois ou 49 € par an), Premium (9,99 € par mois ou 89 € par an) et Extra Privacy (12,99 € par mois ou 119 € par an). Les prix sont en francs suisses en Suisse et en dollars hors d’Europe."),
+             "Oui. Un compte par réseau est gratuit, sans publicité. L’application affiche les tarifs de votre pays pour Plus, Premium et Extra Privacy avant tout achat."),
             ("Mosaik peut-il lire mes messages ?",
              "Non. Mosaik se connecte à chaque réseau directement depuis votre téléphone, comme l'app du réseau. Il n'a pas de serveur de messagerie : vos messages n'arrivent jamais chez Mosaik, ils ne sont enregistrés que sur votre téléphone."),
             ("Peut-on avoir plusieurs comptes du même réseau ?",
@@ -434,7 +434,7 @@ T = {
         "mcp_title": "Mosaik pour les agents IA : un serveur MCP pour vos messageries",
         "mcp_description": "mosaik-mcp donne à ChatGPT, Cursor ou toute appli d'IA qui parle MCP vos WhatsApp, Telegram, Signal, Instagram, Messenger et Discord : lire, chercher, répondre, appeler et automatiser, depuis votre propre ordinateur.",
         "mcp_install": "Installer",
-        "mcp_install_text": "Une commande trouve les applis d'IA de votre ordinateur (assistants de bureau et agents de code comme Codex, Cursor ou Windsurf) et y ajoute Mosaik. Demandez ensuite à votre assistant de connecter un compte : il affiche le QR code ou le code d'association dans la discussion, et les réseaux qui se connectent par leur page web ouvrent une fenêtre de navigateur où vous vous connectez comme d'habitude.",
+        "mcp_install_text": "La commande détecte vos assistants et propose de connecter un compte dans le navigateur. Pour en ajouter un autre, lancez mosaik-mcp login.",
         "mcp_install_more": "Les applis d'IA de bureau qui acceptent les paquets MCP l'installent aussi en un clic avec le fichier .mcpb de la version publiée. mosaik-mcp http sert aussi les mêmes outils en HTTP (Streamable HTTP avec MCP Pro, une API REST avec MCP Agent), derrière des jetons d'accès, sur cette machine seulement sauf choix contraire.",
         "mcp": [
             ("Ce que votre assistant peut faire",
@@ -475,11 +475,11 @@ T = {
              "5 comptes, un par réseau.",
              "5 comptes, un par app."),
             ("Plusieurs comptes par réseau",
-             "Plus : 3 par réseau, 5,99 $ par mois ou 49 $ par an.",
+             "Plus, jusqu’à 3 par réseau. Tarif local dans l’application.",
              "Plus : 3 par réseau, 10 en tout, 9,99 $ par mois ou 99,99 $ par an.",
              "Plus : 3 de la même app, 10 en tout, 9,99 $ par mois ou 99,99 $ par an."),
             ("Comptes illimités",
-             "Premium : 9,99 $ par mois ou 89 $ par an.",
+             "Premium. Tarif local dans l’application.",
              "Plus Plus : 49,99 $ par mois ou 499,99 $ par an.",
              "Plus s'arrête à 10 comptes."),
             ("Lire sans être vu",
@@ -496,7 +496,7 @@ T = {
              "iPhone, iPad, Android, Mac et le web."),
         ],
         "compare_table": "Côte à côte",
-        "compare_note": "Selon ce que chaque app dit d'elle-même le 8 décembre 2026 (sources plus bas). Prix en dollars américains ; ils ont pu changer depuis.",
+        "compare_note": "Selon ce que chaque app dit d'elle-même le 8 décembre 2026 (sources plus bas). Prix concurrents en dollars américains ; ils ont pu changer depuis.",
         "compare_why": "Pourquoi Mosaik",
         "compare_points": [
             ("Personne entre vous et vos réseaux",
@@ -504,7 +504,7 @@ T = {
             ("Les appels inclus, gratuitement",
              "Passez et recevez vos appels WhatsApp, Instagram, Messenger, Telegram et Discord dans Mosaik, avec la version gratuite."),
             ("Plus de gratuit, moins cher quand on paie",
-             "Les 8 réseaux dans la version gratuite. Plusieurs comptes par réseau coûtent 5,99 $ par mois au lieu de 9,99 $, et les comptes illimités 9,99 $ au lieu de 49,99 $."),
+             "Les huit réseaux sont gratuits avec un compte chacun. Plus permet trois comptes par réseau et Premium supprime cette limite."),
             ("Votre propre connexion",
              "Chaque réseau voit votre appareil et votre connexion internet, comme avec sa propre app, pas les serveurs d'une entreprise."),
         ],
@@ -517,7 +517,7 @@ T = {
     },
 }
 
-PAGES = {"home": "", "faq": "faq/", "privacy": "privacy/", "compare": "compare/", "mcp": "mcp/"}
+PAGES = {"home": "", "faq": "faq/", "privacy": "privacy/", "compare": "compare/", "mcp": "mcp/", "guide": "mcp/docs/"}
 
 # Where the comparison's facts come from (checked on 8 December 2026).
 COMPARE_SOURCES = [
@@ -538,7 +538,7 @@ LANG_NAMES = {"en": "English", "fr": "Français", "de": "Deutsch", "es": "Españ
 
 
 def langs_of(page: str) -> tuple:
-    return MCP_LANGS if page == "mcp" else SITE_LANGS
+    return MCP_LANGS if page == "mcp" else ("en",) if page == "guide" else SITE_LANGS
 
 
 def url(lang: str, page: str) -> str:
@@ -575,13 +575,14 @@ def head(t: dict, page: str, title: str, description: str, depth: int, ld: list)
 <meta property="og:title" content="{e(title)}">
 <meta property="og:description" content="{e(description)}">
 <meta property="og:url" content="{url(t['lang'], page)}">
-<meta property="og:image" content="{BASE}/assets/social-preview.png">
+<meta property="og:image" content="{BASE}/assets/social-preview.png?{stamp('social-preview.png')}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#08090a">
-<link rel="icon" href="{r}assets/icon.png" type="image/png">
-<link rel="apple-touch-icon" href="{r}assets/icon.png">
+<link rel="icon" href="{r}assets/icon.png?{stamp('icon.png')}" type="image/png">
+<link rel="preload" href="{r}assets/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="apple-touch-icon" href="{r}assets/icon.png?{stamp('icon.png')}">
 <link rel="stylesheet" href="{r}assets/style.css?{stamp('style.css')}">
-<script>document.documentElement.classList.add("js");setTimeout(function(){{if(!window.mosaikMotion)document.documentElement.classList.remove("js")}},3000)</script>
+
 {lds}
 </head>
 <body>
@@ -590,20 +591,28 @@ def head(t: dict, page: str, title: str, description: str, depth: int, ld: list)
 
 def nav(t: dict, page: str, depth: int) -> str:
     r = rel(depth)
-    other = "fr" if t["lang"] == "en" else "en"
+    languages = "".join(
+        f'<a href="{r}{"" if lang == "en" else lang + "/"}{PAGES[page]}" lang="{lang}">{name}</a>'
+        for lang, name in LANG_NAMES.items() if lang in langs_of(page) and lang != t["lang"])
     home = home_of(t, r)
+    mcp_link = r + (t["lang"] + "/" if t["lang"] != "en" else "") + "mcp/"
+    pricing = "#plans" if page == "mcp" else mcp_link + "#plans" if page == "guide" else home + "#plans"
+    install = "#setup" if page == "mcp" else mcp_link + "#setup" if page == "guide" else r + "download/"
     cur = lambda p: ' aria-current="page"' if p == page else ""
     return f"""<header class="bar">
-<a class="brand" href="{home}"><img src="{r}assets/icon.png" alt="" width="26" height="26"><span>Mosaik</span></a>
-<nav class="pill" aria-label="Mosaik">
-<a href="{home}"{cur('home')}>{e('Mosaik')}</a>
-<a href="{home}faq/"{cur('faq')}>{e(t['nav_faq'])}</a>
+<a class="brand" href="{home}"><img src="{r}assets/iris.svg" alt="" width="26" height="26"><span>Mosaik</span></a>
+<nav class="navigation" aria-label="Mosaik">
+<a href="{home}"{cur('home')}>App</a>
+<a href="{mcp_link}"{cur('mcp')}>Mosaik MCP</a>
+<a href="{r}mcp/docs/"{cur('guide')}>Docs</a>
+<a href="{pricing}">{DEMO[t['lang']]['price']}</a>
+<a href="{'#docs' if page == 'mcp' else mcp_link + '#docs' if page == 'guide' else home + 'faq/'}"{cur('faq')}>{e(t['nav_faq'])}</a>
 <a href="{home}privacy/"{cur('privacy')}>{e(t['nav_privacy'])}</a>
 </nav>
 <div class="end">
 <a class="gh" href="{REPO}" aria-label="GitHub">{GITHUB}<span>GitHub</span></a>
-<a class="get" href="{r}download/">{ARROW}<span>{e(t['get'])}</span></a>
-<a class="lang" href="{url(other, page)}" hreflang="{other}" lang="{other}" aria-label="{e(t['nav_lang'])}"><span class="long">{e(t['nav_lang'])}</span><span class="short">{other.upper()}</span></a>
+<a class="{'install' if page in ('mcp', 'guide') else 'get'}" href="{install}"><span>{e(t['mcp_install'] if page in ('mcp', 'guide') else t['get'])}</span></a>
+<details class="lang"><summary>{t['lang'].upper()} ⌄</summary><div>{languages}</div></details>
 </div>
 </header>
 """
@@ -657,11 +666,11 @@ def footer(t: dict, depth: int, page: str = "") -> str:
     # A page in more than two languages: all of them, in their own names.
     here = ' aria-current="page"'
     langs = "" if len(langs_of(page)) <= 2 else '<p class="links langs">' + "".join(
-        f'<a href="{url(l, page)}" hreflang="{l}" lang="{l}"{here if l == t["lang"] else ""}>{LANG_NAMES[l]}</a>'
+        f'<a href="{r}{'' if l == 'en' else l + '/'}{PAGES[page]}" hreflang="{l}" lang="{l}"{here if l == t["lang"] else ""}>{LANG_NAMES[l]}</a>'
         for l in langs_of(page)) + "</p>"
     return f"""<footer class="section">
 <p class="disclaimer">{e(t['disclaimer'])}</p>{langs}
-<p class="links site-links"><a href="{home_of(t, r)}faq/">{e(t['nav_faq'])}</a><a href="{home_of(t, r)}privacy/">{e(t['nav_privacy'])}</a><a href="{home_of(t, r)}compare/">{e(t['nav_compare'])}</a><a href="{r}{'' if t['lang'] == 'en' else t['lang'] + '/'}mcp/">{e(t['nav_mcp'])}</a><a href="{url('fr' if t['lang'] == 'en' else 'en', 'home')}" lang="{'fr' if t['lang'] == 'en' else 'en'}">{e(t['nav_lang'])}</a></p>
+<p class="links site-links"><a href="{home_of(t, r)}faq/">{e(t['nav_faq'])}</a><a href="{home_of(t, r)}privacy/">{e(t['nav_privacy'])}</a><a href="{home_of(t, r)}compare/">{e(t['nav_compare'])}</a><a href="{r}{'' if t['lang'] == 'en' else t['lang'] + '/'}mcp/">{e(t['nav_mcp'])}</a><a href="{r}mcp/docs/">Mosaik MCP docs</a><a href="{r}{'fr/' if t['lang'] == 'en' else ''}" lang="{'fr' if t['lang'] == 'en' else 'en'}">{e(t['nav_lang'])}</a></p>
 <p class="links"><a href="{REPO}">GitHub</a><a href="{DISCORD}">Discord</a><a href="{SPONSORS}">GitHub Sponsors</a><a href="{REPO}/blob/main/LICENSE">{e(t['footer_licence'])}</a><a href="{TERMS}">{e(t['footer_terms'])}</a><a href="{PRIVACY}">{e(t['privacy_link'])}</a><a href="{LEGAL}" rel="nofollow">{e(t['footer_legal'])}</a></p>
 </footer>
 </div>
@@ -679,7 +688,7 @@ def app_ld(t: dict) -> dict:
         "name": "Mosaik",
         "description": t["description"],
         "url": url(t["lang"], "home"),
-        "image": f"{BASE}/assets/icon.png",
+        "image": f"{BASE}/assets/icon.png?{stamp('icon.png')}",
         "screenshot": [f"{BASE}/assets/screens/{n}.png" for n, _ in SCREENS],
         "operatingSystem": "Android 10 or newer",
         "applicationCategory": "CommunicationApplication",
@@ -688,12 +697,7 @@ def app_ld(t: dict) -> dict:
         "softwareHelp": url(t["lang"], "faq"),
         "license": f"{REPO}/blob/main/LICENSE",
         "privacyPolicy": PRIVACY,
-        "offers": [
-            {"@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "USD"},
-            {"@type": "Offer", "name": "Plus", "price": "5.99", "priceCurrency": "USD"},
-            {"@type": "Offer", "name": "Premium", "price": "9.99", "priceCurrency": "USD"},
-            {"@type": "Offer", "name": "Extra Privacy", "price": "12.99", "priceCurrency": "USD"},
-        ],
+        "offers": [{"@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "USD"}],
     }
 
 
@@ -716,7 +720,7 @@ def caption(t: dict, name: str) -> str:
 def device(t: dict, depth: int, names: list, cls: str = "") -> str:
     r = rel(depth)
     imgs = "".join(
-        f'<img src="{r}assets/screens/{n}.webp" alt="{e(caption(t, n))}" width="{SCREEN_W}" height="{SCREEN_H}" decoding="async" data-screen="{n}"{" class=\"on\"" if i == 0 else ""}{"" if i == 0 else " loading=\"lazy\""}>'
+        f'<img src="{r}assets/screens/{n}.webp?{stamp(f'screens/{n}.webp')}" alt="{e(caption(t, n))}" width="{SCREEN_W}" height="{SCREEN_H}" decoding="async" data-screen="{n}"{" class=\"on\"" if i == 0 else ""}{"" if i == 0 else " loading=\"lazy\""}>'
         for i, n in enumerate(names)
     )
     return f'<div class="device {cls}"><div class="glass">{imgs}</div></div>'
@@ -724,12 +728,15 @@ def device(t: dict, depth: int, names: list, cls: str = "") -> str:
 
 def video(t: dict, depth: int) -> str:
     r = rel(depth)
-    if not (OUT / "assets" / "video" / "mosaik.mp4").exists():
+    suffix = "-fr" if t["lang"] == "fr" else ""
+    clip = f"video/mosaik{suffix}.mp4"
+    cover = f"video/poster{suffix}.jpg"
+    if not (OUT / "assets" / clip).exists():
         return ""
-    poster = f' poster="{r}assets/video/poster.jpg"' if (OUT / "assets" / "video" / "poster.jpg").exists() else ""
+    poster = f' poster="{r}assets/{cover}?{stamp(cover)}"' if (OUT / "assets" / cover).exists() else ""
     return f"""<section class="section video" aria-labelledby="video-title">
-<h2 id="video-title" class="title reveal">{e(t['video_title'])}</h2>
-<div class="frame reveal"><video controls muted playsinline preload="none"{poster}><source src="{r}assets/video/mosaik.mp4" type="video/mp4"></video></div>
+<h2 id="video-title" class="title">{e(t['video_title'])}</h2>
+<div class="frame reveal"><video controls muted playsinline preload="none"{poster}><source src="{r}assets/{clip}?{stamp(clip)}" type="video/mp4"></video></div>
 </section>
 """
 
@@ -737,42 +744,51 @@ def video(t: dict, depth: int) -> str:
 def home(t: dict) -> str:
     depth = 0 if t["lang"] == "en" else 1
     home_url = rel(depth) if t["lang"] == "en" else f"{rel(depth)}fr/"
-    nets = "".join(f"<li>{e(n)}</li>" for n in NETWORKS)
-    steps = "".join(
-        f'<li class="step" data-screen="{n}"><div class="mini"><img src="{rel(depth)}assets/screens/{n}.webp" alt="" width="{SCREEN_W}" height="{SCREEN_H}" loading="lazy" decoding="async"></div><span class="num">0{i + 1}</span><h3>{e(a)}</h3><p>{e(b)}</p></li>'
-        for i, (a, b, n) in enumerate(t["story"])
-    )
+
+    labels = ("Boîte", "Médias", "Comptes", "Fantôme") if t["lang"] == "fr" else ("Inbox", "Media", "Accounts", "Ghost")
+    steps, captions = [], []
+    for i, (title, description, name) in enumerate(t["story"]):
+        steps.append(f'<button type="button" data-view="{name}" aria-pressed="{str(i == 0).lower()}" aria-controls="feature-{name}">{labels[i]}</button>')
+        captions.append(f'<div id="feature-{name}" aria-hidden="{str(i != 0).lower()}"><h3>{e(title)}</h3><p>{e(description)}</p></div>')
+    fr = t["lang"] == "fr"
+    intro = ("Huit messageries réunies sur Android, Windows et Linux. Un compte par réseau gratuit, sans publicité." if fr else
+             "Eight messaging apps together on Android, Windows and Linux. One account per network, free and ad-free.")
+    preview = "".join(device(t, depth, [n]) for n in ["accounts", "inbox", "ghost-mode"])
     facts = "".join(f'<li class="reveal"><h3>{e(a)}</h3><p>{e(b)}</p></li>' for a, b in t["facts"])
     plans = "".join(f'<li class="reveal"><h3>{e(a)}</h3><p>{e(b)}</p></li>' for a, b in t["plans"])
     faq_short = "".join(f"<details class=\"reveal\"><summary>{e(q)}</summary><div><p>{e(a)}</p></div></details>" for q, a in t["faq"][:6])
-    words = lambda text, dim: "".join(f'<span class="w{" dim lw" if dim else ""}">{e(w)}</span> ' for w in text.split())
-    # Words that light up one after another as the page scrolls (grey without the script).
-    lit = lambda text: '<span class="dim">' + " ".join(f'<span class="lw">{e(w)}</span>' for w in text.split()) + "</span>"
+    lit = lambda text: f'<span class="dim">{e(text)}</span>'
     return (
         head(t, "home", t["title"], t["description"], depth, [app_ld(t), faq_ld(t)])
         + '<div class="page-frame">\n'
         + nav(t, "home", depth)
         + f"""<main>
 <section class="hero">
-<p class="eyebrow reveal">{e(t['eyebrow'])}</p>
-<h1 class="headline lit" data-lit="top">{words(t['head_a'], False)}<span class="keep">{words(t['head_b'], True).rstrip()}</span></h1>
-<p class="lead reveal">{e(t['lead'])}</p>
-<div class="reveal">{download_button(t, '#story')}</div>
-{device(t, depth, ['inbox'], 'hero-device reveal')}
+<h1>{e(t['head_a'])} <span>{e(t['head_b'])}</span></h1>
+<p>{intro}</p>
+{download_button(t)}
+<a class="explore" href="#story">{e(t["story_title"].rstrip("."))} <span aria-hidden="true">↓</span></a>
+<div class="showcase">{preview}</div>
 </section>
-<section class="section networks" aria-label="{e(t['networks_line'])}">
-<p class="kicker reveal">{e(t['networks_line'])}</p>
-<ul class="names reveal">{nets}</ul>
-</section>
+{networks(depth, NETWORKS)}
 <section class="section story" id="story" aria-labelledby="story-title">
-<h2 id="story-title" class="title lit reveal">{e(t['story_title'])} {lit(t['story_sub'])}</h2>
 <div class="story-grid">
-<ol class="steps">{steps}</ol>
+<div class="feature-copy">
+<h2 id="story-title" class="title">{e(t['story_title'])}</h2>
+<div class="steps" role="group" aria-label="{e(t['story_sub'])}">{''.join(steps)}</div>
+<div class="captions" aria-live="polite">{''.join(captions)}</div>
+</div>
 <div class="sticky">{device(t, depth, [n for _, _, n in t['story']], 'story-device')}</div>
 </div>
 </section>
+<section class="section pitch">
+<div><a class="eyebrow" href="{home_url}mcp/">Mosaik MCP ↗</a>
+<h2 class="title">{("Demandez à {agent} d’appeler votre pizzeria." if fr else "Ask {agent} to call your favorite pizzeria.").format(agent=agent_name())}</h2>
+<a class="more" href="{home_url}mcp/">{"Découvrir Mosaik MCP" if fr else "Explore Mosaik MCP"} →</a></div>
+{scene(t, depth)}
+</section>
 <section class="section computer" id="computer" aria-labelledby="computer-title">
-<h2 id="computer-title" class="title lit reveal">{e(t['desk_title'])} {lit(t['desk_sub'])}</h2>
+<h2 id="computer-title" class="title">{e(t['desk_title'])} {lit(t['desk_sub'])}</h2>
 <div class="desktop reveal" data-soon="{e(t['desk_soon'])}">
 <div class="buttons"><a class="button" data-os="windows" href="{REPO}/releases">{WINDOWS}<span>{e(t['desk_win'])}</span></a><a class="ghost" data-os="linux" href="{REPO}/releases">{LINUX}<span>{e(t['desk_linux'])}</span></a></div>
 <p class="note">{e(t['desk_note'])}</p>
@@ -781,22 +797,22 @@ def home(t: dict) -> str:
 </div>
 </section>
 <section class="section statement">
-<h2 class="title big lit reveal">{e(t['statement_a'])} {lit(t['statement_b'])}</h2>
+<h2 class="title">{e(t['statement_a'])} {lit(t['statement_b'])}</h2>
 <ul class="cells">{facts}</ul>
 </section>
-{video(t, depth)}<section class="section plans" aria-labelledby="plans-title">
-<h2 id="plans-title" class="title reveal">{e(t['plans_title'])}</h2>
+{video(t, depth)}<section class="section plans" id="plans" aria-labelledby="plans-title">
+<h2 id="plans-title" class="title">{"Les offres de l’application" if fr else "App plans"}</h2>
 <ul class="cells four">{plans}</ul>
 <p class="note center reveal">{e(t['plans_note'])}</p>
 <p class="center reveal"><a class="more" href="{home_url}compare/">{e(t['plans_compare'])} →</a></p>
 </section>
 <section class="section faq" aria-labelledby="faq-title">
-<h2 id="faq-title" class="title reveal">{e(t['nav_faq'])}</h2>
+<h2 id="faq-title" class="title">{e(t['nav_faq'])}</h2>
 <div class="accordion">{faq_short}</div>
 <p class="center reveal"><a class="more" href="{home_url}faq/">{e(t['faq_title'])} →</a></p>
 </section>
 <section class="section final">
-<h2 class="title big lit reveal">{e(t['final_a'])} {lit(t['final_b'])}</h2>
+<h2 class="title">{e(t['final_a'])} {lit(t['final_b'])}</h2>
 <div class="reveal">{download_button(t)}</div>
 </section>
 </main>
@@ -823,7 +839,7 @@ def docs(t: dict, page: str, title: str, description: str, items: list, ld: list
         + f"""<div class="docs">
 <aside class="side"><p class="kicker">{e(t['on_page'])}</p><ul>{side}</ul></aside>
 <main class="doc">
-<p class="eyebrow reveal">Mosaik</p>
+<p class="eyebrow">Mosaik App</p>
 <h1 class="doc-title reveal">{e(title)}</h1>
 <p class="lead reveal">{e(description)}</p>
 {body}
@@ -832,6 +848,112 @@ def docs(t: dict, page: str, title: str, description: str, items: list, ld: list
 </div>
 """
         + footer(t, depth, page)
+    )
+
+
+# The Mosaik MCP guide: rust/mosaik-mcp/docs/guide.md, made into a page (/mcp/docs/) and
+# served as it is (/mcp/docs.md) for AI assistants. Only the Markdown that file uses is read:
+# headings, paragraphs, lists, tables, quotes, code blocks, `code`, **bold**, *italics*, links.
+GUIDE = ROOT / "rust" / "mosaik-mcp" / "docs" / "guide.md"
+
+
+def inline(text: str) -> str:
+    import re as _re
+    parts = _re.split(r"(`[^`]+`)", text)
+    out = []
+    for part in parts:
+        if part.startswith("`") and part.endswith("`") and len(part) > 1:
+            out.append(f"<code>{e(part[1:-1])}</code>")
+            continue
+        h = e(part)
+        h = _re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: f'<a href="{m[2]}">{m[1]}</a>', h)
+        h = _re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", h)
+        h = _re.sub(r"(?<![\w*])\*([^*\s][^*]*)\*(?![\w*])", r"<em>\1</em>", h)
+        out.append(h)
+    return "".join(out)
+
+
+def markdown(text: str) -> tuple:
+    """(title, lead, [(heading, html)]) from the guide's Markdown."""
+    title, lead, sections = "", [], []
+    html: list = []
+    lines = text.split("\n")
+    i = 0
+    def block() -> list:
+        return sections[-1][1] if sections else lead
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("# "):
+            title = line[2:].strip(); i += 1; continue
+        if line.startswith("## "):
+            sections.append((line[3:].strip(), [])); i += 1; continue
+        if line.startswith("### "):
+            block().append(f"<h3>{inline(line[4:].strip())}</h3>"); i += 1; continue
+        if line.startswith("```"):
+            j = i + 1
+            while not lines[j].startswith("```"):
+                j += 1
+            block().append(f"<pre><code>{e(chr(10).join(lines[i + 1:j]))}</code></pre>"); i = j + 1; continue
+        if line.startswith("|"):
+            rows = []
+            while i < len(lines) and lines[i].startswith("|"):
+                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                if not all(set(c) <= set("-: ") for c in cells):
+                    rows.append(cells)
+                i += 1
+            head = "".join(f"<th scope=\"col\">{inline(c)}</th>" for c in rows[0])
+            body = "".join("<tr>" + "".join(
+                (f"<th scope=\"row\">{inline(c)}</th>" if k == 0 else f"<td>{inline(c)}</td>") for k, c in enumerate(r)) + "</tr>"
+                for r in rows[1:])
+            block().append(f'<div class="table-wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'); continue
+        if line.startswith("> "):
+            q = []
+            while i < len(lines) and lines[i].startswith(">"):
+                q.append(lines[i][1:].strip()); i += 1
+            block().append(f"<blockquote><p>{inline(' '.join(q))}</p></blockquote>"); continue
+        import re as _re
+        if _re.match(r"(- |\d+\. )", line):
+            ordered = line[0].isdigit()
+            items = []
+            while i < len(lines) and lines[i].strip():
+                if _re.match(r"(- |\d+\. )", lines[i]):
+                    items.append(_re.sub(r"^(- |\d+\. )", "", lines[i]))
+                else:
+                    items[-1] += " " + lines[i].strip()
+                i += 1
+            tag = "ol" if ordered else "ul"
+            block().append(f"<{tag}>" + "".join(f"<li>{inline(x)}</li>" for x in items) + f"</{tag}>"); continue
+        if not line.strip():
+            i += 1; continue
+        para = []
+        while i < len(lines) and lines[i].strip() and not _re.match(r"(#|```|\||> |- |\d+\. )", lines[i]):
+            para.append(lines[i].strip()); i += 1
+        block().append(f"<p>{inline(' '.join(para))}</p>")
+    return title, "".join(lead), [(h, "".join(b)) for h, b in sections]
+
+
+def guide() -> str:
+    t = T["en"]
+    title, lead, sections = markdown(GUIDE.read_text(encoding="utf-8"))
+    description = "Everything Mosaik MCP can do, for people and AI assistants: install, accounts, tools, calls, voices, automations, plans and safety."
+    side = "".join(f'<li><a href="#{slug(h)}">{e(h)}</a></li>' for h, _ in sections)
+    body = "".join(f'<article id="{slug(h)}"><h2>{e(h)}</h2>{b}</article>' for h, b in sections)
+    return (
+        head(t, "guide", f"{title} | Mosaik", description, 2, [])
+        + '<div class="page-frame">\n'
+        + nav(t, "guide", 2)
+        + f"""<div class="docs">
+<aside class="side"><p class="kicker">{e(t['on_page'])}</p><ul>{side}</ul></aside>
+<main class="doc guide-doc">
+<p class="eyebrow">Mosaik MCP</p>
+<h1 class="doc-title">{e(title)}</h1>
+<div class="lead">{lead}</div>
+<p class="note">For AI assistants, the same guide as plain text: <a href="../docs.md">docs.md</a>.</p>
+{body}
+</main>
+</div>
+"""
+        + footer(t, 2, "guide")
     )
 
 
@@ -877,7 +999,7 @@ MCP_PAGE = {
             ("Desktop assistants that take .mcpb bundles", "double-click mosaik-mcp-<version>-<platform>.mcpb from the release"),
             ("Without Node", "gunzip the release's mosaik-mcp-<version>-<platform>.gz, then ./mosaik-mcp setup"),
         ],
-        "clients_more": "Every app, step by step, is in the README.",
+        "clients_more": "Every app, step by step, is in the guide.",
         "plans": "Free, MCP Pro, MCP Agent: the 31 tools",
         "compare": "Compared with other ways to give an assistant your chats",
         "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
@@ -910,7 +1032,7 @@ MCP_PAGE = {
             ("Assistants de bureau qui acceptent les paquets .mcpb", "double-clic sur mosaik-mcp-<version>-<plateforme>.mcpb de la version publiée"),
             ("Sans Node", "décompressez mosaik-mcp-<version>-<plateforme>.gz de la version publiée, puis ./mosaik-mcp setup"),
         ],
-        "clients_more": "Chaque appli, pas à pas, est dans le README.",
+        "clients_more": "Chaque appli, pas à pas, est dans le guide (en anglais).",
         "plans": "Free, MCP Pro, MCP Agent : les 31 outils",
         "compare": "Comparé aux autres façons de donner vos discussions à un assistant",
         "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
@@ -960,7 +1082,7 @@ MCP_T = {
         "mcp_title": "Mosaik für KI-Agenten: ein MCP-Server für deine Messenger",
         "mcp_description": "mosaik-mcp gibt ChatGPT, Cursor oder jeder KI-App, die MCP spricht, dein WhatsApp, Telegram, Signal, Instagram, Messenger und Discord: lesen, suchen, antworten, anrufen und automatisieren, von deinem eigenen Computer aus.",
         "mcp_install": "Installieren",
-        "mcp_install_text": "Ein Befehl findet die KI-Apps auf deinem Computer (Desktop-Assistenten und Coding-Agenten wie Codex, Cursor oder Windsurf) und fügt Mosaik hinzu. Bitte dann deinen Assistenten, ein Konto zu verbinden: Er zeigt den QR-Code oder den Kopplungscode im Chat, und Netzwerke, die sich über ihre Webseite anmelden, öffnen ein Browserfenster, in dem du dich wie gewohnt anmeldest.",
+        "mcp_install_text": "Das Setup findet deine KI-Apps und bietet die Anmeldung im Browser an. Weitere Konten mit mosaik-mcp login hinzufügen.",
         "mcp_install_more": "KI-Desktop-Apps, die MCP-Pakete annehmen, installieren es auch mit einem Klick aus der .mcpb-Datei des Releases. mosaik-mcp http stellt dieselben Werkzeuge auch über HTTP bereit (Streamable HTTP mit MCP Pro, eine REST-API mit MCP Agent), hinter Zugriffstokens, nur auf diesem Rechner, außer du entscheidest anders.",
         "mcp": [
             ("Was dein Assistent kann",
@@ -1005,7 +1127,7 @@ MCP_T = {
         "mcp_title": "Mosaik para agentes de IA: un servidor MCP para tus apps de mensajería",
         "mcp_description": "mosaik-mcp da a ChatGPT, Cursor o cualquier app de IA que hable MCP tu WhatsApp, Telegram, Signal, Instagram, Messenger y Discord: leer, buscar, responder, llamar y automatizar, desde tu propio ordenador.",
         "mcp_install": "Instalar",
-        "mcp_install_text": "Un comando encuentra las apps de IA de tu ordenador (asistentes de escritorio y agentes de programación como Codex, Cursor o Windsurf) y les añade Mosaik. Después pide a tu asistente que conecte una cuenta: muestra el código QR o el código de vinculación en el chat, y las redes que inician sesión en su página web abren una ventana del navegador donde inicias sesión como siempre.",
+        "mcp_install_text": "El asistente detecta tus aplicaciones de IA y permite conectar una cuenta en el navegador. Añade otra con mosaik-mcp login.",
         "mcp_install_more": "Las apps de IA de escritorio que aceptan paquetes MCP también lo instalan con un clic desde el archivo .mcpb de la versión publicada. mosaik-mcp http también ofrece las mismas herramientas por HTTP (Streamable HTTP con MCP Pro, una API REST con MCP Agent), protegidas por tokens de acceso, solo en esta máquina salvo que decidas lo contrario.",
         "mcp": [
             ("Lo que puede hacer tu asistente",
@@ -1050,7 +1172,7 @@ MCP_T = {
         "mcp_title": "Mosaik per gli agenti IA: un server MCP per le tue app di messaggistica",
         "mcp_description": "mosaik-mcp dà a ChatGPT, Cursor o a qualsiasi app di IA che parla MCP il tuo WhatsApp, Telegram, Signal, Instagram, Messenger e Discord: leggere, cercare, rispondere, chiamare e automatizzare, dal tuo computer.",
         "mcp_install": "Installa",
-        "mcp_install_text": "Un comando trova le app di IA sul tuo computer (assistenti desktop e agenti di programmazione come Codex, Cursor o Windsurf) e vi aggiunge Mosaik. Poi chiedi al tuo assistente di collegare un account: mostra il codice QR o il codice di abbinamento nella chat, e le reti che accedono dalla loro pagina web aprono una finestra del browser in cui accedi come al solito.",
+        "mcp_install_text": "Il comando rileva le app di IA e permette di collegare un account nel browser. Per aggiungerne altri usa mosaik-mcp login.",
         "mcp_install_more": "Le app di IA desktop che accettano i pacchetti MCP lo installano anche con un clic dal file .mcpb della release. mosaik-mcp http offre anche gli stessi strumenti via HTTP (Streamable HTTP con MCP Pro, un'API REST con MCP Agent), protetti da token di accesso, solo su questo computer salvo tua scelta diversa.",
         "mcp": [
             ("Cosa può fare il tuo assistente",
@@ -1095,7 +1217,7 @@ MCP_T = {
         "mcp_title": "Mosaik para agentes de IA: um servidor MCP para seus apps de mensagem",
         "mcp_description": "O mosaik-mcp dá ao ChatGPT, ao Cursor ou a qualquer app de IA que fale MCP o seu WhatsApp, Telegram, Signal, Instagram, Messenger e Discord: ler, buscar, responder, ligar e automatizar, a partir do seu próprio computador.",
         "mcp_install": "Instalar",
-        "mcp_install_text": "Um comando encontra os apps de IA do seu computador (assistentes de desktop e agentes de programação como Codex, Cursor ou Windsurf) e adiciona o Mosaik a eles. Depois peça ao seu assistente para conectar uma conta: ele mostra o QR code ou o código de pareamento na conversa, e as redes que fazem login pela página web abrem uma janela do navegador em que você entra como de costume.",
+        "mcp_install_text": "O comando deteta as aplicações de IA e permite ligar uma conta no navegador. Para adicionar outra, use mosaik-mcp login.",
         "mcp_install_more": "Os apps de IA de desktop que aceitam pacotes MCP também o instalam com um clique pelo arquivo .mcpb da versão publicada. O mosaik-mcp http também oferece as mesmas ferramentas via HTTP (Streamable HTTP com MCP Pro, uma API REST com MCP Agent), protegidas por tokens de acesso, só nesta máquina, a menos que você escolha outra coisa.",
         "mcp": [
             ("O que seu assistente pode fazer",
@@ -1133,7 +1255,7 @@ MCP_PAGE.update({
             ("Desktop-Assistenten, die .mcpb-Pakete annehmen", "Doppelklick auf mosaik-mcp-<version>-<plattform>.mcpb aus dem Release"),
             ("Ohne Node", "mosaik-mcp-<version>-<plattform>.gz aus dem Release entpacken, dann ./mosaik-mcp setup"),
         ],
-        "clients_more": "Jede App, Schritt für Schritt, steht im README.",
+        "clients_more": "Jede App, Schritt für Schritt, steht im Leitfaden (Englisch).",
         "plans": "Free, MCP Pro, MCP Agent: die 31 Werkzeuge",
         "compare": "Im Vergleich zu anderen Wegen, einem Assistenten deine Chats zu geben",
         "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
@@ -1166,7 +1288,7 @@ MCP_PAGE.update({
             ("Asistentes de escritorio que aceptan paquetes .mcpb", "doble clic en mosaik-mcp-<versión>-<plataforma>.mcpb de la versión publicada"),
             ("Sin Node", "descomprime mosaik-mcp-<versión>-<plataforma>.gz de la versión publicada y luego ./mosaik-mcp setup"),
         ],
-        "clients_more": "Cada app, paso a paso, está en el README.",
+        "clients_more": "Cada app, paso a paso, está en la guía (en inglés).",
         "plans": "Free, MCP Pro, MCP Agent: las 31 herramientas",
         "compare": "Comparado con otras formas de dar tus chats a un asistente",
         "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
@@ -1199,7 +1321,7 @@ MCP_PAGE.update({
             ("Assistenti desktop che accettano i pacchetti .mcpb", "doppio clic su mosaik-mcp-<versione>-<piattaforma>.mcpb della release"),
             ("Senza Node", "decomprimi mosaik-mcp-<versione>-<piattaforma>.gz della release, poi ./mosaik-mcp setup"),
         ],
-        "clients_more": "Ogni app, passo dopo passo, è nel README.",
+        "clients_more": "Ogni app, passo dopo passo, è nella guida (in inglese).",
         "plans": "Free, MCP Pro, MCP Agent: i 31 strumenti",
         "compare": "Rispetto ad altri modi di dare le tue chat a un assistente",
         "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
@@ -1232,7 +1354,7 @@ MCP_PAGE.update({
             ("Assistentes de desktop que aceitam pacotes .mcpb", "clique duas vezes em mosaik-mcp-<versão>-<plataforma>.mcpb da versão publicada"),
             ("Sem Node", "descompacte mosaik-mcp-<versão>-<plataforma>.gz da versão publicada e depois ./mosaik-mcp setup"),
         ],
-        "clients_more": "Cada app, passo a passo, está no README.",
+        "clients_more": "Cada app, passo a passo, está no guia (em inglês).",
         "plans": "Free, MCP Pro, MCP Agent: as 31 ferramentas",
         "compare": "Comparado com outras formas de dar suas conversas a um assistente",
         "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
@@ -1343,21 +1465,322 @@ def mcp_offer(t: dict) -> str:
     )
 
 
+# The assistants named in turn in the demo's title, its window and its call (the name said, the
+# app's window title).
+AGENTS = [("Claude", "Claude Code"), ("Codex", "Codex"), ("Cursor", "Cursor"), ("Antigravity", "Antigravity"), ("Windsurf", "Windsurf")]
+
+
+def agent_name(window=False):
+    """The first assistant's name, the others listed for motion.js to show in turn."""
+    names = "|".join(w if window else n for n, w in AGENTS)
+    first = AGENTS[0][1] if window else AGENTS[0][0]
+    return f'<span class="agent" data-agents="{e(names)}">{e(first)}</span>'
+
+
+# Fictional, silent terminal sequence. The player and the video use identical lines.
+DEMO = {
+    "fr": {
+        "title": "{agent} peut appeler sur",
+        "and": "et",
+        "intro": "Mosaik MCP relie votre assistant à six messageries depuis votre ordinateur. Il peut aussi passer et recevoir des appels sur Telegram et Discord.",
+        "play": "Lire",
+        "demo": "Simulation",
+        "copy": "Copier",
+        "copied": "Copié",
+        "price": "Tarifs",
+        "month": "Mensuel",
+        "year": "Annuel",
+        "trial": "3 appels de 90 secondes offerts avec Free. Appels inclus dans MCP Agent.",
+        "lines": [
+            "J’ai faim, commande-moi une pizza.",
+            "D’accord, j’appelle votre pizzeria préférée.",
+            "Pizzeria Forno, bonsoir !",
+            "Bonsoir, je suis l’assistant d’Alex. Une margherita à emporter pour 20 h ?",
+            "C’est noté, au nom d’Alex. À 20 h !",
+            "C’est commandé ! Votre margherita sera prête à 20 h chez Forno."
+        ],
+        "pause": "Pause",
+        "again": "Revoir",
+        "calling": "Appel en cours…"
+    },
+    "en": {
+        "title": "{agent} can make calls on",
+        "and": "and",
+        "intro": "Mosaik MCP connects your assistant to six messaging apps from your computer. It can also make and receive calls on Telegram and Discord.",
+        "play": "Play",
+        "demo": "Simulation",
+        "copy": "Copy",
+        "copied": "Copied",
+        "price": "Pricing",
+        "month": "Monthly",
+        "year": "Yearly",
+        "trial": "Try 3 calls of 90 seconds each on Free. Calling is included in MCP Agent.",
+        "lines": [
+            "I’m hungry. Order me a pizza.",
+            "Sure, I’ll call your favorite pizzeria.",
+            "Forno Pizza, good evening!",
+            "Hi, I’m Alex’s assistant. One margherita for pickup at eight, please?",
+            "Got it. One for Alex at eight!",
+            "Ordered! Your margherita will be ready at Forno at 8 pm."
+        ],
+        "pause": "Pause",
+        "again": "Replay",
+        "calling": "Calling…"
+    },
+    "de": {
+        "title": "{agent} telefoniert über",
+        "and": "und",
+        "intro": "Mit Mosaik MCP kann dein Assistent auf deinem Computer Kontakte anrufen, Unterhaltungen suchen und Nachrichten beantworten.",
+        "play": "Abspielen",
+        "demo": "Simulation",
+        "copy": "Kopieren",
+        "copied": "Kopiert",
+        "price": "Preise",
+        "month": "Monatlich",
+        "year": "Jährlich",
+        "trial": "3 Testanrufe à 90 Sekunden mit Free. Anrufe sind in MCP Agent enthalten.",
+        "lines": [
+            "Ich habe Hunger. Bestell mir eine Pizza.",
+            "Gerne, ich rufe deine Lieblingspizzeria an.",
+            "Pizzeria Forno, guten Abend!",
+            "Hallo, ich bin Alex’ Assistent. Eine Margherita zum Abholen um acht, bitte.",
+            "Geht klar. Für Alex um acht!",
+            "Bestellt! Deine Margherita ist um 20 Uhr bei Forno fertig."
+        ],
+        "pause": "Pause",
+        "again": "Wiederholen",
+        "calling": "Rufe an…"
+    },
+    "es": {
+        "title": "{agent} puede llamar por",
+        "and": "e",
+        "intro": "Con Mosaik MCP tu asistente puede llamar a contactos, buscar conversaciones y responder mensajes desde tu ordenador.",
+        "play": "Reproducir",
+        "demo": "Simulación",
+        "copy": "Copiar",
+        "copied": "Copiado",
+        "price": "Precios",
+        "month": "Mensual",
+        "year": "Anual",
+        "trial": "Prueba 3 llamadas de 90 segundos con Free. MCP Agent incluye llamadas.",
+        "lines": [
+            "Tengo hambre, pídeme una pizza.",
+            "Vale, llamo a tu pizzería favorita.",
+            "Pizzería Forno, ¡buenas noches!",
+            "Hola, soy el asistente de Alex. ¿Una margarita para recoger a las ocho?",
+            "¡Apuntado! Para Alex a las ocho.",
+            "¡Pedido hecho! Tu margarita estará lista a las 20 h en Forno."
+        ],
+        "pause": "Pausa",
+        "again": "Repetir",
+        "calling": "Llamando…"
+    },
+    "it": {
+        "title": "{agent} può chiamare su",
+        "and": "e",
+        "intro": "Con Mosaik MCP il tuo assistente può chiamare un contatto, cercare una conversazione e rispondere ai messaggi dal tuo computer.",
+        "play": "Riproduci",
+        "demo": "Simulazione",
+        "copy": "Copia",
+        "copied": "Copiato",
+        "price": "Prezzi",
+        "month": "Mensile",
+        "year": "Annuale",
+        "trial": "Prova 3 chiamate da 90 secondi con Free. Le chiamate sono incluse in MCP Agent.",
+        "lines": [
+            "Ho fame, ordinami una pizza.",
+            "Certo, chiamo la tua pizzeria preferita.",
+            "Pizzeria Forno, buonasera!",
+            "Sono l’assistente di Alex. Una margherita da ritirare alle otto, per favore.",
+            "Va bene, per Alex alle otto!",
+            "Ordinata! La tua margherita sarà pronta da Forno alle 20."
+        ],
+        "pause": "Pausa",
+        "again": "Rivedi",
+        "calling": "Chiamata…"
+    },
+    "pt": {
+        "title": "{agent} faz chamadas pelo",
+        "and": "e",
+        "intro": "Com o Mosaik MCP, o seu assistente pode ligar a um contacto, procurar uma conversa e responder a mensagens no computador.",
+        "play": "Reproduzir",
+        "demo": "Simulação",
+        "copy": "Copiar",
+        "copied": "Copiado",
+        "price": "Preços",
+        "month": "Mensal",
+        "year": "Anual",
+        "trial": "Experimente 3 chamadas de 90 segundos com o Free. O MCP Agent inclui chamadas.",
+        "lines": [
+            "Tenho fome, pede-me uma pizza.",
+            "Claro, vou ligar à sua pizzaria preferida.",
+            "Pizzaria Forno, boa noite!",
+            "Sou o assistente do Alex. Uma margarita para levantar às oito, por favor.",
+            "Combinado, para o Alex às oito!",
+            "Pedido feito! A sua margarita estará pronta às 20 h na Forno."
+        ],
+        "pause": "Pausa",
+        "again": "Repetir",
+        "calling": "A ligar…"
+    }
+}
+
+
+def networks(depth, names):
+    items = "".join(f'<li><img src="{rel(depth)}assets/networks/{n.lower()}.svg" alt="" width="26" height="26">{n}</li>' for n in names)
+    return f'<ul class="networks">{items}</ul>'
+
+
+def scene(t, depth):
+    c = DEMO[t["lang"]]
+    prompt, reply, hello, order, answer, result = c["lines"]
+    chat = "".join(f'<p><b>{speaker or agent_name()}</b><span>{e(line)}</span></p>' for speaker, line in (
+        ("Forno", hello), (None, order), ("Forno", answer)))
+    r = rel(depth)
+    film = f'forno-{t["lang"]}.mp4'
+    mp4 = f'<a href="{r}assets/video/{film}?{stamp("video/" + film)}" download>MP4 ↓</a>' if (OUT/"assets/video"/film).exists() else ''
+    return f"""<figure id="demo" aria-label="{c['demo']}">
+<div class="film">
+<div class="silk" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="window">
+<div class="window-bar"><i></i><b>{agent_name(window=True)}</b><small>Mosaik MCP</small></div>
+<div class="shell">
+<p class="input"><span>❯</span><span>{e(prompt)}</span></p>
+<p class="reply">{e(reply)}</p>
+<p class="tool"><span>●</span> mosaik <b>·</b> call <b>→</b> Pizzeria Forno</p>
+<p class="result">{e(result)}</p>
+<div class="ring">
+<div class="contact"><img src="{r}assets/networks/whatsapp.svg" width="30" height="30" alt="">
+<div><b>Pizzeria Forno</b><small>WhatsApp · <span>{c['calling']}</span></small></div>
+<div class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div></div>
+<div class="exchange">{chat}</div>
+</div>
+</div>
+</div>
+<div class="watermark">Mosaik MCP · {c['demo']}</div>
+</div>
+<figcaption>
+<div class="playback" hidden>
+<button class="toggle" aria-label="{c['play']}" data-play="{c['play']}" data-pause="{c['pause']}"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3Q4 1 6 2L18 9Q20 10 18 11L6 18Q4 19 4 17Z"/><path d="M4 3H8V17H4ZM12 3H16V17H12Z"/></svg></button>
+<button class="restart" aria-label="{c['again']}"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+<input type="range" min="0" max="12" step="0.01" value="0" aria-label="{c['demo']}">
+<time>0:00 / 0:12</time></div>
+{mp4}
+</figcaption>
+</figure>"""
+
+
+def call_intro(t, depth):
+    c = DEMO[t["lang"]]
+    return f"""<section class="intro">
+<h1>{c['title'].format(agent=agent_name())}<br><span>WhatsApp {c['and']} Instagram.</span></h1>
+<p>{c['intro']}</p>
+</section>
+{scene(t, depth)}
+<div class="trial"><div class="trial-links"><a class="install" href="#setup">{e(t['mcp_install'])} Mosaik MCP ↓</a><a class="ghost docs-link" href="{rel(depth)}mcp/docs/">{DOCS_LINK[t['lang']]} →</a></div>
+<p>{c['trial']} <a href="#plans">{c['price']} ↘</a></p></div>
+{networks(depth, ["WhatsApp", "Instagram", "Telegram", "Discord", "Signal", "Messenger"])}"""
+
+
+# The /mcp page's link to the guide (/mcp/docs/, in English).
+DOCS_LINK = {"en": "Read the docs", "fr": "Lire la doc (en anglais)", "de": "Zur Doku (Englisch)",
+             "es": "Leer la guía (en inglés)", "it": "Leggi la guida (in inglese)", "pt": "Ler o guia (em inglês)"}
+
+
+AGENT_SETUP = {
+    "en": (
+        "Copy prompt",
+        "Set up Mosaik MCP for me. Run `npx -y mosaik-mcp setup --yes`: it adds Mosaik to my AI apps and keeps it running in the background. Then start `mosaik-mcp login` in the background (or `npx -y mosaik-mcp login` if that command isn't found): it opens a page in my browser where I connect my accounts myself; give me the address it prints in case the page doesn't open. Check everything with `mosaik-mcp doctor`, then tell me to restart my AI app so that the Mosaik tools show up.",
+        "Paste it into an assistant that can run commands, like Claude Code, Codex or Cursor. It adds Mosaik to the AI apps it finds and starts it with your computer. No account is connected without you, and nothing is sent unless you ask.",
+    ),
+    "fr": (
+        "Copier le prompt",
+        "Installe Mosaik MCP pour moi. Lance `npx -y mosaik-mcp setup --yes` : il ajoute Mosaik à mes applis d'IA et le garde en marche en arrière-plan. Lance ensuite `mosaik-mcp login` en arrière-plan (ou `npx -y mosaik-mcp login` si la commande est introuvable) : il ouvre une page dans mon navigateur où je connecte mes comptes moi-même ; donne-moi l'adresse qu'il affiche au cas où la page ne s'ouvre pas. Vérifie tout avec `mosaik-mcp doctor`, puis dis-moi de redémarrer mon appli d'IA pour que les outils Mosaik apparaissent.",
+        "À coller dans un assistant qui peut lancer des commandes, comme Claude Code, Codex ou Cursor. Il ajoute Mosaik aux applis d'IA qu'il trouve et le démarre avec votre ordinateur. Aucun compte n'est connecté sans vous, et rien n'est envoyé sans votre demande.",
+    ),
+    "de": (
+        "Prompt kopieren",
+        "Richte Mosaik MCP für mich ein. Führe `npx -y mosaik-mcp setup --yes` aus: Es fügt Mosaik meinen KI-Apps hinzu und lässt es im Hintergrund laufen. Starte dann `mosaik-mcp login` im Hintergrund (oder `npx -y mosaik-mcp login`, falls der Befehl nicht gefunden wird): Es öffnet eine Seite in meinem Browser, auf der ich meine Konten selbst verbinde; gib mir die angezeigte Adresse, falls sich die Seite nicht öffnet. Prüfe alles mit `mosaik-mcp doctor` und sag mir dann, dass ich meine KI-App neu starten soll, damit die Mosaik-Werkzeuge erscheinen.",
+        "Füge es in einen Assistenten ein, der Befehle ausführen kann, wie Claude Code, Codex oder Cursor. Er fügt Mosaik den gefundenen KI-Apps hinzu und startet es mit deinem Computer. Kein Konto wird ohne dich verbunden, und nichts wird ohne deine Bitte gesendet.",
+    ),
+    "es": (
+        "Copiar prompt",
+        "Configura Mosaik MCP por mí. Ejecuta `npx -y mosaik-mcp setup --yes`: añade Mosaik a mis apps de IA y lo mantiene en segundo plano. Después inicia `mosaik-mcp login` en segundo plano (o `npx -y mosaik-mcp login` si no encuentra el comando): abre una página en mi navegador donde conecto mis cuentas yo mismo; dame la dirección que muestra por si la página no se abre. Comprueba todo con `mosaik-mcp doctor` y luego dime que reinicie mi app de IA para que aparezcan las herramientas de Mosaik.",
+        "Pégalo en un asistente que pueda ejecutar comandos, como Claude Code, Codex o Cursor. Añade Mosaik a las apps de IA que encuentra y lo inicia con tu ordenador. Ninguna cuenta se conecta sin ti, y no se envía nada que no pidas.",
+    ),
+    "it": (
+        "Copia prompt",
+        "Configura Mosaik MCP per me. Esegui `npx -y mosaik-mcp setup --yes`: aggiunge Mosaik alle mie app di IA e lo tiene attivo in background. Poi avvia `mosaik-mcp login` in background (o `npx -y mosaik-mcp login` se il comando non si trova): apre una pagina nel mio browser dove collego io i miei account; dammi l'indirizzo che mostra nel caso la pagina non si apra. Controlla tutto con `mosaik-mcp doctor`, poi dimmi di riavviare la mia app di IA perché compaiano gli strumenti di Mosaik.",
+        "Incollalo in un assistente che può eseguire comandi, come Claude Code, Codex o Cursor. Aggiunge Mosaik alle app di IA che trova e lo avvia con il tuo computer. Nessun account viene collegato senza di te, e non viene inviato nulla che tu non chieda.",
+    ),
+    "pt": (
+        "Copiar prompt",
+        "Configure o Mosaik MCP para mim. Rode `npx -y mosaik-mcp setup --yes`: ele adiciona o Mosaik aos meus apps de IA e o mantém rodando em segundo plano. Depois inicie `mosaik-mcp login` em segundo plano (ou `npx -y mosaik-mcp login` se o comando não for encontrado): ele abre uma página no meu navegador onde eu mesmo conecto minhas contas; me dê o endereço que ele mostra caso a página não abra. Verifique tudo com `mosaik-mcp doctor` e depois me diga para reiniciar meu app de IA para que as ferramentas do Mosaik apareçam.",
+        "Cole num assistente que possa rodar comandos, como Claude Code, Codex ou Cursor. Ele adiciona o Mosaik aos apps de IA que encontrar e o inicia com o seu computador. Nenhuma conta é conectada sem você, e nada é enviado sem o seu pedido.",
+    ),
+}
+
+
+def agent_setup(t):
+    label, prompt, hint = AGENT_SETUP[t["lang"]]
+    return f"""<div class="agent-setup">
+<p data-content>{e(prompt)}</p>
+<button class="button" data-copy data-done="{DEMO[t['lang']]['copied']}" hidden>{e(label)}</button>
+<p class="note">{e(hint)}</p>
+</div>"""
+
+
+def commands(t):
+    c = DEMO[t["lang"]]
+    variants = {
+        "Setup": "npx -y mosaik-mcp setup",
+        "Claude Code": "claude mcp add -s user mosaik -- npx -y mosaik-mcp",
+        "Codex": "codex mcp add mosaik -- npx -y mosaik-mcp",
+        "Cursor": '{"mcpServers":{"mosaik":{"command":"npx","args":["-y","mosaik-mcp"]}}}',
+    }
+    options = "".join(f'<button aria-pressed="{str(i==0).lower()}" data-code="{e(value)}">{name}</button>' for i,(name,value) in enumerate(variants.items()))
+    return f"""<div class="commands">
+<div class="switch" hidden>{options}</div>
+<small hidden>~/.cursor/mcp.json</small>
+<div class="terminal"><code data-content>{variants['Setup']}</code><button data-copy data-done="{c['copied']}" hidden>{c['copy']}</button></div></div>"""
+
+
+PLAN_COPY = {
+    "fr": ("Lecture, recherche et transcription", "Envois, programmation et MCP sur HTTP", "Appels, automatisations et API REST", "Conditions et essais"),
+    "en": ("Read, search and transcribe", "Send, schedule and use MCP over HTTP", "Calls, automations and REST API", "Terms and trials"),
+    "de": ("Lesen, Suchen und Transkribieren", "Versand, Planung und MCP über HTTP", "Anrufe, Automatisierungen und REST-API", "Bedingungen und Testphase"),
+    "es": ("Lectura, búsqueda y transcripción", "Envíos, programación y MCP por HTTP", "Llamadas, automatizaciones y API REST", "Condiciones y pruebas"),
+    "it": ("Lettura, ricerca e trascrizione", "Invii, pianificazione e MCP su HTTP", "Chiamate, automazioni e API REST", "Condizioni e prove"),
+    "pt": ("Leitura, pesquisa e transcrição", "Envios, agendamento e MCP por HTTP", "Chamadas, automações e API REST", "Condições e testes"),
+}
+
+
+def plan_summary(t):
+    c = DEMO[t["lang"]]
+    copy = PLAN_COPY[t["lang"]]
+    return f"""<div class="table-wrap prices"><table>
+<thead><tr><th>Mosaik MCP</th><th>{c['month']}</th><th>{c['year']}</th></tr></thead>
+<tbody><tr><th scope="row">Free<small>{copy[0]}</small></th><td>0 €</td><td>0 €</td></tr>
+<tr><th scope="row">MCP Pro<small>{copy[1]}</small></th><td>12 €</td><td>120 €</td></tr>
+<tr><th scope="row">MCP Agent<small>{copy[2]}</small></th><td>25 €</td><td>240 €</td></tr></tbody></table></div>"""
+
+
 def mcp(t: dict) -> str:
     m = MCP_PAGE[t["lang"]]
-    readme = f"{REPO}/tree/main/rust/mosaik-mcp#readme"
+    readme = f"{rel(1 if t['lang'] == 'en' else 2)}mcp/docs/"
     clients = "".join(f"<tr><th scope=\"row\">{e(a)}</th><td data-col=\"\"><code>{e(b)}</code></td></tr>" for a, b in m["clients"])
     parts = {
         t["mcp_install"]: (
-            f'<p>{e(t["mcp_install_text"])}</p><pre><code>npx -y mosaik-mcp setup</code></pre>'
-            f'<p>{e(m["clients_lead"])}</p><div class="table-wrap"><table><tbody>{clients}</tbody></table></div>'
-            f'<p>{e(t["mcp_install_more"])} <a href="{readme}">{e(m["clients_more"])}</a></p>'
+            f'{agent_setup(t)}{commands(t)}<p class="note">{e(t["mcp_install_text"])}</p>'
+            f'<details><summary>{e(m["clients_lead"])}</summary><div class="table-wrap"><table><tbody>{clients}</tbody></table></div>'
+            f'<p>{e(t["mcp_install_more"])} <a href="{readme}">{e(m["clients_more"])}</a></p></details>'
         ),
         m["plans"]: (
-            f'<p>{e(t["mcp_price_text"])}</p>'
-            + mcp_offer(t)
-            + table(*mcp_grid())
-            + (f'<p class="note">{e(t["mcp_grid_note"])}</p>' if t["mcp_grid_note"] else "")
+            plan_summary(t) + mcp_offer(t)
+            + f'<details><summary>{PLAN_COPY[t["lang"]][3]}</summary>'
+            + "".join(f'<p>{e(paragraph)}</p>' for paragraph in re.split(r"(?=MCP (?:Pro|Agent) \()", t["mcp_price_text"]))
+            + f'</details><details><summary>{e(m["plans"])}</summary>' + table(*mcp_grid())
+            + (f'<p class="note">{e(t["mcp_grid_note"])}</p>' if t["mcp_grid_note"] else "") + "</details>"
         ),
         t["mcp_account"]: f'<p>{e(t["mcp_account_text"])}</p>',
         m["compare"]: table(m["compare_cols"], m["compare_rows"], MCP_SOURCES, me=True) + f'<p class="note">{e(m["compare_note"])}</p>',
@@ -1365,18 +1788,34 @@ def mcp(t: dict) -> str:
     }
     r_title, r_text, r_code = MCP_REMOTE[t["lang"]]
     parts[r_title] = f'<p>{e(r_text[0])}</p><pre><code>{e(r_code)}</code></pre>' + "".join(f"<p>{e(x)}</p>" for x in r_text[1:])
-    # No demo section until the video exists (a 45-second <video> goes in its own part then).
-    order = [t["mcp_install"]] + [a for a, _ in t["mcp"][:1]] + [m["plans"], t["mcp_account"]] + [a for a, _ in t["mcp"][1:]] + [r_title, m["compare"], m["safety"]]
-    items = [(a, "") for a in order]
+
+    order = [t["mcp_install"], m["plans"], *(a for a, _ in t["mcp"]),
+             t["mcp_account"], r_title, m["compare"], m["safety"]]
+    depth = 1 if t["lang"] == "en" else 2
     texts = dict(t["mcp"])
-    page = docs(t, "mcp", t["mcp_title"], m["promise"], items, [], f'<p class="note reveal"><a href="{REPO}/tree/main/rust/mosaik-mcp">GitHub · rust/mosaik-mcp</a> · <a href="{DISCORD}">Discord</a></p>')
-    # docs() writes plain paragraphs: the sections with tables, code or a video slot are put in.
-    for a in order:
-        empty = f'<article id="{slug(a)}" class="reveal"><h2>{e(a)}</h2><p></p></article>'
-        assert empty in page, a
-        body = parts.get(a) or f"<p>{e(texts[a])}</p>"
-        page = page.replace(empty, f'<article id="{slug(a)}" class="reveal"><h2>{e(a)}</h2>{body}</article>')
-    return page.replace('<main class="doc">', '<main class="doc compare mcp">', 1)
+    primary, articles = [], []
+    for title in order:
+        anchor = slug(title)
+        label = DEMO[t["lang"]]["price"] if title == m["plans"] else title
+
+        body = parts.get(title) or f"<p>{e(texts[title])}</p>"
+        target = ' id="setup"' if title == t["mcp_install"] else ' id="plans"' if title == m["plans"] else ""
+        if target:
+            primary.append(f'<section class="section guide" id="{anchor}"><h2{target}>{e(label)}</h2><div>{body}</div></section>')
+        else:
+            articles.append(f'<details id="{anchor}"><summary>{e(label)}</summary>{body}</details>')
+    return (
+        head(t, "mcp", t["mcp_title"], m["promise"], depth, [])
+        + '<div class="page-frame">'
+        + nav(t, "mcp", depth)
+        + '<main>' + call_intro(t, depth)
+        + "".join(primary)
+        + f"""<div class="section guide" id="docs">
+<h2>FAQ</h2><div class="doc mcp">{''.join(articles)}
+<p class="note"><a href="{readme}">GitHub · rust/mosaik-mcp</a> · <a href="{DISCORD}">Discord</a></p>
+</div></div></main>"""
+        + footer(t, depth, "mcp")
+    )
 
 
 def compare(t: dict) -> str:
@@ -1398,7 +1837,7 @@ def compare(t: dict) -> str:
         + f"""<div class="docs">
 <aside class="side"><p class="kicker">{e(t['on_page'])}</p><ul>{side}</ul></aside>
 <main class="doc compare">
-<p class="eyebrow reveal">Mosaik</p>
+<p class="eyebrow">Mosaik App</p>
 <h1 class="doc-title reveal">{e(t['compare_title'])}</h1>
 <p class="lead reveal">{e(t['compare_description'])}</p>
 <article id="{a}" class="reveal"><h2>{e(t['compare_table'])}</h2>
@@ -1427,12 +1866,12 @@ def download_page() -> str:
 <meta name="robots" content="noindex">
 <title>Download Mosaik</title>
 <link rel="canonical" href="{BASE}/">
-<link rel="icon" href="../assets/icon.png" type="image/png">
+<link rel="icon" href="../assets/icon.png?{stamp('icon.png')}" type="image/png">
 <link rel="stylesheet" href="../assets/style.css?{stamp('style.css')}">
 </head>
 <body>
 <main class="page center">
-<img src="../assets/icon.png" alt="Mosaik" width="96" height="96">
+<img src="../assets/icon.png?{stamp('icon.png')}" alt="Mosaik" width="96" height="96">
 <h1>Mosaik</h1>
 <p data-status>Starting the download…</p>
 <p><a href="{REPO}/releases">GitHub releases</a></p>
@@ -1452,12 +1891,12 @@ def not_found() -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Mosaik</title>
-<link rel="icon" href="/Mosaik/assets/icon.png" type="image/png">
+<link rel="icon" href="/Mosaik/assets/icon.png?{stamp('icon.png')}" type="image/png">
 <link rel="stylesheet" href="/Mosaik/assets/style.css?{stamp('style.css')}">
 </head>
 <body>
 <main class="page center">
-<img src="/Mosaik/assets/icon.png" alt="Mosaik" width="96" height="96">
+<img src="/Mosaik/assets/icon.png?{stamp('icon.png')}" alt="Mosaik" width="96" height="96">
 <h1>{e(T['en']['not_found'])}</h1>
 <p><a href="/Mosaik/">{e(T['en']['back'])}</a> · <a href="/Mosaik/fr/">{e(T['fr']['back'])}</a></p>
 </main>
@@ -1492,6 +1931,7 @@ def llms() -> str:
         f"- [Privacy]({url('en', 'privacy')}): how data is handled",
         f"- [Compare]({url('en', 'compare')}): Mosaik, Beeper and Chesly side by side",
         f"- [For AI agents]({url('en', 'mcp')}): mosaik-mcp, an MCP server giving AI assistants the user's messaging apps",
+        f"- [Mosaik MCP guide]({url('en', 'guide')}): everything mosaik-mcp can do (plain text: {BASE}/mcp/docs.md)",
         f"- [Accueil (français)]({url('fr', 'home')})",
         f"- [Questions (français)]({url('fr', 'faq')})",
         *[f"- [mosaik-mcp ({LANG_NAMES[l]})]({url(l, 'mcp')})" for l in MCP_LANGS if l != "en"],
@@ -1542,7 +1982,7 @@ def stamp(name: str) -> str:
 SCREEN_W, SCREEN_H = 540, 1170
 
 
-def taller(im):
+def taller(im, screen):
     from PIL import Image
     im = im.convert("RGB")
     w, h = im.size
@@ -1564,10 +2004,33 @@ def taller(im):
     total = sum(b - a for a, b in runs)
     if extra <= 0 or not total:
         return im.resize((SCREEN_W, SCREEN_H))
+    # The account switcher already has an unusually large empty gutter before
+    # the first chat. Keep a normal inset and share the extra height between
+    # the chat rows instead. Only reflow uniform scanlines in this layout.
+    if screen == "accounts":
+        gutter = next(((a,b) for a,b in runs if .20*h < a < .25*h and b-a > .05*h), None)
+        if gutter:
+            start, end = gutter
+            inset = round(w * .046)
+            gap = end - start - inset
+            rows = [(a,b) for a,b in runs if a > end and b < .9*h]
+            if rows and gap > 0:
+                # Replace the gutter with its shorter layout run. The original
+                # PNG and the dimensions of every visible element stay intact.
+                compact = Image.new("RGB", (w, h-gap))
+                compact.paste(im.crop((0, 0, w, start+inset)))
+                compact.paste(im.crop((0, end, w, h)), (0, start+inset))
+                im, h, extra = compact, h-gap, extra+gap
+                runs = [(a-gap, b-gap) for a,b in rows]
     # In proportion to each band's height, no band more than doubled while others can grow.
     size = [b - a for a, b in runs]
     add = [0] * len(runs)
     left = extra
+    if screen == "accounts":
+        # One row separator can have a run on either side. Divide evenly
+        # instead of placing any remainder into a single gap.
+        add = [round((i+1)*extra/len(runs))-round(i*extra/len(runs)) for i in range(len(runs))]
+        left = 0
     while left > 0:
         open_ = [i for i in range(len(runs)) if add[i] < size[i]]
         if not open_:
@@ -1607,7 +2070,7 @@ def webp_copies() -> None:
             from PIL import Image
         except ImportError:
             raise SystemExit(f"{webp.name} is missing or older than {png.name}: install Pillow (pip install pillow)")
-        taller(Image.open(png)).save(webp, "WEBP", quality=88, method=6)
+        taller(Image.open(png), n).save(webp, "WEBP", quality=88, method=6)
 
 
 def main() -> None:
@@ -1622,6 +2085,8 @@ def main() -> None:
     # The /mcp page in the languages the rest of the site doesn't have yet.
     for lang, more in MCP_T.items():
         write(f"{lang}/mcp/index.html", mcp({**T["en"], **more}))
+    write("mcp/docs/index.html", guide())
+    write("mcp/docs.md", GUIDE.read_text(encoding="utf-8"))
     write("download/index.html", download_page())
     # Google Search Console's proof of ownership: to stay, or the site stops being verified.
     write("googlef7574187f9dfbb61.html", "google-site-verification: googlef7574187f9dfbb61.html")

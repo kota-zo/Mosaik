@@ -4,21 +4,21 @@
       <stop offset="0" stop-color="#6C5CE7"/><stop offset="1" stop-color="#00C2FF"/>
     </linearGradient>
     <radialGradient id="glow" cx="0.25" cy="0.5" r="0.6">
-      <stop offset="0" stop-color="#3B2F8F" stop-opacity="0.55"/><stop offset="1" stop-color="#0B0B14" stop-opacity="0"/>
+      <stop offset="0" stop-color="#3A2A8F" stop-opacity="0.55"/><stop offset="1" stop-color="#0B0B14" stop-opacity="0"/>
     </radialGradient>
   </defs>
   <rect width="1280" height="640" fill="#0B0B14"/>
   <rect width="1280" height="640" fill="url(#glow)"/>
-  <g transform="translate(100,170)">
-    <rect width="300" height="300" rx="68" fill="url(#g)"/>
-    <g transform="scale(2.7778) translate(0,0)" transform-origin="0 0">
-      <g transform="translate(0,0)">
-        <path fill="#FFFFFF" fill-opacity="0.5" d="M32,30h32a6,6 0,0 1,6 6v20a6,6 0,0 1,-6 6H42l-10,8v-8a6,6 0,0 1,-6 -6V36a6,6 0,0 1,6 -6z"/>
-        <path fill="#FFFFFF" d="M46,44h32a6,6 0,0 1,6 6v20a6,6 0,0 1,-6 6h-2v8l-10,-8H46a6,6 0,0 1,-6 -6V50a6,6 0,0 1,6 -6z"/>
-        <path fill="#6C5CE7" d="M62,52l8,8l-8,8l-8,-8z"/>
-      </g>
+  <svg x="100" y="170" width="300" height="300" viewBox="18 18 72 72">
+    <defs><clipPath id="m"><rect x="18" y="18" width="72" height="72" rx="16"/></clipPath></defs>
+    <g clip-path="url(#m)">
+      <rect width="108" height="108" fill="#271663"/>
+      <g transform="rotate(-22 48 46)"><path fill="#8767FF" d="M35,30H61Q69,30 69,38V53Q69,61 61,61H35Q27,61 27,53V38Q27,30 35,30Z"/></g>
+      <g transform="rotate(-11 53 52)"><path fill="#54BDFF" d="M39,37H67Q75,37 75,45V59Q75,67 67,67H39Q31,67 31,59V45Q31,37 39,37Z"/></g>
+      <path fill="#DDD3FF" d="M51,45H70Q82,45 82,57V62Q82,72 73,74V80Q73,82 71,81L62,74H51Q39,74 39,62V57Q39,45 51,45Z"/>
+      <path fill="#271663" d="M45.5,59.5a3.5,3.5 0,1 0,7 0a3.5,3.5 0,1 0,-7 0Z M57.0,59.5a3.5,3.5 0,1 0,7 0a3.5,3.5 0,1 0,-7 0Z M68.5,59.5a3.5,3.5 0,1 0,7 0a3.5,3.5 0,1 0,-7 0Z"/>
     </g>
-  </g>
+  </svg>
   <text x="470" y="300" font-family="DejaVu Sans" font-weight="bold" font-size="112" fill="#FFFFFF">Mosaik</text>
   <text x="474" y="368" font-family="DejaVu Sans" font-size="36" fill="#C9C9DA">All your messages. One app.</text>
   <text x="474" y="428" font-family="DejaVu Sans" font-size="23" fill="#8A8AA3">WhatsApp · Instagram · Messenger · Telegram</text>
