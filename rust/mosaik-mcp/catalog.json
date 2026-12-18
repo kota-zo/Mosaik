@@ -1,0 +1,4445 @@
+{
+ "topics": {
+  "accounts": {
+   "title": "Accounts and networks",
+   "summary": "Networks, sign-in steps, accounts, your own profile, connections."
+  },
+  "chats": {
+   "title": "Chats",
+   "summary": "Listing, opening, organising chats: archive, mute, pin, read state, drafts, requests, export."
+  },
+  "messages": {
+   "title": "Messages",
+   "summary": "Reading and sending: text, files, voice, stickers, GIFs, locations, contacts; edit, delete, react, forward."
+  },
+  "search": {
+   "title": "Search and people",
+   "summary": "Search chats, messages and people; contacts; voice-note transcripts."
+  },
+  "groups": {
+   "title": "Groups and communities",
+   "summary": "Create groups, names, pictures, members, invite links, Telegram topics."
+  },
+  "polls": {
+   "title": "Polls and events",
+   "summary": "Polls (create, vote, results) and WhatsApp events."
+  },
+  "schedule": {
+   "title": "Scheduling and reminders",
+   "summary": "Messages sent later, reminders, follow-ups (who is waiting for an answer)."
+  },
+  "stories": {
+   "title": "Statuses and stories",
+   "summary": "WhatsApp statuses, posting stories on several networks. Network stories also in instagram/stories and snapchat."
+  },
+  "privacy": {
+   "title": "Privacy",
+   "summary": "Ghost mode (no read receipts / typing / online). The Mosaik app also keeps a private space, chat locks and link cleaning, not in mosaik-mcp."
+  },
+  "calls": {
+   "title": "Calls",
+   "summary": "Voice and video calls (sound and video need the Mosaik app: agents can start, answer, decline)."
+  },
+  "instagram": {
+   "title": "Instagram",
+   "summary": "Instagram beyond DMs."
+  },
+  "instagram/profiles": {
+   "title": "Profiles and follows",
+   "summary": "Profiles, followers, following, follow requests, unfollow in bulk."
+  },
+  "instagram/posts": {
+   "title": "Posts, reels, comments",
+   "summary": "Posts and reels: read, like, comment, publish, repost."
+  },
+  "instagram/stories": {
+   "title": "Stories, notes, highlights",
+   "summary": "Stories (see, like, answer polls, post), notes, highlights."
+  },
+  "tiktok": {
+   "title": "TikTok",
+   "summary": "Feeds, profiles, videos, comments."
+  },
+  "discord": {
+   "title": "Discord",
+   "summary": "Slash commands, bot buttons/menus/forms, stickers, voice channels."
+  },
+  "snapchat": {
+   "title": "Snapchat",
+   "summary": "Snaps, saving messages, auto-save, stories."
+  },
+  "whatsapp": {
+   "title": "WhatsApp extras",
+   "summary": "Group invites, business answers, view-once."
+  },
+  "sms": {
+   "title": "SMS",
+   "summary": "SMS on the Android phone (not on computers)."
+  },
+  "media": {
+   "title": "Media and stickers",
+   "summary": "Files of messages, media of a chat, stickers, sticker packs."
+  },
+  "app": {
+   "title": "Mosaik app internals",
+   "summary": "The apps' own settings and diagnostics: rarely useful to agents."
+  }
+ },
+ "methods": {
+  "accept_request": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Accepts a pending message request (e.g. Discord message requests)."
+  },
+  "activity_stats": {
+   "topic": "app",
+   "args": [
+    [
+     "days",
+     "integer"
+    ],
+    [
+     "filter_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The figures of the chats the user counts, over the last `days` days: `{days: [{day, in, out}], hours: [24 counts of received], networks: [{network, in, out}], chats: [{room, in, out}], answer_ms (median time to answer), answered, waiting}`. `filter_json` says what counts (all optional): `{skip_networks: [network], skip_accounts: [{network, login}], skip_rooms: [room], only_rooms: [room] (a folder), groups: bool (default false: one-to-one chats only), archived: bool (default true)}`. Message requests and server channels never count. Premium only, checked here.",
+   "plan": "Premium"
+  },
+  "add_my_sticker": {
+   "topic": "media",
+   "args": [
+    [
+     "path",
+     "string"
+    ],
+    [
+     "emoji",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Adds a sticker made in the app (a 512 px WebP or PNG) to the user's own pack; returns its address."
+  },
+  "answer_call": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Answers an incoming call (`id` from the call event)."
+  },
+  "call_on_computer": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ]
+   ],
+   "returns": "boolean",
+   "doc": "Phone: the paired computer placed or answered this call and has its sound: the phone's own microphone and speaker stay out of it."
+  },
+  "call_sends_video": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ]
+   ],
+   "returns": "boolean",
+   "doc": ""
+  },
+  "call_video_codec": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": ""
+  },
+  "call_video_keyframe": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": ""
+  },
+  "call_video_rotation": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ]
+   ],
+   "returns": "integer",
+   "doc": ""
+  },
+  "cancel_login": {
+   "topic": "accounts",
+   "args": [
+    [
+     "session_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Stops a sign-in in progress."
+  },
+  "cancel_scheduled": {
+   "topic": "schedule",
+   "args": [
+    [
+     "id",
+     "integer"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Cancels a scheduled message (`id` from `scheduled`)."
+  },
+  "chat_locks": {
+   "topic": "privacy",
+   "args": [],
+   "returns": "text",
+   "doc": "The locked chats, whatever the plan (a lock never opens because a plan ended): `[room_id]`."
+  },
+  "chat_settings": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The chat's own settings: for each one that means something there, its choice (\"default\", \"on\", \"off\"), the app's setting it follows by default, whether it is on, the plan it needs; and the keeper's progress over the chat's history.",
+   "plan": "Plus or Premium"
+  },
+  "chat_theme": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "The network's own theme of a chat (`{name, image, colors}`), \"\" when it has none."
+  },
+  "close_poll": {
+   "topic": "polls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "poll_event_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Closes a poll the user made (Signal, Telegram, Discord): no more votes."
+  },
+  "contacts": {
+   "topic": "search",
+   "args": [
+    [
+     "network",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The people this phone has chatted with on the network."
+  },
+  "contacts_as": {
+   "topic": "search",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The people one account (`login_id`; \"\" for all of them) has chatted with."
+  },
+  "create_group": {
+   "topic": "groups",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "name",
+     "string"
+    ],
+    [
+     "participants_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Creates a group: `participants_json` is a JSON array of user ids (from search_users / contacts). Returns the new chat."
+  },
+  "create_group_as": {
+   "topic": "groups",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "name",
+     "string"
+    ],
+    [
+     "participants_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Creates a group from one account (`login_id`; \"\" for the first one)."
+  },
+  "create_poll": {
+   "topic": "polls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "spec_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Makes a poll: `{question, answers, multiple, quiz, public, hours, emojis}` (polls.rs). Returns its message here, or \"\" when it shows once the network sends it back (Messenger, Instagram)."
+  },
+  "create_topic": {
+   "topic": "groups",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "title",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Starts a topic in a Telegram forum; returns the topic's chat."
+  },
+  "decline_call": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Declines a ringing call, or hangs up."
+  },
+  "default_account": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "The login ID of a network's default account: the one used when none is named (new chats, stories, notes, profiles…). \"\" when the network has no account logged in."
+  },
+  "delete_chat": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "for_everyone",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Hides the chat here (archived and emptied); networks keep their own copy."
+  },
+  "direct_room": {
+   "topic": "chats",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The one-to-one chat with a user id (from a group's members), created if needed."
+  },
+  "discord_commands": {
+   "topic": "discord",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The bots' commands that can be typed in a Discord chat: `[{id, app, app_name, name, description, options: [{name, type, description, required, choices}]}]`."
+  },
+  "discord_join_voice": {
+   "topic": "discord",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "voice_channel_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Joins a voice channel of the server a Discord chat belongs to; returns the call's ID (the call screen follows it like any call; hanging up leaves the channel)."
+  },
+  "discord_press": {
+   "topic": "discord",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "component_type",
+     "integer"
+    ],
+    [
+     "custom_id",
+     "string"
+    ],
+    [
+     "values_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Presses a button of a bot's message (`custom_id`), or picks in its menu (`values_json`, a list of the options' values; empty for a button)."
+  },
+  "discord_run_command": {
+   "topic": "discord",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "command_id",
+     "string"
+    ],
+    [
+     "args",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Runs a bot's command (`command_id` from `discord_commands`) with what was typed after its name: \"name:value\" pairs, or the value of its first option."
+  },
+  "discord_select_choices": {
+   "topic": "discord",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "component_type",
+     "integer"
+    ],
+    [
+     "channel_types_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "What a bot's menu of people (5), roles (6), both (7) or channels (8) offers in a Discord chat: `[{value, label, description}]`. `channel_types_json` is the menu's own filter (a list of channel kinds; empty for any)."
+  },
+  "discord_send_sticker": {
+   "topic": "discord",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "sticker_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Sends a Discord sticker (its ID from `discord_stickers`)."
+  },
+  "discord_stickers": {
+   "topic": "discord",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Stickers that can be sent in a Discord chat: `[{id, name, format, url, pack}]` (format 1 PNG, 2 APNG, 3 Lottie, 4 GIF; pack empty for the server's own)."
+  },
+  "discord_submit_modal": {
+   "topic": "discord",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "modal_id",
+     "string"
+    ],
+    [
+     "values_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Sends a bot's form (a \"discord_modal\" change) filled in: `values_json` maps each field's custom_id to what was typed."
+  },
+  "discord_voice_channels": {
+   "topic": "discord",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The voice channels of the server a Discord chat belongs to, with who is in each: `{server, channels: [{id, name, kind, position, category, members: [{id, name, avatar, mute, deaf, video, stream}]}]}`."
+  },
+  "draft": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "The unsent draft of a chat."
+  },
+  "edit": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Changes the text of one of your messages (where the network allows it)."
+  },
+  "edit_scheduled": {
+   "topic": "schedule",
+   "args": [
+    [
+     "id",
+     "integer"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "send_at_ms",
+     "integer"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Changes a scheduled message's text and time (`send_at_ms`)."
+  },
+  "erase_collected": {
+   "topic": "app",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Extra Privacy: has Mosaik's server delete the reports and suggestions sent from this phone.",
+   "blocked": true
+  },
+  "export_chat": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The whole chat as text, for keeping or summarising."
+  },
+  "follow_ups": {
+   "topic": "schedule",
+   "args": [
+    [
+     "mine",
+     "boolean"
+    ],
+    [
+     "min_days",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "One-to-one chats whose last message is the user's (`mine`: waiting for an answer) or the other person's (waiting for the user), at least `min_days` old and less than 180 days, newest first: `[room_id]`. Plus.",
+   "plan": "Plus"
+  },
+  "forget_transcripts": {
+   "topic": "search",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Forgets every transcript."
+  },
+  "forward_message": {
+   "topic": "messages",
+   "args": [
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "to_room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a copy of a message to another chat: its text, or its file from this phone."
+  },
+  "get_room": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "One chat, as `list_rooms` gives it (archived or not): an empty object when unknown (or in the private space while it's closed)."
+  },
+  "ghost": {
+   "topic": "privacy",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "The ghost-mode settings: {read, typing, online, stories, view_once} (Plus/Premium).",
+   "plan": "Plus or Premium"
+  },
+  "hide_message": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Hides a message here only (the others still see it)."
+  },
+  "import_sticker_pack": {
+   "topic": "media",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Keeps the whole pack of a message: a Telegram sticker's set, or a sticker pack sent on WhatsApp. Returns the pack's ID (see [`Engine::sticker_packs`])."
+  },
+  "instagram_account_check": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "username",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Why an Instagram account can't be seen: blocked (either way), deleted or renamed; see `verdict` for the answer. [username] and/or [user_id] (its Instagram ID, \"\" when not known: the one kept for that name is used). Only when the user asks."
+  },
+  "instagram_answer_follow": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ],
+    [
+     "approve",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Accepts (`approve` true) or refuses a follow request."
+  },
+  "instagram_answer_request": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "thread_id",
+     "string"
+    ],
+    [
+     "accept",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Accepts a message request (the chat joins the inbox) or declines it (deleted)."
+  },
+  "instagram_audio": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "id",
+     "string"
+    ],
+    [
+     "asset_id",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A sound's page, as in the app when one taps the song or audio under a reel: the sound (`music`, as on a post) and the reels made with it, `{music, count, posts, next}`. [id] and [asset_id] are a post's `music.id` and `music.asset_id`."
+  },
+  "instagram_comment": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "reply_to",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Writes a comment on a post, or a reply to one of its comments ([reply_to] its ID); returns the new comment (same fields as `instagram_comments`). Posts a comment under a post or reel (reply_to: a comment's id, or \"\")."
+  },
+  "instagram_comment_likers": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "comment_id",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Who liked a comment, a page at a time: `{people, next}`, each person as in `instagram_likers`; [next] is the cursor of the page before (\"\" for the first)."
+  },
+  "instagram_comment_replies": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "comment_id",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The replies to a comment: `{comments, next}`, same fields."
+  },
+  "instagram_comments": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A post's comments, most popular first, ten or so at a time: `{comments, next}`. Each comment: id, user, user_id, pic, verified, text, ts, likes, liked, replies (how many), parent, pinned, mine (written by this account), gif."
+  },
+  "instagram_delete_comment": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ],
+    [
+     "comment_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Deletes a comment this account wrote (or one on its own post)."
+  },
+  "instagram_delete_note": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "note_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Deletes your Instagram note."
+  },
+  "instagram_delete_post": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Deletes one of this account's posts or reels."
+  },
+  "instagram_edit_profile": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "changes_json",
+     "string"
+    ]
+   ],
+   "returns": "string",
+   "doc": "Changes your Instagram profile: changes_json with any of name, username, biography (150 characters), website; the rest stays."
+  },
+  "instagram_follow": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ],
+    [
+     "follow",
+     "boolean"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Follows someone (their Instagram ID) or unfollows them; unfollowing also withdraws a follow request. Returns `{following, requested, followed_by}` as Instagram has it now: following a private account gives `requested`."
+  },
+  "instagram_follow_requests": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The people asking to follow you (private account)."
+  },
+  "instagram_follows": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ],
+    [
+     "kind",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ],
+    [
+     "query",
+     "string"
+    ],
+    [
+     "count",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A page of someone's followers or following, [count] people asked (0: 25; Instagram gives at most about 200 a page)."
+  },
+  "instagram_friendships": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "ids_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Whether the user follows each of these people (a JSON list of Instagram IDs), as a list page shows it: `{\"<id>\": {following, requested}}`."
+  },
+  "instagram_highlights": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A user's story highlights."
+  },
+  "instagram_like_comment": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "comment_id",
+     "string"
+    ],
+    [
+     "like",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Likes (or unlikes) a comment."
+  },
+  "instagram_like_media": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ],
+    [
+     "like",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Likes (or unlikes) a post or reel."
+  },
+  "instagram_likers": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Who liked a post or reel: `[{id, username, name, pic, verified, following}]`, the page Instagram shows under its likes (up to about a hundred; empty when the author hides them)."
+  },
+  "instagram_media": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "One post or reel in full (videos, slides, caption), by its media ID; same JSON as a post of `instagram_posts`. Instagram's own post and reel pages read it the same way."
+  },
+  "instagram_mention_search": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "query",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Accounts to mention on a story, as Instagram's search finds them: `[{user_id, username, name, pic, verified}]`."
+  },
+  "instagram_music_search": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "query",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Songs of Instagram's catalogue for a story: `[{id, cluster_id, title, artist, duration_ms, cover, preview, highlights, explicit, uses, session}]` (`preview`: 30 s of the song to listen to; `highlights`: where Instagram suggests the clip starts, in ms)."
+  },
+  "instagram_music_suggestions": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "list",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Instagram's lists of songs, as its music picker shows them: [list] \"for_you\" (its suggestions for the account), \"trending\" or \"saved\". Same items as the search."
+  },
+  "instagram_notes": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The notes of the people you follow (the bubbles above the DMs)."
+  },
+  "instagram_pin_message": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "pin",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Pins or unpins a message for everyone (Instagram, and WhatsApp for 7 days)."
+  },
+  "instagram_pinned": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Event IDs of the chat's pinned messages, newest pin first (those the app has)."
+  },
+  "instagram_post_carousel": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "paths_json",
+     "string"
+    ],
+    [
+     "caption",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Publishes 2 to 20 photos (JPEG, PNG or WebP; [paths_json] a JSON list of their paths, in order) as one carousel post with its caption; returns its ID. Each photo is cropped in its middle to the first one's shape (kept between 4:5 and 1.91:1), as Instagram's carousels have one shape."
+  },
+  "instagram_post_photo": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "caption",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Publishes a photo (JPEG, PNG or WebP) as a post with its caption; returns its ID."
+  },
+  "instagram_post_story": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Posts a photo as a story (turned into a JPEG first)."
+  },
+  "instagram_post_story_mentioning": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "mentions_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Publishes a photo story mentioning people (`[{user_id, x, y, width, height}]`, where the picture shows their name, in fractions of it): they are told, and their name opens their profile, as with the app's mention sticker. A story the user was mentioned in is added to their own story this way (the app draws the picture: the story, its author's name)."
+  },
+  "instagram_post_story_raw": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "extra_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Publishes a photo story with more of the app's configure fields, given as a JSON object of strings (`reel_mentions`, `tap_models`, `reshared_media_id`…): the lab's way to try what Instagram's app sends. Returns the story's media as Instagram gave it back."
+  },
+  "instagram_post_video": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "cover",
+     "string"
+    ],
+    [
+     "w",
+     "integer"
+    ],
+    [
+     "h",
+     "integer"
+    ],
+    [
+     "duration_ms",
+     "integer"
+    ],
+    [
+     "caption",
+     "string"
+    ],
+    [
+     "story",
+     "boolean"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Publishes a video (MP4, H.264/AAC) as a reel, or as a story with [story]; [cover] is a JPEG of its first picture, [w]×[h] its size and [duration_ms] its length. Returns its ID."
+  },
+  "instagram_posts": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "username",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A user's posts, a page at a time (`next`: the cursor of the previous page, \"\" first)."
+  },
+  "instagram_profile": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "username",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A user's profile: name, bio, counts, whether you follow each other. can_message: whether you can write to them."
+  },
+  "instagram_profile_tab": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ],
+    [
+     "tab",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A profile's Reels or Tagged tab ([tab] \"reels\" or \"tagged\"), 12 at a time; same JSON as `instagram_posts`. [next] is the cursor of the previous page."
+  },
+  "instagram_reels_feed": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The Reels feed, as on instagram.com/reels: `{posts, next}` like a profile's posts, ten at a time. [next] is the cursor of the previous page (empty for the first)."
+  },
+  "instagram_remove_follower": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Removes someone from the user's followers (Instagram does not tell them)."
+  },
+  "instagram_repost": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Reposts a post or reel to this account's followers, as the website's repost button does; returns the repost's ID, which `instagram_unrepost` takes."
+  },
+  "instagram_requests": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Message requests, then the hidden ones. Reading them does not tell the senders."
+  },
+  "instagram_set_note": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Posts your Instagram note (short text above the DMs)."
+  },
+  "instagram_stories": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The story tray: accounts with stories now, unseen first. Each says the account it was read with (`login`: the main one's ID when [login_id] is \"\"), so what is done from it (seen, like, reply, profile) goes from that account."
+  },
+  "instagram_story_items": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The photos and videos of one account's stories, or of several (\"id1,id2\"), or of a highlight (\"highlight:<id>\"). Reading them does not tell the account."
+  },
+  "instagram_story_like": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_pk",
+     "string"
+    ],
+    [
+     "like",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Likes (or unlikes) a story item (`media_pk`)."
+  },
+  "instagram_story_poll_vote": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ],
+    [
+     "poll_id",
+     "string"
+    ],
+    [
+     "vote",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Votes on a story's poll sticker (`vote`: the option's index). Answers the counts as Instagram gives them back (`[n, n]`), or an empty list when it doesn't say."
+  },
+  "instagram_story_seen": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "reel_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ],
+    [
+     "owner_id",
+     "string"
+    ],
+    [
+     "taken_at",
+     "integer"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Tells the account its story was seen (unless ghost mode hides it)."
+  },
+  "instagram_story_seen_here": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ],
+    [
+     "owner_id",
+     "string"
+    ],
+    [
+     "taken_at",
+     "integer"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Remembers a story as watched here only; Instagram isn't told. Filed under `login_id`, the account the stories were opened from. Watching unseen is ghost mode's (Premium): without it Instagram is told, as by `instagram_story_seen` (a story's reel is its owner's).",
+   "plan": "Premium"
+  },
+  "instagram_story_send_seen": {
+   "topic": "instagram/stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Tells an account its stories watched here in ghost mode were seen (up to the last one watched here)."
+  },
+  "instagram_unfollow_cancel": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "Cancels the account's batch (those already unfollowed stay so)."
+  },
+  "instagram_unfollow_many": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "ids_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Unfollows these people (a JSON list of Instagram IDs) one after the other, paced (see above); people added while a batch runs join it. Returns the status, as `instagram_unfollow_status`."
+  },
+  "instagram_unfollow_pause": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "pause",
+     "boolean"
+    ]
+   ],
+   "returns": "text",
+   "doc": "Pauses the account's batch, or resumes it."
+  },
+  "instagram_unfollow_status": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "The account's batch: `{state, total, done: [ids], left, next_at, stop, error, hour, day, hour_cap, day_cap, cool_until}`. state: idle, running, waiting (a cap), paused, done, cancelled or stopped (stop: limited, check or failed; error: Instagram's words)."
+  },
+  "instagram_unrepost": {
+   "topic": "instagram/posts",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "media_id",
+     "string"
+    ],
+    [
+     "repost_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Takes a repost back: by the ID `instagram_repost` gave, or by the media reposted."
+  },
+  "invite_link": {
+   "topic": "groups",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A link that lets people join the group (Telegram: a new one each time)."
+  },
+  "keeper_busy": {
+   "topic": "app",
+   "args": [],
+   "returns": "boolean",
+   "doc": "Whether the chat keeper is going over a chat's history now (not waiting for its account, not paused): the app keeps the phone awake only then, so the keeper goes on with the screen off. Its progress changes come as \"chat_keeper\" events."
+  },
+  "labs": {
+   "topic": "app",
+   "args": [],
+   "returns": "text",
+   "doc": "Labs: features not tested enough to be on by default, `{name: on}`. Today \"messenger_backup\": Messenger's older encrypted chats restored from Meta's backup with the user's PIN (never tried against Meta; wrong tries may lock the backup)."
+  },
+  "link_accept_discord": {
+   "topic": "app",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "fingerprint",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Phone: lets the paired computer into Discord (the fingerprint of its discord.com/ra/ code)."
+  },
+  "link_accept_telegram": {
+   "topic": "app",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "token_b64",
+     "string"
+    ],
+    [
+     "device_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Phone: lets the paired computer into Telegram with its login token (base64). Returns nothing; the new login is ended when the computer is removed."
+  },
+  "link_accounts": {
+   "topic": "app",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "Phone: the accounts a paired computer gets, and how: `[{network, login_id, name, mode}]` (mode \"clone\", \"new\" or \"hosted\")."
+  },
+  "link_call": {
+   "topic": "app",
+   "args": [
+    [
+     "method",
+     "string"
+    ],
+    [
+     "args_json",
+     "string"
+    ],
+    [
+     "timeout_ms",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Computer: calls a method of the paired phone's engine by name (arguments as JSON), waiting up to `timeout_ms`. Fails at once when the phone is offline."
+  },
+  "link_devices": {
+   "topic": "app",
+   "args": [],
+   "returns": "text",
+   "doc": "The paired devices: `[{id, name, platform, online, via (\"lan\"/\"relay\"), added_ms, last_ms}]`."
+  },
+  "link_export_session": {
+   "topic": "app",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Phone: a login to copy to the paired computer (`{settings, files}`), for the networks whose login is shared (\"clone\")."
+  },
+  "link_hosted_rooms": {
+   "topic": "app",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "Phone: the chats of the networks it runs for the computer: `[[room_id, network, last_ts]]`."
+  },
+  "link_import_settings": {
+   "topic": "app",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "Computer: takes the paired phone's settings. The engine's own (ghost mode, Snapchat's automatic saving, Labs) apply here at once, those this computer's plan allows; the app's (theme, Snaps in \"All\"…, as `set_shared_prefs` keeps them on the phone) come back for the app to apply: `{app: {...}, applied: [\"ghost\", ...]}`."
+  },
+  "link_media": {
+   "topic": "app",
+   "args": [
+    [
+     "uri",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Phone: a picture, video or voice note of a hosted chat for the computer: `{data (base64), mime, name}`."
+  },
+  "link_pair_confirm": {
+   "topic": "app",
+   "args": [
+    [
+     "ok",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "The user compared the codes. Phone: yes confirms, and returns once the computer took it (only then is the computer stored, and it gets this phone's accounts); no ends the pairing on both. Computer: no (\"not my phone\") ends it on both; yes is the phone's."
+  },
+  "link_pair_offer": {
+   "topic": "app",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "Computer: the text of a QR code for the phone to scan, valid 60 seconds. What follows comes as \"link\" changes: `{state: \"confirm\", code, name}` (show the 6-digit code; the user confirms on the phone), `{state: \"paired\"}`, then the accounts coming over (`{state: \"transfer\", ...}`). A pairing can also end: `{state: \"rejected\", why}` (refused on the phone, expired, connection lost), `{state: \"outdated\"}` (the phone's Mosaik is too old: it must be updated) or `{state: \"leaked\"}` (a second device used the code: show a new one; a pairing made with the first is undone)."
+  },
+  "link_pair_scan": {
+   "topic": "app",
+   "args": [
+    [
+     "qr",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Phone: connects to the computer of a scanned QR code. Returns `{code, name}`: the 6-digit code (\"123 456\") to compare with the computer's screen, and the computer's name. Nothing is stored yet. If the computer ends it meanwhile: `{state: \"rejected\", why}`."
+  },
+  "link_premium": {
+   "topic": "app",
+   "args": [
+    [
+     "install",
+     "string"
+    ],
+    [
+     "key",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Phone: its Premium for the paired computer (`install`: the computer's install ID), as JSON `{key?, gift?}`: its licence key while it works here, and a token of its given Premium (welcome days, rewards) the server made for the computer (premium::share_with). A licence the computer holds (`key`), when this phone has none, is activated here too: one bought on the computer reaches the phone. The server keeps the limits (devices per licence, devices sharing the given Premium).",
+   "plan": "Premium"
+  },
+  "link_previews": {
+   "topic": "chats",
+   "args": [],
+   "returns": "boolean",
+   "doc": "Whether link previews are made for what the user sends (privacy setting)."
+  },
+  "link_room_rows": {
+   "topic": "app",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "before_ts",
+     "integer"
+    ],
+    [
+     "limit",
+     "integer"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Phone: a hosted chat's rows for the computer's copy (see `Inbox::export_room_rows`)."
+  },
+  "link_set_lan": {
+   "topic": "app",
+   "args": [
+    [
+     "on",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Whether to look for the other device on the local network (off: the relay only)."
+  },
+  "link_set_name": {
+   "topic": "app",
+   "args": [
+    [
+     "name",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "This device's name, as the paired device shows it (\"Pixel 8\", \"Office PC\")."
+  },
+  "link_set_relay": {
+   "topic": "app",
+   "args": [
+    [
+     "url",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "The relay's address (`wss://…`, or `ws://127.0.0.1:8787` for a local test); \"\" for the default one."
+  },
+  "link_set_vault_key": {
+   "topic": "app",
+   "args": [
+    [
+     "key_hex",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Computer: the key (64 hex digits, kept in the system's keyring) that seals the logins stored here. Call it right after opening the engine, before `start`.",
+   "blocked": true
+  },
+  "link_settings": {
+   "topic": "app",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "Phone: the settings the paired computer takes (`link_import_settings`): the app's (`set_shared_prefs`), ghost mode, Snapchat's automatic saving and Labs."
+  },
+  "link_snap_here": {
+   "topic": "app",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Computer: Snapchat here without the phone, with the phone's own login and key (copied), never a login of its own: Snapchat keeps one key for reading the chats outside the phone app, and two would take it from each other. Returns the account's ID."
+  },
+  "link_telegram_password": {
+   "topic": "app",
+   "args": [
+    [
+     "slot",
+     "integer"
+    ],
+    [
+     "password",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Computer: the Telegram password the \"telegram_password\" change asked for (the account has two-step verification). Ends that Telegram login."
+  },
+  "link_transfer": {
+   "topic": "app",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Computer: gets the phone's accounts again (those already here are kept)."
+  },
+  "link_unpair": {
+   "topic": "app",
+   "args": [
+    [
+     "device_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Removes a paired device. On the phone, the computer loses the accounts it got from it and its Telegram login; on the computer, the same as the phone removing it."
+  },
+  "link_wake": {
+   "topic": "app",
+   "args": [],
+   "returns": "nothing",
+   "doc": "The network changed or the app came to the front: reconnect the paired device now."
+  },
+  "list_rooms": {
+   "topic": "chats",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "limit",
+     "integer"
+    ],
+    [
+     "archived",
+     "boolean"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The chats, newest activity first (`network` \"\" for all, `limit` 0 for 200, `archived`)."
+  },
+  "logout": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Logs out one account (`login_id`; \"\" for the first one) and forgets its slot."
+  },
+  "mark_read": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Marks a chat read and sends the read receipt (`event_id` may be \"\")."
+  },
+  "mark_read_here": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Marks a chat read on this computer only: no read receipt is sent."
+  },
+  "mark_read_network": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Tells the network a chat read here in ghost mode (or with read receipts off) is read."
+  },
+  "mark_status_seen": {
+   "topic": "stories",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "tell_sender",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Marks a status/story seen (`tell_sender` false: only here).",
+   "plan": "Premium"
+  },
+  "media_export": {
+   "topic": "media",
+   "args": [
+    [
+     "path",
+     "string"
+    ],
+    [
+     "name",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A copy of a received photo, video or Snap to put in the phone's gallery (the app copies it there, then deletes it). Premium only, checked here.",
+   "plan": "Premium"
+  },
+  "media_path": {
+   "topic": "media",
+   "args": [
+    [
+     "uri",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The file of a photo, video or voice note, downloaded on first use."
+  },
+  "message_info": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A sent message's info: when each person received and read it (WhatsApp), as `{sent, receipts: [{user_id, name, kind, ts}]}`."
+  },
+  "move_live_location": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "lat",
+     "number"
+    ],
+    [
+     "lon",
+     "number"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "A newer position of a live location shared here."
+  },
+  "my_profile": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Your own profile on a network: name, about, picture."
+  },
+  "network_capabilities": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "What a network supports here (mute, groups, polls, block, delete…)."
+  },
+  "networks": {
+   "topic": "accounts",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "Every network, its accounts and their state, and its sign-in methods (`flows`)."
+  },
+  "next_scheduled": {
+   "topic": "schedule",
+   "args": [],
+   "returns": "integer",
+   "doc": "When the next scheduled message is due."
+  },
+  "paid_import": {
+   "topic": "app",
+   "args": [
+    [
+     "feature",
+     "string"
+    ],
+    [
+     "items_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Once per feature, whatever the plan: what older versions kept in the app (`{key: value}`; for `chat_lock`, `{room_id: \"\"}`) comes into the engine. Items already here stay. A user whose plan ended keeps their data this way (unreadable until the plan is back)."
+  },
+  "paid_item": {
+   "topic": "app",
+   "args": [
+    [
+     "feature",
+     "string"
+    ],
+    [
+     "key",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "One item of a paid feature (\"\" when there is none): refused without its plan."
+  },
+  "paid_items": {
+   "topic": "app",
+   "args": [
+    [
+     "feature",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A paid feature's data (`quick_replies`, `cards` by chat, `audience` by account), as `{key: value}`: refused without its plan."
+  },
+  "paid_verify": {
+   "topic": "app",
+   "args": [
+    [
+     "feature",
+     "string"
+    ],
+    [
+     "items_json",
+     "string"
+    ]
+   ],
+   "returns": "integer",
+   "doc": "How many of these items (`{key: value}`) the engine holds as they are, whatever the plan: the app deletes its old copy only when all of them are here. Tells nothing the app didn't give."
+  },
+  "poll_state": {
+   "topic": "polls",
+   "args": [
+    [
+     "poll_event_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A poll as the apps draw it: `{question, answers: [{id, text, emoji?, count, mine, correct?, voters: [{id, name, me}]}], multiple, max, closed, quiz, public, total, mine: [id], voters_known, expires (ms or null), network, mine_poll (the user made it), can: {vote, change, retract, close, voters}, limits: the network's poll caps}`."
+  },
+  "poll_voters": {
+   "topic": "polls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "poll_event_id",
+     "string"
+    ],
+    [
+     "answer_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Who chose an answer: `[{id, name, me}]`. Discord and public Telegram polls are asked for; the others are known from the votes kept here (none for Instagram)."
+  },
+  "poll_votes": {
+   "topic": "polls",
+   "args": [
+    [
+     "poll_event_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The tally: `{counts, mine, voters, closed}` (`poll_state` has the whole poll)."
+  },
+  "post_story": {
+   "topic": "stories",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "story_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Posts one story with one account. [story_json]: `{path, video, cover, w, h, duration_ms, text, bg_argb, close_friends, mentions: [{user_id, x, y, width, height}], music: {id, cluster_id, title, artist, start_ms, clip_ms, session}}`. `path` is a photo (or an MP4 with `video`, its first picture in `cover`), empty for a WhatsApp text status (`text` on `bg_argb`); `text` is the caption elsewhere. Returns the story's ID."
+  },
+  "post_whats_app_status": {
+   "topic": "stories",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "bg_argb",
+     "integer"
+    ],
+    [
+     "path",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Posts a WhatsApp status: text on a colour (`bg_argb`, e.g. 4283215696) or a photo/video (`path`; \"\" for text)."
+  },
+  "premium_activate": {
+   "topic": "app",
+   "args": [
+    [
+     "key",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Activates a Premium licence key."
+  },
+  "premium_checkout": {
+   "topic": "app",
+   "args": [
+    [
+     "plan",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Starts a payment for a plan and returns the page to open."
+  },
+  "premium_claim": {
+   "topic": "app",
+   "args": [
+    [
+     "session",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Finishes a Premium purchase."
+  },
+  "premium_forget": {
+   "topic": "app",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Removes the Premium licence from this device."
+  },
+  "premium_request": {
+   "topic": "app",
+   "args": [
+    [
+     "path",
+     "string"
+    ],
+    [
+     "body_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A call to the licence server for the app's Premium and referral pages: `path` one of /plans (the plans and prices offered to this phone), /portal (the buyer's Stripe page) and /leaderboard, /leaderboard/me; `body_json` an object. The install ID is added to the body here. Returns the server's answer (JSON), or its error."
+  },
+  "premium_status": {
+   "topic": "app",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "The plan (free, Plus, Premium) and its end."
+  },
+  "premium_trial": {
+   "topic": "app",
+   "args": [
+    [
+     "code",
+     "string"
+    ],
+    [
+     "device",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "A free trial without a card, from a beta code; `device` is a hash of the phone's Android ID (one trial per phone, even after a reinstall)."
+  },
+  "premium_welcome": {
+   "topic": "app",
+   "args": [
+    [
+     "device",
+     "string"
+    ],
+    [
+     "networks",
+     "integer"
+    ],
+    [
+     "force",
+     "boolean"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The welcome Premium and referrals: the app's daily call (`device`: its hash of the Android ID, `networks`: how many networks are connected). The server gives a new phone its welcome days, counts the days of use and validates an invitation when due. Made at most once a UTC day unless `force`; otherwise returns the last figures (JSON: code, link, pending, ok, earned, until…). Tells the app (\"premium\" change) when it called."
+  },
+  "presence": {
+   "topic": "accounts",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Whether the other person is online / last seen, and typing."
+  },
+  "private_close": {
+   "topic": "privacy",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Ends the session (the app left the screen, the user closed the space)."
+  },
+  "private_knock": {
+   "topic": "privacy",
+   "args": [
+    [
+     "gesture",
+     "string"
+    ]
+   ],
+   "returns": "boolean",
+   "doc": "Whether this is the way in (the app then asks for the phone's authentication)."
+  },
+  "private_move": {
+   "topic": "privacy",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "private",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Moves a chat into the private space or back to the inbox. Open session only."
+  },
+  "private_open": {
+   "topic": "privacy",
+   "args": [
+    [
+     "gesture",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Opens a session, after the way in and the phone's authentication. Extra Privacy."
+  },
+  "private_remove": {
+   "topic": "privacy",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Removes the private space: its chats go back to the inbox, its way in and settings go. Open session only (the plan isn't needed to leave)."
+  },
+  "private_rooms": {
+   "topic": "privacy",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "The private chats, as `list_rooms` gives chats. Open session only."
+  },
+  "private_settings": {
+   "topic": "privacy",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "The space's settings: `{gesture, notify: \"none\"|\"neutral\", idle_secs, idle_choices}`. Open session only."
+  },
+  "private_setup": {
+   "topic": "privacy",
+   "args": [
+    [
+     "gesture",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Sets the private space up with its way in (see `private_space::valid_gesture`). Extra Privacy. Once set up, a new set-up changes nothing (and says nothing about it): the way in changes from inside the space only."
+  },
+  "private_touch": {
+   "topic": "privacy",
+   "args": [],
+   "returns": "boolean",
+   "doc": "The user is still in the space: the session goes on. False once it has ended."
+  },
+  "purge_media": {
+   "topic": "media",
+   "args": [
+    [
+     "days",
+     "integer"
+    ]
+   ],
+   "returns": "integer",
+   "doc": "Extra Privacy: removes the pictures kept from the networks' servers and, with `days` > 0, the photos, videos and voice messages received more than `days` ago that the network can give again (never the Snaps, nor what was sent from here). Returns how many files left."
+  },
+  "react": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "key",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Reacts with an emoji (`key`); the same emoji again takes it back."
+  },
+  "recent_stickers": {
+   "topic": "media",
+   "args": [
+    [
+     "limit",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The latest stickers seen or sent, each once, for the sticker tray: `[{url, mime, network, mine}]`."
+  },
+  "redact": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Deletes one of your messages for everyone (where the network allows it)."
+  },
+  "referral_invite": {
+   "topic": "app",
+   "args": [
+    [
+     "device",
+     "string"
+    ],
+    [
+     "code",
+     "string"
+    ],
+    [
+     "ticket",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "An invitation code from a link (`ticket` from the invitation page, may be empty) or typed on the welcome screen. Returns the figures, or `{\"page\": url}` when the server wants the invitation page opened first (its check that a person is there)."
+  },
+  "referral_status": {
+   "topic": "app",
+   "args": [],
+   "returns": "text",
+   "doc": "The invitation screen's figures from the last answer (\"{}\" before the first one)."
+  },
+  "refresh_poll": {
+   "topic": "polls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "poll_event_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Asks the network for a poll's latest results, when it is shown (Telegram, Discord, Messenger); the poll changes by itself when they come. Other networks: nothing."
+  },
+  "reminder_add": {
+   "topic": "schedule",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "room_name",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "at_ms",
+     "integer"
+    ]
+   ],
+   "returns": "integer",
+   "doc": "Remembers a reminder about a message; the app's alarm shows it at `at_ms`.",
+   "plan": "Plus"
+  },
+  "reminder_remove": {
+   "topic": "schedule",
+   "args": [
+    [
+     "id",
+     "integer"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Removes a reminder."
+  },
+  "reminder_take": {
+   "topic": "schedule",
+   "args": [
+    [
+     "id",
+     "integer"
+    ]
+   ],
+   "returns": "text",
+   "doc": "A reminder that is due: taken out of the list and given back to be shown (\"\" when it is gone, or without Plus).",
+   "plan": "Plus"
+  },
+  "reminders": {
+   "topic": "schedule",
+   "args": [],
+   "returns": "text",
+   "doc": "The reminders waiting, as JSON (`[{id, room, name, text, at}]`)."
+  },
+  "remove_sticker": {
+   "topic": "media",
+   "args": [
+    [
+     "pack_id",
+     "string"
+    ],
+    [
+     "url",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Removes a whole pack, or one of its stickers (`url` not empty)."
+  },
+  "request_history": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "string",
+   "doc": "Asks the network for the messages before the oldest one kept here (in the background; WhatsApp asks the phone, which must be online). Read the chat again after a few seconds."
+  },
+  "resend": {
+   "topic": "messages",
+   "args": [
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Sends a failed text again."
+  },
+  "reset_connections": {
+   "topic": "accounts",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Reconnects every network (after a network change)."
+  },
+  "room_ghost": {
+   "topic": "privacy",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "boolean",
+   "doc": "Whether this chat has its own ghost mode on (apart from the app's): its reads hidden by its own choice (engine_chat.rs has each part).",
+   "plan": "Plus or Premium"
+  },
+  "room_info": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A chat's details: members, description, settings, what can be done in it."
+  },
+  "room_media": {
+   "topic": "media",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "kind",
+     "string"
+    ],
+    [
+     "before_ts",
+     "integer"
+    ],
+    [
+     "limit",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The media of a chat: `kind` media | files | audio | links; a page before `before_ts`."
+  },
+  "schedule_message": {
+   "topic": "schedule",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "reply_to",
+     "string"
+    ],
+    [
+     "send_at_ms",
+     "integer"
+    ]
+   ],
+   "returns": "integer",
+   "doc": "Sends a message later (`send_at_ms`): text and/or a file (`path`, \"\" for none), optionally replying.",
+   "plan": "Plus"
+  },
+  "scheduled": {
+   "topic": "schedule",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The scheduled messages of a chat (\"\" for all)."
+  },
+  "search": {
+   "topic": "search",
+   "args": [
+    [
+     "query",
+     "string"
+    ],
+    [
+     "limit",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Chats whose name matches, and messages containing the words."
+  },
+  "search_messages": {
+   "topic": "search",
+   "args": [
+    [
+     "query",
+     "string"
+    ],
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "before_ts",
+     "integer"
+    ],
+    [
+     "limit",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Messages of one chat (`room_id`, \"\" for all) holding the words of `query`, newest first, older than `before_ts` (0: from the newest): `[{room_id, room_name, network, event_id, ts, sender_name, body, snippet, in_transcript}]`. In `snippet`, the words found are between U+0002 and U+0003."
+  },
+  "search_users": {
+   "topic": "search",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "query",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Known people matching the text; on WhatsApp a phone number is also looked up. On Instagram the first 5 say can_message (false: their profile has no Message button for you; start_chat refuses them)."
+  },
+  "search_users_as": {
+   "topic": "search",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "query",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "`search_users` from one account (`login_id`; \"\" for the first one)."
+  },
+  "seed_demo": {
+   "topic": "app",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Made-up chats on every network (texts and voice notes), to look at the screens on an emulator. Refused once an account is connected, so it never mixes with real chats.",
+   "blocked": true
+  },
+  "send_contact": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "name",
+     "string"
+    ],
+    [
+     "phones_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a contact card (`phones_json`: its numbers, [\"+33 6 …\", …]); WhatsApp only. Returns the message's event ID at once; it is sent in the background."
+  },
+  "send_due_now": {
+   "topic": "schedule",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Sends what is due (the app's alarm calls it at nextScheduled)."
+  },
+  "send_file": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "caption",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a file (photo, video, document) with an optional caption."
+  },
+  "send_gif": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "duration_ms",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a GIF/MP4 as a GIF."
+  },
+  "send_live_location": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "lat",
+     "number"
+    ],
+    [
+     "lon",
+     "number"
+    ],
+    [
+     "minutes",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Shares a live location for `minutes` (Telegram; WhatsApp shares one only from the phone it runs on, not from a linked device). Returns its event ID; [Engine::move_live_location] moves it, [Engine::stop_live_location] ends it."
+  },
+  "send_location": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "lat",
+     "number"
+    ],
+    [
+     "lon",
+     "number"
+    ],
+    [
+     "name",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a location (`lat`, `lon`, place `name`)."
+  },
+  "send_paid_file": {
+   "topic": "app",
+   "args": [
+    [
+     "feature",
+     "string"
+    ],
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A file sent by a paid feature (`broadcast`): refused without its plan, otherwise sent as `send_file` does."
+  },
+  "send_paid_text": {
+   "topic": "app",
+   "args": [
+    [
+     "feature",
+     "string"
+    ],
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A text sent by a paid feature (`broadcast`, `away`): refused without its plan, otherwise sent as `send_text` does."
+  },
+  "send_poll": {
+   "topic": "polls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "question",
+     "string"
+    ],
+    [
+     "answers_json",
+     "string"
+    ],
+    [
+     "max_selections",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A poll with one answer or several (`max_selections` > 1); `create_poll` (engine_poll.rs) takes the rest of what a network offers."
+  },
+  "send_report": {
+   "topic": "app",
+   "args": [
+    [
+     "text",
+     "string"
+    ],
+    [
+     "log",
+     "string"
+    ],
+    [
+     "info",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a problem report (what the person wrote and the app's logs, made anonymous on the phone) to Mosaik's server. Returns the report's reference, to quote when writing to us."
+  },
+  "send_snap": {
+   "topic": "snapchat",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "duration_secs",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends an ephemeral Snapchat Snap (photo or video) via native Bolt upload. `duration_secs`: `0` = unlimited / no timer, `1..=10` = timer in seconds."
+  },
+  "send_sticker": {
+   "topic": "media",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a sticker (WebP/PNG file)."
+  },
+  "send_text": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "reply_to",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a text (`reply_to`: a message id, or \"\")."
+  },
+  "send_text_mentions": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "reply_to",
+     "string"
+    ],
+    [
+     "mentions_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Text whose \"@Name\" parts mention people (`[{user_id, name}]`, from the chat's members). On WhatsApp, a mention is written \"@<number>\" with the person in `mentioned_jid`; the app shows the name again (`render_mentions`)."
+  },
+  "send_view_once": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a photo/video that can be opened once."
+  },
+  "send_voice": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "duration_ms",
+     "integer"
+    ],
+    [
+     "waveform_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a voice note (Ogg/Opus file; `waveform_json` may be \"[]\")."
+  },
+  "server_popups": {
+   "topic": "app",
+   "args": [
+    [
+     "request",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The popups the licence server has for this phone now (`{\"popups\": [...]}`): `request` says the app's language, versionCode, tier, days since install and the trial device hash."
+  },
+  "set_archived": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "archived",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Archives or unarchives a chat."
+  },
+  "set_blocked": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "block",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Blocks or unblocks the person of a chat."
+  },
+  "set_call_camera": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ],
+    [
+     "on",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Our camera on or off during a call: on answers the peer's request to switch to video, or upgrades an audio call; off stops our picture and keeps the peer's."
+  },
+  "set_call_muted": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ],
+    [
+     "muted",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Mutes your microphone in a call."
+  },
+  "set_chat_lock": {
+   "topic": "privacy",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "on",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Locks a chat (Extra Privacy) or takes its lock away (always allowed)."
+  },
+  "set_chat_setting": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "key",
+     "string"
+    ],
+    [
+     "choice",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Sets a chat's own choice for one setting: \"default\" (follows the app's), \"on\" or \"off\". Turning on what needs a plan the user has not is refused. Turning keeping on goes back over the chat's history in the background (`chat_settings` tells how far).",
+   "plan": "Plus"
+  },
+  "set_default_account": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Makes one of a network's accounts the default one (\"\" goes back to the first logged in). Kept in the engine so every app linked to it agrees; while that account is logged out, the first one logged in stands in."
+  },
+  "set_disappearing": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "ms",
+     "integer"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Disappearing messages: their lifetime in ms (0 turns them off)."
+  },
+  "set_draft": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Keeps a draft in a chat (shown to the user in the app)."
+  },
+  "set_ghost": {
+   "topic": "privacy",
+   "args": [
+    [
+     "settings_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Changes ghost mode: JSON {read, typing, online, stories, view_once} (Plus/Premium).",
+   "plan": "Plus (read/typing) or Premium (online, stories, view-once)"
+  },
+  "set_lab": {
+   "topic": "app",
+   "args": [
+    [
+     "name",
+     "string"
+    ],
+    [
+     "on",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Turns a Labs feature (`labs`) on or off."
+  },
+  "set_link_previews": {
+   "topic": "chats",
+   "args": [
+    [
+     "on",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Link previews on or off for every network: off, none is made from this device and Telegram and Discord are asked not to make one either."
+  },
+  "set_locale": {
+   "topic": "accounts",
+   "args": [
+    [
+     "tag",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "The phone's language (BCP 47, \"fr-CH\"), optionally followed by its other languages (\"fr-CH,de-CH,en-US\"): networks that write texts themselves (group names Instagram makes) write them in the first; the web clients' Accept-Language lists them all."
+  },
+  "set_marked_unread": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "unread",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Marks a chat unread (or not)."
+  },
+  "set_membership": {
+   "topic": "groups",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ],
+    [
+     "membership",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Adds or removes a member: `membership` \"invite\" adds them, \"leave\" removes them (or, with your own id, leaves the group)."
+  },
+  "set_muted": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "until",
+     "integer"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Mutes a chat until a time in ms (-1: forever, 0: unmute)."
+  },
+  "set_my_about": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "about",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Changes your about/bio text."
+  },
+  "set_my_avatar": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Changes your profile picture (image file)."
+  },
+  "set_my_name": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "name",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Changes your display name."
+  },
+  "set_network_paused": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "paused",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Pauses a network (disconnected, no notifications) or resumes it."
+  },
+  "set_paid_item": {
+   "topic": "app",
+   "args": [
+    [
+     "feature",
+     "string"
+    ],
+    [
+     "key",
+     "string"
+    ],
+    [
+     "value",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Keeps (an empty `value`: forgets) one item of a paid feature: refused without its plan."
+  },
+  "set_paid_items": {
+   "topic": "app",
+   "args": [
+    [
+     "feature",
+     "string"
+    ],
+    [
+     "items_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Replaces a paid feature's whole data (the quick replies' order): refused without its plan."
+  },
+  "set_pinned": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "pinned",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Pins or unpins a chat."
+  },
+  "set_private_settings": {
+   "topic": "privacy",
+   "args": [
+    [
+     "settings_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Changes some of the space's settings (`{gesture?, notify?, idle_secs?}`). Open session only."
+  },
+  "set_room_avatar": {
+   "topic": "groups",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Changes a group's picture."
+  },
+  "set_room_ghost": {
+   "topic": "privacy",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "on",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Turns a chat's own ghost mode on or off (Plus): reads, typing and, with Premium, view once openings stay hidden from that chat whatever the app's ghost mode is.",
+   "plan": "Plus or Premium"
+  },
+  "set_room_name": {
+   "topic": "groups",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "name",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Renames a group."
+  },
+  "set_room_topic": {
+   "topic": "groups",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "topic",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Changes a group's description."
+  },
+  "set_shared_prefs": {
+   "topic": "app",
+   "args": [
+    [
+     "prefs_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Phone: the app's settings a paired computer may take (its theme, Snaps in \"All\"…), as JSON; the app sets them again when they change. Engine settings aren't in it.",
+   "blocked": true
+  },
+  "set_snap_auto_save": {
+   "topic": "snapchat",
+   "args": [
+    [
+     "settings_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Snapchat auto-save settings (JSON)."
+  },
+  "set_starred": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "on",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Stars (`on`) a message, to find it again in `starred`."
+  },
+  "set_telegram_app": {
+   "topic": "accounts",
+   "args": [
+    [
+     "api_id",
+     "string"
+    ],
+    [
+     "api_hash",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Your own Telegram API ID and hash (my.telegram.org), for builds without one."
+  },
+  "set_transcript": {
+   "topic": "search",
+   "args": [
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "language",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Keeps the text of a voice message (made on the phone): the search finds it, the notifications read it out. Empty `text` forgets it."
+  },
+  "set_typing": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "typing",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Shows (or stops showing) \"typing…\" in a chat."
+  },
+  "set_viewing": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "The chat on screen (\"\" when none), every few seconds: WhatsApp then tells whether its person is online."
+  },
+  "shield_clean_file": {
+   "topic": "privacy",
+   "args": [
+    [
+     "from",
+     "string"
+    ],
+    [
+     "to",
+     "string"
+    ]
+   ],
+   "returns": "boolean",
+   "doc": "A JPEG, PNG or WebP copied to `to` without its place, device and date: false without Extra Privacy or when it can't be cleaned (the app then sends the original)."
+  },
+  "shield_clean_link": {
+   "topic": "privacy",
+   "args": [
+    [
+     "url",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "A link to open, cleaned (unchanged without Extra Privacy)."
+  },
+  "shield_clean_text": {
+   "topic": "privacy",
+   "args": [
+    [
+     "text",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "A text to send with its links cleaned: `{text, n}` (n: links changed). Unchanged without Extra Privacy."
+  },
+  "shield_hides_preview": {
+   "topic": "privacy",
+   "args": [
+    [
+     "url",
+     "string"
+    ]
+   ],
+   "returns": "boolean",
+   "doc": "Whether a link's picture comes from a third party's server (false without Extra Privacy)."
+  },
+  "shield_is_tracker": {
+   "topic": "privacy",
+   "args": [
+    [
+     "url",
+     "string"
+    ]
+   ],
+   "returns": "boolean",
+   "doc": "Whether a sign-in page's request only tracks the visitor (false without Extra Privacy)."
+  },
+  "sms_enable": {
+   "topic": "sms",
+   "args": [
+    [
+     "on",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Turns SMS on (the app has the permissions and imports them next) or off (the chats leave the inbox; the phone keeps its SMS)."
+  },
+  "sms_enabled": {
+   "topic": "sms",
+   "args": [],
+   "returns": "boolean",
+   "doc": "Whether SMS are on (Android only)."
+  },
+  "sms_import": {
+   "topic": "sms",
+   "args": [
+    [
+     "messages_json",
+     "string"
+    ]
+   ],
+   "returns": "integer",
+   "doc": "Adds messages read from the phone; known ones are skipped. `messages_json`: `[{id (\"sms:12\" / \"mms:3\"), thread, addresses: [number], names: {number: name}, from (sender's number, \"\" for ours), mine, ts (ms), body, read}]`. Returns how many were new."
+  },
+  "sms_open": {
+   "topic": "sms",
+   "args": [
+    [
+     "thread",
+     "string"
+    ],
+    [
+     "addresses_json",
+     "string"
+    ],
+    [
+     "names_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The chat of a phone conversation, made if new (a number written to from Mosaik, or an \"sms:\" link): `thread` is the phone's thread ID, `names_json` {number: name}."
+  },
+  "sms_sent": {
+   "topic": "sms",
+   "args": [
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "remote_id",
+     "string"
+    ],
+    [
+     "error",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "The phone's answer to a send: its ID for the message (\"sms:…\"), or why it failed."
+  },
+  "snap_auto_save": {
+   "topic": "snapchat",
+   "args": [],
+   "returns": "text",
+   "doc": "What is saved in Snapchat chats by the app's setting (Plus): {on, text, photos, videos, audio, snaps, mine}.",
+   "plan": "Plus"
+  },
+  "snap_save_message": {
+   "topic": "snapchat",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "save",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Snapchat: saves or unsaves a chat message or Snap in the conversation (`UpdateKind::Save` / `Unsave`)."
+  },
+  "snap_use_here": {
+   "topic": "snapchat",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Snapchat: this device reads the account's chats again when another session (Snapchat Web, or Mosaik logged in on its own on another device) took the key that reads them. That other session then can't read them any more."
+  },
+  "snap_view_all": {
+   "topic": "snapchat",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "integer",
+   "doc": "Snapchat: marks every Snap of a chat not opened yet as viewed, as if each was watched (the sender sees \"Opened\"). Returns how many Snapchat took."
+  },
+  "snapchat_stories": {
+   "topic": "snapchat",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Snapchat friends' stories as story groups (the shape of `statuses`), unwatched first, as the account `login_id` sees them (\"\" or an account no longer here: the first one). \"[]\" while stories are off or Snapchat is not connected."
+  },
+  "snapchat_story_seen": {
+   "topic": "snapchat",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "snap_id",
+     "string"
+    ],
+    [
+     "owner_id",
+     "string"
+    ],
+    [
+     "created_ms",
+     "integer"
+    ],
+    [
+     "expires_ms",
+     "integer"
+    ],
+    [
+     "tell",
+     "boolean"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "One snap of a friend's story was shown with the account `login_id` (\"\": the first one). Remembered here for that account only; Snapchat is told only with `tell` (seen receipts on) and ghost mode off for stories.",
+   "plan": "Premium"
+  },
+  "starred": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The starred messages of a chat (\"\" for all)."
+  },
+  "start": {
+   "topic": "accounts",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Connects every account that was logged in (and not turned off).",
+   "blocked": true
+  },
+  "start_call": {
+   "topic": "calls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Starts a voice call (sound needs the Mosaik app)."
+  },
+  "start_chat": {
+   "topic": "chats",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "identifier",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Opens (creating if needed) the chat with a contact, a phone number or an address, from the first account."
+  },
+  "start_chat_as": {
+   "topic": "chats",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "identifier",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Opens (creating if needed) the chat with someone from one account (`login_id`; \"\" for the first one)."
+  },
+  "start_login": {
+   "topic": "accounts",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "flow_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Starts a sign-in (prefer the login_start tool)."
+  },
+  "start_video_call": {
+   "topic": "calls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Starts a video call (needs the Mosaik app)."
+  },
+  "statuses": {
+   "topic": "stories",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "WhatsApp statuses of the last 24 hours, grouped by person: unseen first, newest first."
+  },
+  "sticker_packs": {
+   "topic": "media",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "The sticker packs kept here, the user's own first, then the newest: `[{id, title, network, mine, stickers: [{url, emoji, mime}]}]`."
+  },
+  "stop": {
+   "topic": "accounts",
+   "args": [],
+   "returns": "nothing",
+   "doc": "",
+   "blocked": true
+  },
+  "stop_live_location": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Ends a live location shared here (where it last was)."
+  },
+  "story_targets": {
+   "topic": "stories",
+   "args": [],
+   "returns": "JSON text",
+   "doc": "Every account that is logged in, as a target of a story: `[{network, network_name, login_id, name, default, supported, photo, video, text, music, mentions, close_friends, reason}]`. `text`: a story of text alone (the others take a picture of the text)."
+  },
+  "submit_login": {
+   "topic": "accounts",
+   "args": [
+    [
+     "session_id",
+     "string"
+    ],
+    [
+     "input_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Gives a sign-in step's values (prefer login_continue)."
+  },
+  "suggest": {
+   "topic": "chats",
+   "args": [
+    [
+     "kind",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "note",
+     "string"
+    ]
+   ],
+   "returns": "boolean",
+   "doc": "Sends an idea to Mosaik's server: `kind` \"network\" (`text` names it) or \"feature\" (`text` says what). With Extra Privacy it goes without the phone's reference, so nothing ties it to this phone (the plan promises nothing is kept about the person); otherwise the reference lets \"forget\" find it later. Returns whether it was sent anonymously."
+  },
+  "suggest_network": {
+   "topic": "chats",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "note",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Tells Mosaik's server which network someone would like to see added."
+  },
+  "tiktok_comments": {
+   "topic": "tiktok",
+   "args": [
+    [
+     "video_id",
+     "string"
+    ],
+    [
+     "parent",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A video's comments ([parent] empty) or a comment's replies, twenty at a time: `{comments, next}` with the fields of `instagram_comments`."
+  },
+  "tiktok_feed": {
+   "topic": "tiktok",
+   "args": [
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "TikTok's For You feed, ten videos at a time (each read is new, as on tiktok.com): `{posts, next}`, each post shaped like an Instagram reel plus network \"tiktok\", author_sec_uid, saved, saves, shares."
+  },
+  "tiktok_following": {
+   "topic": "tiktok",
+   "args": [
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "TikTok's Following feed (the videos of the accounts the user follows), as `tiktok_feed`."
+  },
+  "tiktok_media": {
+   "topic": "tiktok",
+   "args": [
+    [
+     "video_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A TikTok video read in full (from its public page), as a reel: the tile of a list that gave only its picture and video."
+  },
+  "tiktok_profile": {
+   "topic": "tiktok",
+   "args": [
+    [
+     "username",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A TikTok account's profile, by username ([username] empty: the user's own), shaped as `instagram_profile` plus network \"tiktok\", sec_uid, likes, friends and me."
+  },
+  "tiktok_read": {
+   "topic": "tiktok",
+   "args": [
+    [
+     "kind",
+     "string"
+    ],
+    [
+     "raw",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Reads what TikTok's page answered (TikTokPage.kt) into the app's shapes: `kind` is \"items\" (a list of videos: `{posts, next}`), \"music\" (a sound's detail: `{music, count}`) \"comment\" (a comment just written: the comment) or \"item\" (one video read in full from `api/item/detail/`: the post, with whether the user liked it and saved it)."
+  },
+  "tiktok_video": {
+   "topic": "tiktok",
+   "args": [
+    [
+     "item_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A TikTok video to play in the app (JSON: url, cover, w, h, desc, author, username, avatar, likes, comments, and the cookie its link wants), read from its public page."
+  },
+  "tiktok_video_cookie": {
+   "topic": "tiktok",
+   "args": [],
+   "returns": "text",
+   "doc": "The Cookie header TikTok's video servers want for the feed's videos (with its referrer)."
+  },
+  "tiktok_videos": {
+   "topic": "tiktok",
+   "args": [
+    [
+     "username",
+     "string"
+    ],
+    [
+     "sec_uid",
+     "string"
+    ],
+    [
+     "next",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "An account's videos, thirty at a time: `{posts, next}` as `tiktok_feed`, without the page (the app asks tiktok.com's page first: TikTok wants its signature for this list). When TikTok answers nothing, the first page is the latest videos of its creator embed, read in full when opened."
+  },
+  "timeline": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "before_ts",
+     "integer"
+    ],
+    [
+     "limit",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The messages of a chat, newest first, before `before_ts` (0: the newest)."
+  },
+  "track_analytics": {
+   "topic": "app",
+   "args": [
+    [
+     "batch_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Sends a batch of anonymous product-analytics events to Mosaik's Cloudflare Worker (`/events`). Fire-and-forget: never blocks the UI and silently drops on network failure."
+  },
+  "transcribe": {
+   "topic": "search",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "model",
+     "string"
+    ],
+    [
+     "pcm",
+     "string"
+    ],
+    [
+     "language",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The text of a voice message: `pcm` is a file of 16 kHz mono float samples, `language` empty to find it. Progress is told as \"transcript\" events. `{text, language}`.",
+   "plan": "Premium"
+  },
+  "transcribe_release": {
+   "topic": "search",
+   "args": [],
+   "returns": "nothing",
+   "doc": "Frees the model's memory."
+  },
+  "transcribe_supported": {
+   "topic": "search",
+   "args": [],
+   "returns": "boolean",
+   "doc": "Whether voice notes can be transcribed on this device."
+  },
+  "transcript": {
+   "topic": "search",
+   "args": [
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "The text of a voice message, \"\" when it was never transcribed."
+  },
+  "view_once_closed": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "After the last allowed opening the file is deleted (unless Ghost Mode view-once is on)."
+  },
+  "view_once_open": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Opens view once media: the file and how many openings remain, or an error."
+  },
+  "vote_poll": {
+   "topic": "polls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "poll_event_id",
+     "string"
+    ],
+    [
+     "answer_i_ds_json",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "A vote (the app's answer IDs; none takes it back), on any network."
+  },
+  "wa_join_invite": {
+   "topic": "groups",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Joins the WhatsApp group of an invite card (a message with \"com.omnichat.wa_invite\"): {\"room_id\": the group's room (\"\" while pending), \"pending\": an admin has to approve}."
+  },
+  "wa_join_link": {
+   "topic": "groups",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "link",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Joins a WhatsApp group from an invite link (https://chat.whatsapp.com/…) seen in a chat of the account (`room_id`): same answer as wa_join_invite."
+  },
+  "wait_login": {
+   "topic": "accounts",
+   "args": [
+    [
+     "session_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Waits for the login's next step (a new QR code, or done)."
+  },
+  "whatsapp_answer_business": {
+   "topic": "whatsapp",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "index",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Answers a WhatsApp business message with its answer number `index` (of its \"com.omnichat.wa_answers\"). Returns the answer's event ID."
+  },
+  "whatsapp_answer_event": {
+   "topic": "polls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_id",
+     "string"
+    ],
+    [
+     "answer",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Answers a WhatsApp event: \"going\", \"not_going\" or \"maybe\"."
+  },
+  "whatsapp_check_numbers": {
+   "topic": "whatsapp",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "phones_json",
+     "string"
+    ]
+   ],
+   "returns": "string",
+   "doc": "Which phone numbers (with their country code) have WhatsApp, 50 at most a call: [{phone, on_whatsapp, jid}]. Nothing is sent to them."
+  },
+  "whatsapp_send_event": {
+   "topic": "polls",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "name",
+     "string"
+    ],
+    [
+     "description",
+     "string"
+    ],
+    [
+     "start_ms",
+     "integer"
+    ],
+    [
+     "end_ms",
+     "integer"
+    ],
+    [
+     "place",
+     "string"
+    ],
+    [
+     "as_call",
+     "boolean"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Creates a WhatsApp event in a chat (times in ms, 0 for none; `as_call`: a call event). Returns the message's event ID at once; it is sent in the background."
+  },
+  "whatsapp_send_group_invite": {
+   "topic": "groups",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "group_room_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a chat an invite card to a WhatsApp group (`group_room_id`) the user can invite to."
+  }
+ }
+}

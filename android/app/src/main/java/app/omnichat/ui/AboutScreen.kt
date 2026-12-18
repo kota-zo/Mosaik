@@ -130,7 +130,7 @@ fun AboutScreen(back: () -> Unit) {
                     }
                     IosSwitch(checked = stats, onCheckedChange = { stats = it; app.omnichat.Analytics.setEnabled(context, it) })
                 }
-                AccentOutlinedButton(onClick = { document = "License" to "LICENSE.txt" }, modifier = Modifier.padding(top = 8.dp)) { Text(tr("License (PolyForm Shield 1.0.0)")) }
+                AccentOutlinedButton(onClick = { document = "License" to "LICENSE.txt" }, modifier = Modifier.padding(top = 8.dp)) { Text(tr("License (PolyForm Strict 1.0.0)")) }
                 AccentOutlinedButton(
                     onClick = { document = "Third-party licenses" to "THIRD_PARTY_NOTICES.txt" },
                     modifier = Modifier.padding(top = 8.dp),

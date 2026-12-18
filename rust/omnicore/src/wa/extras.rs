@@ -124,7 +124,7 @@ impl Wa {
 
     /// Whether texts sent here get a link preview (on unless the setting says "0").
     pub(super) fn previews_on(&self) -> bool {
-        self.inbox.setting("wa.link_previews").as_deref() != Some("0")
+        crate::inbox::link_previews_on(&self.inbox)
     }
 
     // ---- Channels ----
@@ -162,7 +162,7 @@ impl Wa {
 }
 
 /// A web page's preview, for a sent text: (title, description, JPEG thumbnail).
-pub(super) async fn fetch_preview(url: &str) -> Option<(String, String, Option<Vec<u8>>)> {
+pub(crate) async fn fetch_preview(url: &str) -> Option<(String, String, Option<Vec<u8>>)> {
     // Redirects followed to public addresses only, as the first one.
     let redirects = reqwest::redirect::Policy::custom(|a| {
         if a.previous().len() >= 5 || !public_url(a.url().as_str()) { a.stop() } else { a.follow() }

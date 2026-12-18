@@ -73,6 +73,27 @@ impl Wa {
         Ok(found.into_iter().find(|r| r.is_registered).map(|r| r.pn_jid.unwrap_or(r.jid).to_non_ad().to_string()))
     }
 
+    /// Which of these phone numbers have WhatsApp: (number as given, its account or None).
+    pub async fn check_numbers(&self, phones: &[String]) -> R<Vec<(String, Option<String>)>> {
+        let mut asked = vec![];
+        for p in phones {
+            let digits: String = p.chars().filter(|c| c.is_ascii_digit()).collect();
+            if digits.len() >= 6 {
+                let jid: Jid = format!("{digits}@s.whatsapp.net").parse().map_err(|e| err(format!("{e:?}")))?;
+                asked.push((p.clone(), digits, jid));
+            }
+        }
+        let found = if asked.is_empty() { vec![] } else { self.client()?.contacts().is_on_whatsapp(&asked.iter().map(|a| a.2.clone()).collect::<Vec<_>>()).await.map_err(err)? };
+        let user_of = |j: &Jid| j.to_non_ad().to_string().split('@').next().unwrap_or("").to_string();
+        Ok(phones
+            .iter()
+            .map(|p| {
+                let hit = asked.iter().find(|a| &a.0 == p).and_then(|a| found.iter().find(|r| r.is_registered && (user_of(&r.jid) == a.1 || r.pn_jid.as_ref().is_some_and(|j| user_of(j) == a.1))));
+                (p.clone(), hit.map(|r| r.pn_jid.clone().unwrap_or(r.jid.clone()).to_non_ad().to_string()))
+            })
+            .collect())
+    }
+
     /// The room of a chat (a person or a group), created when needed.
     pub fn room_for_chat(&self, chat: &str, name: &str) -> Option<String> {
         self.room(chat, chat.ends_with("@g.us"), name)
@@ -431,7 +452,7 @@ impl Wa {
 
     /// A person's address in every form a vote may be sealed with: as given, without the
     /// device ("123:4@…" → "123@…"), and the other form (phone number ↔ LID) when known.
-    async fn address_forms(client: &whatsapp_rust::Client, jid: &str) -> Vec<Jid> {
+    pub(super) async fn address_forms(client: &whatsapp_rust::Client, jid: &str) -> Vec<Jid> {
         let mut out: Vec<String> = vec![jid.to_string()];
         let bare = match jid.split_once('@') {
             Some((user, server)) => format!("{}@{server}", user.split(':').next().unwrap_or(user)),

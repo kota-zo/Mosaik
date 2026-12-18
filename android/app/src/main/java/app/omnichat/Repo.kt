@@ -211,7 +211,7 @@ data class NetworkInfo(val id: String, val name: String, val note: String, val s
 
 object Networks {
     /** The networks we test and support first; the others are behind Accounts → Experimental networks. */
-    val core = setOf("whatsapp", "instagram", "messenger", "telegram", "signal", "discord", "snapchat", "tiktok", "sms")
+    val core = setOf("whatsapp", "instagram", "messenger", "telegram", "signal", "discord", "snapchat", "tiktok", "sms", "rcs")
 
     private val names = mapOf(
         "whatsapp" to "WhatsApp", "messenger" to "Messenger", "instagram" to "Instagram",
@@ -219,7 +219,7 @@ object Networks {
         "twitter" to "X", "linkedin" to "LinkedIn", "discord" to "Discord", "snapchat" to "Snapchat", "tiktok" to "TikTok", "bluesky" to "Bluesky",
         "googlechat" to "Google Chat", "signal" to "Signal", "line" to "LINE", "teams" to "Teams",
         "gvoice" to "Google Voice", "groupme" to "GroupMe", "tumblr" to "Tumblr", "zulip" to "Zulip", "irc" to "IRC",
-        "kakaotalk" to "KakaoTalk", "mattermost" to "Mattermost", "tinder" to "Tinder", "sms" to "SMS",
+        "kakaotalk" to "KakaoTalk", "mattermost" to "Mattermost", "tinder" to "Tinder", "sms" to "SMS", "rcs" to "RCS",
     )
     private val colors = mapOf(
         "whatsapp" to Color(0xFF25D366), "messenger" to Color(0xFF0084FF), "instagram" to Color(0xFFE1306C),
@@ -229,7 +229,7 @@ object Networks {
         "line" to Color(0xFF06C755), "teams" to Color(0xFF5B5FC7), "gvoice" to Color(0xFF34A853),
         "groupme" to Color(0xFF00AFF0), "tumblr" to Color(0xFF36465D), "zulip" to Color(0xFF6492FE), "irc" to Color(0xFF8A8A8A),
         "kakaotalk" to Color(0xFFFEE500), "mattermost" to Color(0xFF1E325C), "tinder" to Color(0xFFFE3C72),
-        "sms" to Color(0xFF34B95A),
+        "sms" to Color(0xFF34B95A), "rcs" to Color(0xFF1A73E8),
     )
 
     fun name(id: String) = names[id] ?: id
@@ -518,6 +518,9 @@ class Repo private constructor(
 
     /** The one switch: everything on (a ghost) or everything off. */
     suspend fun setGhostAll(on: Boolean) = setGhost(Ghost(on, on, on, on, on))
+    /** Link previews made for what the user sends (privacy): on, or off for every network. */
+    suspend fun linkPreviews(): Boolean = withContext(Dispatchers.IO) { core.linkPreviews() }
+    suspend fun setLinkPreviews(on: Boolean) = withContext(Dispatchers.IO) { core.setLinkPreviews(on) }
 
     /** Opens delivered view once media: the file and the openings left, or null once used up. */
     /** The file and how many openings remain; throws with the engine's reason ("already opened"…). */
@@ -741,6 +744,13 @@ class Repo private constructor(
     /** Shares a place. */
     suspend fun sendLocation(roomId: String, lat: Double, lon: Double, name: String = "") =
         withContext(Dispatchers.IO) { core.sendLocation(roomId, lat, lon, name) }
+    /** Shares a live location for `minutes` (Telegram): its event ID, then moved and stopped. */
+    suspend fun sendLiveLocation(roomId: String, lat: Double, lon: Double, minutes: Int): String =
+        withContext(Dispatchers.IO) { core.sendLiveLocation(roomId, lat, lon, minutes.toUInt()) }
+    suspend fun moveLiveLocation(roomId: String, eventId: String, lat: Double, lon: Double) =
+        withContext(Dispatchers.IO) { core.moveLiveLocation(roomId, eventId, lat, lon) }
+    suspend fun stopLiveLocation(roomId: String, eventId: String) =
+        withContext(Dispatchers.IO) { core.stopLiveLocation(roomId, eventId) }
 
     // ---- WhatsApp cards (contacts, group invites) ----
     /** Sends a contact card: its name and phone numbers (WhatsApp). */
@@ -752,6 +762,18 @@ class Repo private constructor(
     /** Joins a group from its invite link, seen in a chat of the account: as waJoinInvite. */
     suspend fun waJoinLink(roomId: String, link: String): JSONObject =
         withContext(Dispatchers.IO) { JSONObject(core.waJoinLink(roomId, link)) }
+    /** Creates a WhatsApp event (times in ms, 0 for none). */
+    suspend fun waSendEvent(roomId: String, name: String, description: String, startMs: Long, endMs: Long, place: String, call: Boolean): String =
+        withContext(Dispatchers.IO) { core.whatsappSendEvent(roomId, name, description, startMs, endMs, place, call) }
+    /** Answers a WhatsApp event: "going", "not_going" or "maybe". */
+    suspend fun waAnswerEvent(roomId: String, eventId: String, answer: String) =
+        withContext(Dispatchers.IO) { core.whatsappAnswerEvent(roomId, eventId, answer) }
+    /** Answers a business message with its answer number `index`. */
+    suspend fun waAnswerBusiness(roomId: String, eventId: String, index: Int): String =
+        withContext(Dispatchers.IO) { core.whatsappAnswerBusiness(roomId, eventId, index.toUInt()) }
+    /** Sends a chat an invite card to one of the user's WhatsApp groups. */
+    suspend fun waSendGroupInvite(roomId: String, groupRoomId: String): String =
+        withContext(Dispatchers.IO) { core.whatsappSendGroupInvite(roomId, groupRoomId) }
 
     /** Sends a photo, video or voice note that opens only once (WhatsApp). */
     suspend fun sendViewOnce(roomId: String, path: String) = withContext(Dispatchers.IO) { core.sendViewOnce(roomId, Shield.cleanFile(OmniApp.instance, path)) }.also { Analytics.feature("send_view_once") }
@@ -1716,6 +1738,8 @@ data class Caps(
     val call: Boolean = false, val videoCall: Boolean = false,
     /** What the network's polls allow, for the poll dialog. */
     val poll: PollLimits = PollLimits(),
+    /** WhatsApp: events made and answered here, invites to the user's groups, business answers. */
+    val events: Boolean = false, val groupInvite: Boolean = false, val answers: Boolean = false,
 ) {
     companion object {
         fun parse(o: JSONObject?, network: String = "") = Caps(
@@ -1736,6 +1760,7 @@ data class Caps(
             o?.optBoolean("msg_info") == true, o?.optBoolean("pin") == true,
             o?.optBoolean("call") == true, o?.optBoolean("video_call") == true,
             PollLimits.parse(o?.optJSONObject("poll"), network),
+            o?.optBoolean("events") == true, o?.optBoolean("group_invite") == true, o?.optBoolean("answers") == true,
         )
     }
 }

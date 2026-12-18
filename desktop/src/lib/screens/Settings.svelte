@@ -133,8 +133,10 @@
     if (text) notices = text;
   }
 
+  let previews = $state(true);
   $effect(() => {
     loadGhost().then((g) => (ghost = g));
+    api.linkPreviews().then((v) => (previews = !!v)).catch(() => {});
     if (inTauri) getVersion().then((v) => (version = v));
     shell<string>("engine_data_dir").then((d) => (dataDir = d ?? ""));
     app.loadPremium();
@@ -413,6 +415,11 @@
         <div class="row"><span class="grow">{t("Watch stories secretly")}</span><Switch bind:checked={ghost.stories} onchange={saveGhost} /></div>
         <div class="row"><span class="grow">{t("Open view-once secretly")}</span><Switch bind:checked={ghost.view_once} onchange={saveGhost} /></div>
       </div>
+      <h2>{t("Link previews")}</h2>
+      <p class="note dim">{t("A link's preview is made by opening the link from your device, which the site can see. Off: no preview is made for the links you send, on any network.")}</p>
+      <div class="group">
+        <div class="row"><span class="grow">{t("Link previews")}</span><Switch bind:checked={previews} onchange={() => app.run(() => api.setLinkPreviews(previews))} /></div>
+      </div>
     {:else if section === "premium"}
       <h2>{t("Mosaik Premium")}</h2>
       <div class="premium-card" class:active={p.active}>
@@ -571,7 +578,7 @@
         <p class="dim">{t("Version %1", version || "dev")}</p>
         <button class="btn" onclick={showWhatsNew}><Sparkle size={15} weight="fill" /> {t("What's new")}</button>
         <p class="dim">{t("Mosaik puts all your chats in one inbox. Everything runs on this computer: no server in between.")}</p>
-        <p class="dim small">PolyForm Shield 1.0.0 · {t("Mosaik is not affiliated with or endorsed by Meta, WhatsApp, Instagram, Telegram, Discord, Signal, Snap, TikTok or LinkedIn.")}</p>
+        <p class="dim small">PolyForm Strict 1.0.0 · {t("Mosaik is not affiliated with or endorsed by Meta, WhatsApp, Instagram, Telegram, Discord, Signal, Snap, TikTok or LinkedIn.")}</p>
       </div>
       <div class="group about-group">
         {#if updates.supported}

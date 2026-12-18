@@ -14,6 +14,7 @@ export const NETWORK_NAMES: Record<string, string> = {
   signal: "Signal",
   linkedin: "LinkedIn",
   sms: "SMS",
+  rcs: "RCS",
 };
 
 export const NETWORK_COLORS: Record<string, string> = {
@@ -27,10 +28,11 @@ export const NETWORK_COLORS: Record<string, string> = {
   signal: "#3A76F0",
   linkedin: "#0A66C2",
   sms: "#34B95A",
+  rcs: "#1A73E8",
 };
 
 /** The networks shown to everyone; the others (LinkedIn…) only with Labs' experimental networks on. */
-export const CORE_NETWORKS = new Set(["whatsapp", "instagram", "messenger", "telegram", "signal", "discord", "snapchat", "tiktok", "sms"]);
+export const CORE_NETWORKS = new Set(["whatsapp", "instagram", "messenger", "telegram", "signal", "discord", "snapchat", "tiktok", "sms", "rcs"]);
 
 export const networkName = (id: string) => NETWORK_NAMES[id] ?? id;
 export const networkColor = (id: string) => NETWORK_COLORS[id] ?? "#8E8E93";

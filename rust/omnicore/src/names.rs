@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn phones_are_written_out() {
         assert_eq!(format_phone("+41790000001"), "+41 79 000 00 01");
-        assert_eq!(format_phone("+33639980012"), "+33 6 39 98 00 12");
+        assert_eq!(format_phone("+33600000012"), "+33 6 00 00 00 12");
         assert_eq!(format_phone("+14155550100"), "+1 415-555-0100");
         assert_eq!(format_phone("+4915100000001"), "+49 151 00000001");
         assert_eq!(format_phone("+447700900123"), "+44 7700 900123");

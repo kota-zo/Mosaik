@@ -10,6 +10,7 @@
   import Avatar from "../ui/Avatar.svelte";
   import Modal from "../ui/Modal.svelte";
   import PollCreate from "./chat/PollCreate.svelte";
+  import WhatsAppCreate from "./chat/WhatsAppCreate.svelte";
   import NetworkGlyph from "../ui/NetworkGlyph.svelte";
   import Spinner from "../ui/Spinner.svelte";
   import MagnifyingGlass from "phosphor-svelte/lib/MagnifyingGlass";
@@ -285,6 +286,8 @@
   </Modal>
 {:else if m?.name === "poll"}
   <PollCreate roomId={m.arg.roomId} network={m.arg.network ?? ""} limits={m.arg.limits ?? {}} onclose={close} />
+{:else if m?.name === "wa-create"}
+  <WhatsAppCreate roomId={m.arg.roomId} kind={m.arg.kind} onclose={close} />
 {:else if m?.name === "schedule"}
   <Modal onclose={close} title={t("Schedule message")} width={420}>
     <div class="form">

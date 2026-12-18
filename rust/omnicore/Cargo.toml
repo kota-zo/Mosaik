@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 description = "Omnichat's core: every network in one store, behind one typed API for the apps"
-# Licence: PolyForm Shield 1.0.0 (LICENSE at the repository root). Shipped dependencies must stay
+# Licence: PolyForm Strict 1.0.0 (LICENSE at the repository root). Shipped dependencies must stay
 # permissive or MPL-2.0 (tools/rust-notices.py fails on anything else: no GPL/AGPL/LGPL).
 
 [lib]
@@ -48,10 +48,12 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 thiserror = "2"
 log = "0.4"
 anyhow = "1"
-grammers-client = "0.12"
-grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
-grammers-mtsender = "0.12"
-grammers-crypto = "0.12"
+# Telegram (MIT/Apache-2.0): grammers from its Codeberg repository, past its last crates.io
+# release (0.12.0, layer 233), at layer 234 with TCP_NODELAY on its connections.
+grammers-client = { git = "https://codeberg.org/Lonami/grammers.git", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd" }
+grammers-session = { git = "https://codeberg.org/Lonami/grammers.git", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd", default-features = false, features = ["serde"] }
+grammers-mtsender = { git = "https://codeberg.org/Lonami/grammers.git", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd" }
+grammers-crypto = { git = "https://codeberg.org/Lonami/grammers.git", rev = "11e13a989a754f9cf01a798480a2e20ce9e5b1fd" }
 num-bigint = "0.5"
 sha1 = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -84,7 +86,7 @@ curve25519-dalek = "4"
 sha2 = "0.10"
 hmac = "0.12"
 hkdf = "0.12"
-p256 = { version = "0.13", features = ["ecdh", "pkcs8"] }
+p256 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
 base64 = "0.22"
 zeroize = "1"
 aes = "0.9"
@@ -120,7 +122,9 @@ rqrr = "0.11"
 
 # Voice messages to text, on the phone and the computer (whisper.cpp, MIT; its bindings, Unlicense).
 [target.'cfg(any(all(target_os = "android", target_arch = "aarch64"), all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))))'.dependencies]
-whisper-rs = { version = "0.16", default-features = false }
+# Its logs (whisper.cpp's and ggml's) go to the `log` crate, never to stdout (mosaik-mcp speaks
+# JSON-RPC there).
+whisper-rs = { version = "0.16", default-features = false, features = ["log_backend"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"

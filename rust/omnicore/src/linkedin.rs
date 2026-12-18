@@ -669,6 +669,12 @@ impl Li {
             }
             _ => {}
         }
+        // Starred (pinned here) and archived there, as the conversation's categories say.
+        self.inbox.chat_state_from_network(
+            &room,
+            &crate::inbox::NetChatState { pinned: Some(c.has_category("STARRED")), archived: Some(c.has_category("ARCHIVE")), ..Default::default() },
+            false,
+        );
         // What LinkedIn turned off in this chat (edits, reactions…): the chat's menus follow.
         let off: Vec<&str> = c.disabled_features.iter().map(|f| f.disabled_feature.as_str()).collect();
         let k = self.key(&format!("off.{}", c.entity_urn));
@@ -1280,6 +1286,14 @@ impl Li {
     /// "Typing…" (LinkedIn has no "stopped": it fades by itself).
     pub async fn typing(&self, conv: &str) -> R<()> {
         self.post(&format!("{CONVS}?action=typing"), &json!({ "conversationUrn": conv }), JSON).await.map(|_| ())
+    }
+
+    /// Adds or takes away a chat's category: "STARRED" (pinned here) or "ARCHIVE" (archived), as
+    /// linkedin.com's messaging does.
+    pub async fn set_category(&self, conv: &str, category: &str, on: bool) -> R<()> {
+        let action = if on { "addCategory" } else { "removeCategory" };
+        let body = json!({ "conversationUrns": [conv], "category": category });
+        self.post(&format!("{CONVS}?action={action}"), &body, JSON).await.map(|_| ())
     }
 
     pub async fn set_muted(&self, conv: &str, muted: bool) -> R<()> {

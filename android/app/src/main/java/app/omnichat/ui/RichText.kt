@@ -2,6 +2,7 @@ package app.omnichat.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -47,7 +48,16 @@ object RichText {
      *  networks that turn them into their formatting when sending (shown so before the echo). */
     fun markersIn(roomId: String, msg: app.omnichat.Message): Boolean {
         val net = networks[roomId].orEmpty()
-        return net == "whatsapp" || (msg.mine && net in setOf("telegram", "discord"))
+        return net == "whatsapp" || (msg.mine && net in setOf("telegram", "discord", "signal"))
+    }
+
+    /** What a network formats, as the composer's bar offers it (none: no bar). */
+    fun formatsOf(network: String): Set<String> = when (network) {
+        "whatsapp" -> setOf("bold", "italic", "strike", "code", "block", "quote", "bullets", "numbers")
+        "telegram" -> setOf("bold", "italic", "strike", "code", "block", "quote", "spoiler", "link")
+        "discord" -> setOf("bold", "italic", "strike", "code", "block", "quote", "spoiler", "link", "bullets", "numbers")
+        "signal" -> setOf("bold", "italic", "strike", "code", "spoiler")
+        else -> emptySet()
     }
 
     private const val CODE_BG_DARK = 0x33FFFFFF
@@ -228,7 +238,7 @@ object RichText {
     /** Plain text with markers as HTML (null when it has none): the same rules as the
      *  engine's (richtext.rs). */
     fun markersToHtml(text: String): String? {
-        if (text.none { it in "*_~`|>" }) return null
+        if (text.none { it in "*_~`|>[-." }) return null
         val out = StringBuilder()
         var rest = text
         var any = false
@@ -256,6 +266,20 @@ object RichText {
         val out = StringBuilder()
         var i = 0
         while (i < ls.size) {
+            // "- x" and "1. x" lines: a list (the same rules as the engine's markers).
+            val first = listItem(ls[i])
+            if (first != null) {
+                val numbered = first.first != null
+                out.append(if (numbered) (if (first.first == 1) "<ol>" else "<ol start=\"${first.first}\">") else "<ul>")
+                while (i < ls.size) {
+                    val it = listItem(ls[i]) ?: break
+                    if ((it.first != null) != numbered) break
+                    out.append("<li>").append(inline(it.second)).append("</li>")
+                    i++
+                }
+                out.append(if (numbered) "</ol>" else "</ul>")
+                continue
+            }
             if (ls[i].startsWith("> ") || ls[i] == ">") {
                 out.append("<blockquote>")
                 var first = true
@@ -275,12 +299,41 @@ object RichText {
         return out.toString()
     }
 
+    /** "- x" or "3. x" at a line's start: (its number or null, the item). */
+    private fun listItem(line: String): Pair<Int?, String>? {
+        if (line.startsWith("- ") && line.length > 2 && line.substring(2).isNotBlank()) return null to line.substring(2)
+        val digits = line.takeWhile { it.isDigit() }
+        if (digits.length in 1..9 && line.startsWith("$digits. ") && line.length > digits.length + 2) return digits.toInt() to line.substring(digits.length + 2)
+        return null
+    }
+
+    /** "[label](https://…)" at `k`: the label, the address and where it ends. */
+    private fun linkAt(s: String, k: Int): Triple<String, String, Int>? {
+        if (s[k] != '[') return null
+        val close = s.indexOf("](", k)
+        if (close < 0) return null
+        val label = s.substring(k + 1, close)
+        if (label.isBlank() || label.any { it == '[' || it == ']' || it == '\n' }) return null
+        val end = s.indexOf(')', close + 2)
+        if (end < 0) return null
+        val url = s.substring(close + 2, end)
+        val lower = url.lowercase()
+        if (!(lower.startsWith("https://") || lower.startsWith("http://")) || url.length <= 8 || url.any { it == ' ' || it == '(' }) return null
+        return Triple(label, url, end + 1)
+    }
+
     private fun inline(s: String): String {
         val out = StringBuilder()
         var k = 0
         while (k < s.length) {
             val c = s[k]
             val prev = if (k > 0) s[k - 1] else null
+            val link = linkAt(s, k)
+            if (link != null) {
+                out.append("<a href=\"").append(esc(link.second)).append("\">").append(inline(link.first)).append("</a>")
+                k = link.third
+                continue
+            }
             if (c == '`') {
                 val e = s.indexOf('`', k + 1)
                 if (e > k + 1) { out.append("<code>").append(esc(s.substring(k + 1, e))).append("</code>"); k = e + 1; continue }
@@ -395,9 +448,10 @@ object RichText {
  * selection between markers (or takes them away when they are already there).
  */
 @Composable
-fun FormatBar(state: TextFieldState, skin: Skin, modifier: Modifier = Modifier) {
+fun FormatBar(state: TextFieldState, skin: Skin, network: String, modifier: Modifier = Modifier) {
     val sel = state.selection
-    if (sel.collapsed) return
+    val formats = RichText.formatsOf(network)
+    if (sel.collapsed || formats.isEmpty()) return
     fun wrap(open: String, close: String = open) {
         val s = sel.min
         val e = sel.max
@@ -434,18 +488,52 @@ fun FormatBar(state: TextFieldState, skin: Skin, modifier: Modifier = Modifier) 
             selection = TextRange(s, s + quoted.length)
         }
     }
-    data class Item(val label: String, val desc: String, val style: SpanStyle, val act: () -> Unit)
+    // Each selected line as a list item ("- " or "1. ", "2. "…), or back to plain lines.
+    fun list(numbered: Boolean) {
+        val t = state.text.toString()
+        val s = t.lastIndexOf('\n', (sel.min - 1).coerceAtLeast(0)).let { if (it < 0 || sel.min == 0) 0 else it + 1 }
+        val lines = t.substring(s, sel.max).split('\n')
+        val mark = { i: Int -> if (numbered) "${i + 1}. " else "- " }
+        val already = lines.withIndex().all { (i, l) -> l.startsWith(mark(i)) }
+        val out = lines.withIndex().joinToString("\n") { (i, l) -> if (already) l.removePrefix(mark(i)) else mark(i) + l }
+        state.edit {
+            replace(s, sel.max, out)
+            selection = TextRange(s, s + out.length)
+        }
+    }
+    // The selection as a link's label: "[label](https://)", the address selected to type over.
+    fun link() {
+        val s = sel.min
+        val e = sel.max
+        val label = state.text.substring(s, e)
+        val isUrl = label.startsWith("https://") || label.startsWith("http://")
+        state.edit {
+            if (isUrl) {
+                replace(s, e, "[$label]($label)")
+                selection = TextRange(s + 1, s + 1 + label.length)
+            } else {
+                insert(e, "](https://)")
+                insert(s, "[")
+                selection = TextRange(e + 3, e + 11)
+            }
+        }
+    }
+    data class Item(val key: String, val label: String, val desc: String, val style: SpanStyle, val act: () -> Unit)
     val items = listOf(
-        Item("B", tr("Bold"), SpanStyle(fontWeight = FontWeight.Bold)) { wrap("*") },
-        Item("I", tr("Italic"), SpanStyle(fontStyle = FontStyle.Italic)) { wrap("_") },
-        Item("S", tr("Strikethrough"), SpanStyle(textDecoration = TextDecoration.LineThrough)) { wrap("~") },
-        Item("</>", tr("Code"), SpanStyle(fontFamily = FontFamily.Monospace)) { wrap("`") },
-        Item("{ }", tr("Code block"), SpanStyle(fontFamily = FontFamily.Monospace)) { block() },
-        Item("❝", tr("Quote"), SpanStyle()) { quote() },
-        Item("▒", tr("Spoiler"), SpanStyle()) { wrap("||") },
-    )
+        Item("bold", "B", tr("Bold"), SpanStyle(fontWeight = FontWeight.Bold)) { wrap("*") },
+        Item("italic", "I", tr("Italic"), SpanStyle(fontStyle = FontStyle.Italic)) { wrap("_") },
+        Item("strike", "S", tr("Strikethrough"), SpanStyle(textDecoration = TextDecoration.LineThrough)) { wrap("~") },
+        Item("code", "</>", tr("Code"), SpanStyle(fontFamily = FontFamily.Monospace)) { wrap("`") },
+        Item("block", "{ }", tr("Code block"), SpanStyle(fontFamily = FontFamily.Monospace)) { block() },
+        Item("quote", "❝", tr("Quote"), SpanStyle()) { quote() },
+        Item("bullets", "•", tr("Bulleted list"), SpanStyle(fontWeight = FontWeight.Bold)) { list(false) },
+        Item("numbers", "1.", tr("Numbered list"), SpanStyle()) { list(true) },
+        Item("link", "🔗", tr("Link"), SpanStyle()) { link() },
+        Item("spoiler", "▒", tr("Spoiler"), SpanStyle()) { wrap("||") },
+    ).filter { it.key in formats }
     Row(
-        modifier.padding(horizontal = 8.dp, vertical = 2.dp).clip(RoundedCornerShape(14.dp)).background(skin.surfaceHigh).padding(horizontal = 4.dp),
+        modifier.padding(horizontal = 8.dp, vertical = 2.dp).clip(RoundedCornerShape(14.dp)).background(skin.surfaceHigh).padding(horizontal = 4.dp)
+            .horizontalScroll(androidx.compose.foundation.rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

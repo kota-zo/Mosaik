@@ -441,6 +441,7 @@ pub(super) fn decode_envelope_with_fidelius(
     match content_type {
         // CHAT
         1 => {
+            note_text_save_policy(save_policy);
             let Some(plain) = decrypt_envelope_contents(envelope, destination, sender_uid, recipient_uid, fidelius, true)? else {
                 return Ok(Some(ChatBody::DeviceEncrypted));
             };
@@ -685,6 +686,17 @@ fn decode_status_message(contents: &[u8], content_type: u64) -> Option<ChatBody>
 /// The notices of older versions that are now hidden (see [decode_status_message]): their
 /// stored rows are hidden on the next start.
 pub(crate) const NOW_HIDDEN: [&str; 5] = ["Updated group members", "Renamed the group", "Deleted a message", "Created the group", "Call"];
+
+/// The save policies texts arrive with, logged once each: Mosaik's own texts leave it unset
+/// (`send_ack::text_request`), and the logs say what Snapchat's apps put there instead.
+fn note_text_save_policy(policy: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    let bit = 1u64 << policy.min(63);
+    if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        log::info!("snapchat text: save policy {policy} seen");
+    }
+}
 
 fn content_iv(parameters: &[u8]) -> WireResult<&[u8; 12]> {
     bytes(parameters, 1)?

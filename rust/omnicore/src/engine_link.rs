@@ -229,6 +229,27 @@ impl Engine {
         .to_string())
     }
 
+    /// Phone: its Premium for the paired computer (`install`: the computer's install ID), as JSON
+    /// `{key?, gift?}`: its licence key while it works here, and a token of its given Premium
+    /// (welcome days, rewards) the server made for the computer (premium::share_with). A licence
+    /// the computer holds (`key`), when this phone has none, is activated here too: one bought
+    /// on the computer reaches the phone. The server keeps the limits (devices per licence,
+    /// devices sharing the given Premium).
+    pub fn link_premium(&self, install: String, key: String) -> R<String> {
+        self.link_phone_only()?;
+        if install.len() != 32 || !install.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(err("bad install ID"));
+        }
+        let key = key.trim().to_string();
+        if !key.is_empty() && key.len() <= 40 && crate::premium::own_key(&self.dir).is_empty() {
+            match self.premium_activate(key) {
+                Ok(()) => self.inbox.emit("premium", "", "", "", None),
+                Err(e) => log::info!("premium: the computer's licence didn't open here: {e}"),
+            }
+        }
+        Ok(self.rt.block_on(crate::premium::share_with(&self.dir, &install)).to_string())
+    }
+
     /// Phone: the accounts a paired computer gets, and how: `[{network, login_id, name, mode}]`
     /// (mode "clone", "new" or "hosted").
     pub fn link_accounts(&self) -> R<String> {
@@ -370,6 +391,51 @@ fn link_pause() -> Duration {
 }
 
 impl Engine {
+    /// Computer: takes the paired phone's Premium (`link_premium`): its licence key when this
+    /// computer's own doesn't work, and the token of its given Premium (dropped when the phone
+    /// has no days left). Gives the phone this computer's licence key the same way. At most
+    /// every 6 hours once it worked (the tokens last two weeks).
+    pub(crate) fn link_premium_sync(&self) {
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        if self.link.role().as_deref() != Some("pc") || !self.link.host_online() {
+            return;
+        }
+        if LAST.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_secs(6 * 3600)) {
+            return;
+        }
+        let mine = crate::premium::own_key(&self.dir);
+        let args = json!({ "install": crate::premium::install_id(&self.dir), "key": if crate::premium::paid_active(&self.dir) { mine.clone() } else { String::new() } });
+        let v = match self.link.call("link_premium", args, Duration::from_secs(60)) {
+            Ok(v) => v,
+            Err(e) => {
+                log::info!("premium: the phone's Premium wasn't read: {e}");
+                return;
+            }
+        };
+        let Some(v) = v.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()) else { return };
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        if let Some(k) = v["key"].as_str().filter(|k| !k.is_empty())
+            && k != mine
+            && !crate::premium::paid_active(&self.dir)
+            && let Err(e) = self.premium_activate(k.to_string())
+        {
+            log::info!("premium: the phone's licence didn't open here: {e}");
+        }
+        match (v["gift"].as_str(), v.get("gift_error")) {
+            (Some(t), _) => {
+                if let Err(e) = crate::premium::keep_shared(&self.dir, t) {
+                    log::warn!("premium: the phone's shared Premium was refused: {e}");
+                }
+            }
+            // Refused by the server (too many devices…): the token kept stays until it ends.
+            (None, Some(e)) => log::info!("premium: the phone's Premium wasn't shared: {e}"),
+            (None, None) => {
+                let _ = crate::premium::keep_shared(&self.dir, "");
+            }
+        }
+        self.inbox.emit("premium", "", "", "", None);
+    }
+
     fn link_phone_only(&self) -> R<()> {
         if self.link.role().as_deref() != Some("phone") || self.link.devices().is_empty() {
             return Err(err("no computer is paired with this phone"));

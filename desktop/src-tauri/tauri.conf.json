@@ -77,7 +77,7 @@
     "category": "SocialNetworking",
     "shortDescription": "All your chats in one inbox",
     "longDescription": "Mosaik puts your WhatsApp, Instagram, Messenger, Telegram, Discord, Signal, Snapchat and TikTok chats in one inbox. Everything runs on your computer, with no server in between.",
-    "copyright": "kotazo — PolyForm Shield 1.0.0",
+    "copyright": "kotazo — PolyForm Strict 1.0.0",
     "icon": [
       "icons/32x32.png",
       "icons/48x48.png",
@@ -115,7 +115,7 @@
       }
     },
     "publisher": "kotazo",
-    "license": "PolyForm-Shield-1.0.0",
+    "license": "PolyForm-Strict-1.0.0",
     "licenseFile": "../../LICENSE"
   },
   "plugins": {

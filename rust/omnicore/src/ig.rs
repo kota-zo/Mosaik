@@ -35,6 +35,10 @@ pub(crate) mod fuzz {
 }
 /// The user's own reading on other devices, from the thread list.
 mod read_sync;
+/// The web device (mid, ig_did, datr) each account logs in from, kept across its logins.
+pub(crate) mod device;
+/// Muted, pinned and "unread", both ways.
+pub(crate) mod chat_state;
 /// Stories with music, mentions and close friends.
 pub(crate) mod story;
 /// Group polls put back together from instagram.com's poll lines.
@@ -147,6 +151,10 @@ struct Session {
 }
 
 /// The wait before connecting again after [fails] failed connections in a row.
+/// The count of failed tries a consent question starts at: its first look again is a quarter
+/// of an hour later ([retry_wait]).
+const CONSENT_FIRST_FAILS: u32 = 5;
+
 fn retry_wait(fails: u32) -> Duration {
     let secs = 30u64.saturating_mul(1u64 << fails.saturating_sub(1).min(6)).min(1_800);
     crate::client_id::jitter(Duration::from_secs(secs), 0.2)
@@ -168,6 +176,17 @@ fn is_verification_url(path: &str) -> bool {
             .iter()
             .any(|k| p.starts_with(k))
 }
+
+/// Whether a page is one of Meta's consent questions (ads and data in the EU and Switzerland:
+/// "subscribe without ads or use it free with ads", new terms). The session stays good: the
+/// account waits for the user's answer in Instagram, it is not checked.
+fn is_consent_url(path: &str) -> bool {
+    let p = format!("/{}/", path.trim_matches('/'));
+    ["/consent/", "/privacy/consent/", "/terms/unblock/"].iter().any(|k| p.starts_with(k))
+}
+
+/// What the app says while Instagram waits for a consent answer.
+const CONSENT_WAIT: &str = "Instagram is asking you a question about ads or its terms: answer it in Instagram, then Mosaik connects again";
 
 /// Whether an API or GraphQL answer says the same as [is_verification_url].
 fn is_verification_answer(body: &str) -> bool {
@@ -347,10 +366,7 @@ impl Ig {
         self.lock().stopped = false;
         let mut s = Session { cookies: jar, user_agent: self.browser().user_agent(), device, ..Default::default() };
         let (html, landing) = match self.get_page(&mut s, "https://www.instagram.com/direct/inbox/").await {
-            Ok((_, Landing::Verify(path))) => {
-                self.verify_required(&path);
-                return Err(err("Instagram wants to check the account: open Instagram, then log in again"));
-            }
+            Ok((_, Landing::Verify(path))) => return Err(self.stop_for(&path)),
             Ok(h) => h,
             Err(e) => {
                 self.lock().error = e.to_string();
@@ -407,6 +423,9 @@ impl Ig {
             }
         self.inbox.set_setting(&self.skey("cookies"), &join_cookies(&s.cookies));
         self.inbox.set_setting(&self.skey("user_id"), &s.user_id);
+        // The browser's device, for this account's next login (device.rs).
+        let username = self.inbox.setting(&self.skey("username")).unwrap_or_default();
+        device::remember(&self.inbox, self.slot, &username, &device::of_cookies(s.cookies.iter().map(|(k, v)| (k.as_str(), v.as_str()))));
         {
             let mut i = self.lock();
             i.session = Some(s);
@@ -556,14 +575,40 @@ impl Ig {
         let next = resp.headers().get("location").and_then(|l| l.to_str().ok()).and_then(redirect_target)?;
         let path = next.path();
         if is_verification_url(path) {
-            self.verify_required(path);
-            Some(err("Instagram wants to check the account: open Instagram, then log in again"))
+            Some(self.stop_for(path))
         } else if is_login_url(path) {
             self.expired();
             Some(err("Instagram asked to log in again"))
         } else {
             None
         }
+    }
+
+    /// A page that stops the account: a consent question (the session is kept and tried
+    /// again later) or a check of the account ([verify_required]). The error to return.
+    fn stop_for(&self, path: &str) -> EngineError {
+        if is_consent_url(path) {
+            self.consent_required(path);
+            err(CONSENT_WAIT)
+        } else {
+            self.verify_required(path);
+            err("Instagram wants to check the account: open Instagram, then log in again")
+        }
+    }
+
+    /// Meta asks the account a consent question ([is_consent_url]). Only its owner answers it,
+    /// in Instagram: the session is kept, nothing is sent meanwhile, and Mosaik looks again
+    /// now and then (a quarter of an hour, then longer), never the question's page itself.
+    fn consent_required(&self, path: &str) {
+        log::warn!("instagram: instagram.com asks a consent question ({path}): waiting for the user's answer");
+        {
+            let mut i = self.lock();
+            i.session = None;
+            i.error = CONSENT_WAIT.into();
+            i.retry_fails = i.retry_fails.max(CONSENT_FIRST_FAILS);
+        }
+        self.changed();
+        self.connect_later();
     }
 
     /// instagram.com wants the account checked by its owner ([is_verification_url]): every
@@ -1082,6 +1127,8 @@ impl Ig {
             if let Some(m) = read_sync::marked_unread(t) {
                 self.inbox.unread_mark_from_list(&room, m);
             }
+            // Muted or pinned there (chat_state.rs).
+            self.apply_list_state(&room, t);
         }
         Ok(())
     }
@@ -1731,7 +1778,15 @@ impl Ig {
         let users = json!([igid]).to_string();
         let v = match self.api_get("direct_v2/threads/get_by_participants/", &[("recipient_users", users.clone())]).await {
             Ok(v) if v.get("thread").is_some_and(|t| !t.is_null()) => v["thread"].clone(),
-            _ => self.api_post("direct_v2/create_group_thread/", &[("recipient_users", users)]).await?,
+            _ => {
+                // No chat yet: one only with an account whose profile has a "Message" button.
+                if let Ok(u) = self.graphql(DOC_PROFILE, profile_vars(igid)).await.map(|d| d.get("user").cloned().unwrap_or(Value::Null))
+                    && can_message(&u) == Some(false)
+                {
+                    return Err(err("this account doesn't take messages from you (no Message button on its profile)"));
+                }
+                self.api_post("direct_v2/create_group_thread/", &[("recipient_users", users)]).await?
+            }
         };
         let key = v.get("thread_v2_id").or_else(|| v.get("thread_key")).and_then(Value::as_str).unwrap_or("").to_string();
         let long = v.get("thread_id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1901,6 +1956,54 @@ impl Ig {
             return Err(err(format!("Instagram did not publish the story: {why}")));
         }
         Ok((pk, out.get("media").cloned().unwrap_or(Value::Null)))
+    }
+
+    // ---- The user's own profile (accounts/current_user, edit_profile, set_biography,
+    // change_profile_picture: the calls of Instagram's apps, as instagrapi documents them; the
+    // website's web/accounts/edit/ when the first is refused) ----
+
+    /// The user's own profile as its edit form holds it (name, username, biography, website…).
+    pub async fn profile_form(&self) -> R<Value> {
+        let v = self.api_get("accounts/current_user/", &[("edit", "true".into())]).await?;
+        v.get("user").cloned().filter(Value::is_object).ok_or_else(|| err("Instagram didn't give the profile"))
+    }
+
+    /// Changes the user's own profile: any of `name`, `username`, `biography`, `website`; the
+    /// other fields are sent back as they are (Instagram clears what is left out).
+    pub async fn edit_profile(&self, changes: &Value) -> R<Value> {
+        let u = self.profile_form().await?;
+        let cur = |k: &str| u.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let pick = |c: &str, k: &str| changes.get(c).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| cur(k));
+        let form = vec![
+            ("first_name", pick("name", "full_name")),
+            ("username", pick("username", "username")),
+            ("biography", pick("biography", "biography")),
+            ("external_url", pick("website", "external_url")),
+            ("email", cur("email")),
+            ("phone_number", cur("phone_number")),
+        ];
+        let out = match self.api_post("accounts/edit_profile/", &form).await {
+            Ok(v) => v,
+            Err(first) => {
+                let mut web = form.clone();
+                web.push(("chaining_enabled", if u.get("chaining_enabled") == Some(&Value::Bool(false)) { "" } else { "on" }.into()));
+                self.api_post_web("web/accounts/edit/", &web).await.map_err(|_| first)?
+            }
+        };
+        // The biography with its mentions and hashtags made links, as the app sets it.
+        if let Some(b) = changes.get("biography").and_then(Value::as_str) {
+            let me = self.me().unwrap_or_default();
+            let _ = self.api_post("accounts/set_biography/", &[("logged_in_uids", json!([me]).to_string()), ("raw_text", b.to_string())]).await;
+        }
+        Ok(out.get("user").cloned().unwrap_or(out))
+    }
+
+    /// A new profile picture (a JPEG, square is best).
+    pub async fn set_profile_picture(&self, jpeg: Vec<u8>, w: u32, h: u32) -> R<()> {
+        let upload_id = now_ms().to_string();
+        self.rupload_photo(&upload_id, jpeg, w, h, 1).await?;
+        self.api_post("accounts/change_profile_picture/", &[("use_fbuploader", "true".into()), ("upload_id", upload_id)]).await?;
+        Ok(())
     }
 
     // ---- Publishing posts and reels (as instagram.com does, captured 29 Nov 2026) ----
@@ -2823,6 +2926,19 @@ pub fn profile_vars(igid: &str) -> Value {
 }
 
 /// A user of Instagram's REST answers, as the app lists people.
+/// Whether the user can write to this account, when Instagram says: no "Message" button on its
+/// profile (`remove_message_entrypoint`: messages closed to the user), blocked, or a memorial
+/// account. None when the answer says nothing of it (search results, lists).
+pub fn can_message(u: &Value) -> Option<bool> {
+    let closed = u.get("remove_message_entrypoint").and_then(Value::as_bool);
+    let blocking = u.pointer("/friendship_status/blocking").and_then(Value::as_bool);
+    if closed.is_none() && blocking.is_none() {
+        return None;
+    }
+    let memorial = u.get("is_memorialized").and_then(Value::as_bool).unwrap_or(false);
+    Some(!closed.unwrap_or(false) && !blocking.unwrap_or(false) && !memorial)
+}
+
 pub fn user_out(u: &Value) -> Value {
     let id = u.get("pk_id").and_then(Value::as_str).map(String::from).or_else(|| u.get("pk").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).or_else(|| u.get("id").and_then(Value::as_str).map(String::from)).unwrap_or_default();
     let mut out = json!({
@@ -2835,6 +2951,9 @@ pub fn user_out(u: &Value) -> Value {
     // Their messaging ID (follower lists give it): what a new group is made with.
     if let Some(f) = u.get("fbid_v2").map(|f| f.as_str().map(String::from).unwrap_or_else(|| f.to_string())).filter(|f| f.chars().all(|c| c.is_ascii_digit()) && !f.is_empty()) {
         out["fbid"] = json!(f);
+    }
+    if let Some(c) = can_message(u) {
+        out["can_message"] = json!(c);
     }
     out
 }
@@ -3173,6 +3292,13 @@ mod shared_post_tests {
         }
         for p in ["/direct/inbox/", "/accounts/login/", "/some.user/", "/accounts/edit/"] {
             assert!(!is_verification_url(p), "{p}");
+        }
+        // Meta's consent questions keep the session: the account waits for the user's answer.
+        for p in ["/consent/", "/privacy/consent/", "/terms/unblock/"] {
+            assert!(is_consent_url(p), "{p}");
+        }
+        for p in ["/challenge/", "/accounts/suspended/", "/direct/inbox/"] {
+            assert!(!is_consent_url(p), "{p}");
         }
         assert!(is_verification_answer(r#"{"message":"challenge_required","challenge":{"url":"x"}}"#));
         assert!(is_verification_answer(r#"{"message":"checkpoint_required","checkpoint_url":"/challenge/"}"#));

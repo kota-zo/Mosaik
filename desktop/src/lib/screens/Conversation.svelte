@@ -133,7 +133,7 @@
   $effect(() => {
     const id = roomId;
     pinned = [];
-    if (room?.network === "instagram") api.instagramPinned(id).then((x) => (pinned = parse<string[]>(x, []))).catch(() => {});
+    if (room?.network === "instagram" || room?.network === "whatsapp") api.instagramPinned(id).then((x) => (pinned = parse<string[]>(x, []))).catch(() => {});
   });
   // Instagram: the chat in the colours of its theme on the network (bubbles, background).
   let themeJson = $state("");
@@ -299,7 +299,7 @@
       const saved = !!m.content?.["com.omnichat.snap"]?.saved_me;
       items.push({ label: saved ? t("Unsave from chat") : t("Save in chat"), action: () => app.run(() => api.snapSaveMessage(roomId, m.id, !saved)).then(reload) });
     }
-    if (net === "instagram" && caps.pin && live) {
+    if ((net === "instagram" || net === "whatsapp") && caps.pin && live) {
       const isPinned = pinned.includes(m.id);
       items.push({
         label: isPinned ? t("Unpin") : t("Pin"),

@@ -16,6 +16,8 @@ use whatsapp_rust::prelude::{Bot, BotHandle, Client, Event as WaEvent, Jid, Send
 
 use crate::engine::EngineError;
 
+/// Answering business messages (buttons, lists, quick replies).
+mod answers;
 mod call;
 mod cards;
 
@@ -33,6 +35,8 @@ pub(crate) fn fuzz_vcard(text: &str) -> usize {
     c.phones.len() + c.emails.len()
 }
 mod chat_state;
+/// Events and their answers, pinned messages, group invites sent.
+mod events;
 mod extras;
 mod format;
 mod identity;
@@ -50,7 +54,8 @@ pub(crate) use call::{call_account, shared_call_account};
 pub(crate) use identity::jid_of_user;
 #[allow(unused_imports)]
 pub use manage::{poll_content, selectable};
-pub(crate) use cards::{build_vcard, contact_content, invite_link_code, summary as card_summary};
+pub(crate) use cards::{build_vcard, contact_content, event_content, first_url, invite_link_code, summary as card_summary};
+pub(crate) use extras::fetch_preview;
 pub use push::ChatSetting;
 
 /// What a sent file is on WhatsApp.
@@ -324,6 +329,20 @@ impl Wa {
                 // Votes still waiting for their poll's secret (polls from the phone's history).
                 self.retry_waiting_votes();
             }
+            // Linked: told at once. The connection that follows (WhatsApp closes the stream
+            // to restart it) may be slow or fail, and the same account linked again in this
+            // slot is already known: waiting for either left the login screen waiting while
+            // the phone showed the device linked.
+            WaEvent::PairSuccess(p) => {
+                let me = p.id.to_non_ad_string();
+                log::info!("whatsapp: linked");
+                if self.me().is_some_and(|w| w != me) {
+                    self.forget_identity();
+                }
+                self.inbox.set_setting(&self.skey("me"), &me);
+                self.phone_seen(now_ms());
+                let _ = self.login_tx.send(LoginEvent::Done);
+            }
             WaEvent::Disconnected(_) => {
                 self.lock().connected = false;
                 self.inbox.emit("bridge_state", "", "", NET, Some(json!({ "state_event": "TRANSIENT_DISCONNECT" })));
@@ -571,6 +590,8 @@ impl Wa {
         {
             return Some(room);
         }
+        // Meta AI (and WhatsApp's other AI bots): a chat named as the app names it.
+        let name = if chat.ends_with("@bot") && name.trim().is_empty() { "Meta AI" } else { name };
         let (room, created) = self.inbox.room_for(NET, &login, chat, !group && !chat.ends_with("@newsletter"), name);
         if created && (group || !chat.ends_with("@newsletter")) {
             // A new chat: its picture, and for a group its name and members.
@@ -709,6 +730,9 @@ impl Wa {
         if let Some(p) = base.pin_in_chat_message.as_option() {
             let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
             let unpin = p.r#type == Some(wa::message::pin_in_chat_message::Type::UNPIN_FOR_ALL);
+            // Which messages are pinned, for how long (events.rs).
+            let secs = m.message.message_context_info.as_option().and_then(|c| c.message_add_on_duration_in_secs).unwrap_or(0) as i64;
+            self.note_pin(&room, &target, !unpin, m.ts, secs);
             self.notice_about(&room, &m, if unpin { "Unpinned a message" } else { "Pinned a message" }, &target);
             return;
         }
@@ -722,6 +746,15 @@ impl Wa {
         let poll = [&base.poll_creation_message, &base.poll_creation_message_v2, &base.poll_creation_message_v3, &base.poll_creation_message_v5, &base.poll_creation_message_v6]
             .into_iter()
             .find_map(|p| p.as_option());
+        // An answer to an event ("going", "not going", "maybe"): counted on its card.
+        if let Some(r) = base.enc_event_response_message.as_option() {
+            let (wa, room, responder, from_me, r, ts) = (self.clone(), room.clone(), if m.from_me { self.me().unwrap_or_default() } else { m.sender.to_string() }, m.from_me, r.clone(), m.ts);
+            tokio::spawn(async move { wa.event_answer_in(&room, &responder, from_me, &r, ts).await });
+            return;
+        }
+        if base.event_message.as_option().is_some() {
+            self.event_in(&room, &m);
+        }
         if let Some(u) = base.poll_update_message.as_option() {
             let (wa, room, voter, from_me, u, ts) = (self.clone(), room.clone(), if m.from_me { self.me().unwrap_or_default() } else { m.sender.to_string() }, m.from_me, u.clone(), m.ts);
             tokio::spawn(async move { wa.vote_in(&room, &voter, from_me, &u, ts).await });
@@ -1070,7 +1103,7 @@ impl Wa {
         Ok(sent.message_id.to_string())
     }
 
-    fn key(&self, portal: &str, id: &str, sender: &str, mine: bool) -> wa::MessageKey {
+    pub(super) fn key(&self, portal: &str, id: &str, sender: &str, mine: bool) -> wa::MessageKey {
         let mut k = wa::MessageKey::default();
         k.remote_jid = Some(portal.to_string());
         k.from_me = Some(mine);

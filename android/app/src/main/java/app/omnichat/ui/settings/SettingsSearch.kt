@@ -58,6 +58,7 @@ internal fun settingsIndex(context: Context, connected: Set<String>, nav: Settin
     add(p, tr("Open Snaps & view-once unseen"), tr("The sender isn't told, however often you open them"), "ghost view once")
     add(p, tr("Lock Mosaik"), tr("Ask for your fingerprint, face or screen lock to open Mosaik."), "pin password biometric")
     add(p, tr("Hide chats in recent apps"), tr("The app switcher shows a blank screen, and screenshots are blocked."), "screenshot")
+    add(p, tr("Link previews"), tr("Made for the links you send"), "preview url tracking")
     add(p, tr("Extra Privacy"), tr("Trackers, metadata, locked chats, clean-up"))
 
     val c = SettingsPages.CHATS

@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Screenshot
@@ -50,6 +51,11 @@ internal fun PrivacyPage(repo: Repo, nav: SettingsNav) {
             footer = tr("Only what others see of you changes. Mosaik never reports a screenshot, on any plan."),
         ) { GhostSwitches(repo) }
         settingsGroup(header = tr("Lock"), key = "lock") { LockSwitches() }
+        settingsGroup(
+            header = tr("Link previews"),
+            key = "previews",
+            footer = tr("A link's preview is made by opening the link from your device, which the site can see. Off: no preview is made for the links you send, on any network."),
+        ) { LinkPreviewSwitch(repo) }
         settingsGroup(key = "shield") {
             // Opens its own page even when locked: each protection is explained and tagged there.
             IosSettingsRow(
@@ -61,6 +67,27 @@ internal fun PrivacyPage(repo: Repo, nav: SettingsNav) {
                 onClick = nav.openShield,
             )
         }
+    }
+}
+
+/** Link previews of what the user sends, for every network (the engine makes them, or asks
+ *  Telegram and Discord not to). */
+@Composable
+private fun LinkPreviewSwitch(repo: Repo) {
+    val skin = LocalSkin.current
+    val scope = rememberCoroutineScope()
+    var on by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(Unit) { on = runCatching { repo.linkPreviews() }.getOrDefault(true) }
+    val cur = on ?: return
+    SettingSwitch(
+        title = tr("Link previews"),
+        subtitle = tr("Made for the links you send"),
+        icon = Icons.Default.Link,
+        iconColor = AppleColors.iosBlue(skin.dark),
+        checked = cur,
+    ) { v ->
+        on = v
+        scope.launch { runCatching { repo.setLinkPreviews(v) }.onFailure { on = !v } }
     }
 }
 

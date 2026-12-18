@@ -217,6 +217,8 @@ object GitHubUpdater {
         }
     }
 
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
     suspend fun downloadAndInstall(
         context: Context,
         release: GitHubRelease,
@@ -273,7 +275,10 @@ object GitHubUpdater {
                             val pct = if (total > 0) (done * 100 / total).toInt() else -1
                             if (pct != lastPct && pct >= 0) {
                                 lastPct = pct
-                                withContext(Dispatchers.Main) { onProgress((pct / 100f).coerceIn(0f, 1f)) }
+                                // Posted, not waited for: the download no longer stops at each
+                                // percent until the screen is free (a busy screen slowed it down).
+                                val p = (pct / 100f).coerceIn(0f, 1f)
+                                mainHandler.post { onProgress(p) }
                             }
                         }
                     }

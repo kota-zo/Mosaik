@@ -7,8 +7,8 @@ import org.junit.Test
 class PhoneTest {
     @Test
     fun localNumbersGetThePickedCountry() {
-        assertEquals("+41784214567", normalizePhone("078 421 45 67", "CH"))
-        assertEquals("+41784214567", normalizePhone("78 421 45 67", "CH"))
+        assertEquals("+41780004567", normalizePhone("078 000 45 67", "CH"))
+        assertEquals("+41780004567", normalizePhone("78 000 45 67", "CH"))
         assertEquals("+33612345678", normalizePhone("06 12 34 56 78", "FR"))
         assertEquals("+390612345678", normalizePhone("06 1234 5678", "IT"))
         assertEquals("+393401234567", normalizePhone("340 123 4567", "IT"))
@@ -18,8 +18,8 @@ class PhoneTest {
 
     @Test
     fun internationalNumbersStayAsTyped() {
-        assertEquals("+41784214567", normalizePhone("+41 78 421 45 67", "FR"))
-        assertEquals("+41784214567", normalizePhone("0041 78 421 45 67", "FR"))
+        assertEquals("+41780004567", normalizePhone("+41 78 000 45 67", "FR"))
+        assertEquals("+41780004567", normalizePhone("0041 78 000 45 67", "FR"))
         // Already with the country code, without the +.
         assertEquals("+33612345678", normalizePhone("33 6 12 34 56 78", "FR"))
         assertEquals("+919876543210", normalizePhone("9876543210", "IN"))

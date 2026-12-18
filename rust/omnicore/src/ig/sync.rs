@@ -302,6 +302,8 @@ impl Ig {
                     }
                 }
                 Op::Delta(text) => {
+                    // Muted or pinned on another device: at once (chat_state.rs).
+                    self.apply_state_deltas(&text);
                     // Read on another device, someone's "Seen", "Mark as unread": at once.
                     let mut reads = BTreeSet::new();
                     for (thread, what) in super::read_sync::read_deltas(&text) {
@@ -314,7 +316,8 @@ impl Ig {
                         *seq = (*seq).max(uq);
                         log::info!("instagram sync socket: {kind}");
                         // A read alone changes no message: the thread isn't read again for it.
-                        if thread.is_empty() || (reads.contains(&thread) && matches!(kind.as_str(), "SlideUQPPMarkRead" | "SlideUQPPReadReceipt" | "SlideUQPPIGMarkThreadUnread")) {
+                        if thread.is_empty() || (reads.contains(&thread) && matches!(kind.as_str(), "SlideUQPPMarkRead" | "SlideUQPPReadReceipt" | "SlideUQPPIGMarkThreadUnread"))
+                            || matches!(kind.as_str(), "SlideUQPPChangeMuteSettings" | "SlideUQPPPinnedThread") {
                             continue;
                         }
                         match self.room_of_thread_id(&thread) {

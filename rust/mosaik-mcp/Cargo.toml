@@ -1,0 +1,73 @@
+[package]
+name = "mosaik-mcp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Mosaik's messaging networks for AI agents: an MCP server (stdio) and a small CLI around the omnicore engine"
+# Licence: PolyForm Strict 1.0.0 (LICENSE at the repository root). Same rule as the engine:
+# shipped dependencies stay permissive or MPL-2.0.
+
+[[bin]]
+name = "mosaik-mcp"
+path = "src/main.rs"
+
+[dependencies]
+# The engine, as a Rust library: the same one the apps run.
+omnicore = { path = "../omnicore" }
+# The official MCP SDK (Apache-2.0): stdio transport, tools, and the Skills extension (SEP-2640).
+rmcp = { version = "3.15", default-features = false, features = ["base64", "macros", "server", "transport-io", "transport-streamable-http-server", "elicitation", "skill-digest", "schemars"] }
+schemars = "1"
+# Scripts: many engine calls in one tool call (MIT/Apache-2.0).
+rhai = { version = "1.27", features = ["serde"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "signal", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+getrandom = "0.2"
+# The MCP over HTTP (`mosaik-mcp http`): for a server, ChatGPT, Claude.ai connectors, n8n.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+# The voice model for calls, downloaded once when the user asks (checked by its SHA-256).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+sha2 = "0.10"
+# Voice notes (Ogg Opus) read and written here, as the engine does for calls.
+opus-pure = "0.2"
+# TLS for the networks: ring as the process's provider (ureq, in WhatsApp's client, asks for one).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# The data key in the system keyring: Secret Service on Linux, Credential Manager on Windows,
+# the Keychain on macOS.
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native", "apple-native"] }
+
+# stdio: the real stdout kept for JSON-RPC, file descriptor 1 pointed at stderr (main.rs).
+# The remote MCP (remote.rs, oauth.rs): the relay's WebSocket (the engine's own client, already
+# in the lock), the device key that signs in to it, base64url.
+tokio-websockets = { version = "0.13.3", features = ["client", "rustls-webpki-roots", "rustls-bring-your-own-connector", "ring", "rand"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+ed25519-dalek = "2"
+base64 = "0.22"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# What gets published (tools/build-release.sh): slower to build, smaller and faster to run.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

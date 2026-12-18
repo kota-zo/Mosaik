@@ -262,17 +262,26 @@ impl Engine {
                     }
                 });
             }
-            // Networks without places here get a map link, as their apps show a shared place.
-            "instagram" | "telegram" | "discord" | "snapchat" | "signal" => {
+            // Telegram: its own location (a venue when named), as its apps share one.
+            "telegram" => {
+                let (tg, inbox, ev) = (self.tg_of(&room_id), self.inbox.clone(), event.clone());
+                self.rt.spawn(async move {
+                    match tg.send_location(&portal, lat, lon, &name).await {
+                        Ok(id) => inbox.sent(&ev, Some(&id), None),
+                        Err(e) => inbox.sent(&ev, None, Some(&e.to_string())),
+                    }
+                });
+            }
+            // Networks without places of their own get a map link, as their apps show a shared place.
+            "instagram" | "discord" | "snapchat" | "signal" => {
                 let link = if name.is_empty() { format!("https://maps.google.com/?q={lat},{lon}") } else { format!("{name}\nhttps://maps.google.com/?q={lat},{lon}") };
                 let inbox = self.inbox.clone();
                 let ev = event.clone();
-                let (ig, tg, dc, snap, sg) = (self.ig_of(&room_id), self.tg_of(&room_id), self.dc_of(&room_id), self.snap_of(&room_id), self.sg_of(&room_id));
+                let (ig, dc, snap, sg) = (self.ig_of(&room_id), self.dc_of(&room_id), self.snap_of(&room_id), self.sg_of(&room_id));
                 let net = network.clone();
                 self.rt.spawn(async move {
                     let res: Result<String, String> = match net.as_str() {
                         "instagram" => ig.send_text(&portal, &link, None).await.map_err(|e| e.to_string()),
-                        "telegram" => tg.send_text(&portal, &link, None).await.map_err(|e| e.to_string()),
                         "snapchat" => snap.send_text(&portal, &link, None).await,
                         "signal" => sg.send_text(&portal, &link, None).await,
                         _ => dc.send_text(&portal, &link, None).await.map_err(|e| e.to_string()),
@@ -286,6 +295,76 @@ impl Engine {
             _ => self.inbox.clone().sent(&event, None, Some("network not available")),
         }
         Ok(event)
+    }
+}
+
+#[uniffi::export]
+impl Engine {
+    /// Shares a live location for `minutes` (Telegram; WhatsApp shares one only from the phone
+    /// it runs on, not from a linked device). Returns its event ID; [Engine::move_live_location]
+    /// moves it, [Engine::stop_live_location] ends it.
+    pub fn send_live_location(&self, room_id: String, lat: f64, lon: f64, minutes: u32) -> R<String> {
+        let (network, _, portal) = self.portal(&room_id)?;
+        if network == "whatsapp" {
+            return Err(EngineError::msg("WhatsApp shares a live location only from the phone it runs on."));
+        }
+        if network != crate::tg::NET {
+            return Err(EngineError::msg("Not available on this network."));
+        }
+        let secs = (minutes.clamp(1, 1440) * 60) as i32;
+        let content = json!({
+            "msgtype": "m.location", "body": "Live location", "geo_uri": format!("geo:{lat},{lon}"),
+            "com.omnichat.live_location": { "seq": 1, "until": crate::inbox::now_ms() + secs as i64 * 1000, "mine": true },
+        });
+        let event = self.inbox.clone().add_pending(&network, &room_id, content);
+        let (tg, inbox, ev) = (self.tg_of(&room_id), self.inbox.clone(), event.clone());
+        self.rt.spawn(async move {
+            match tg.send_live_location(&portal, lat, lon, secs).await {
+                Ok(id) => inbox.sent(&ev, Some(&id), None),
+                Err(e) => inbox.sent(&ev, None, Some(&e.to_string())),
+            }
+        });
+        Ok(event)
+    }
+
+    /// A newer position of a live location shared here.
+    pub fn move_live_location(&self, room_id: String, event_id: String, lat: f64, lon: f64) -> R<()> {
+        self.live_location_change(room_id, event_id, lat, lon, false)
+    }
+
+    /// Ends a live location shared here (where it last was).
+    pub fn stop_live_location(&self, room_id: String, event_id: String) -> R<()> {
+        let content: String = self.inbox.db().query_row("SELECT content FROM event WHERE event_id=?", [&event_id], |r| r.get(0))?;
+        let c: Value = serde_json::from_str(&content).unwrap_or(Value::Null);
+        let geo = c["geo_uri"].as_str().unwrap_or("geo:0,0").trim_start_matches("geo:").to_string();
+        let mut it = geo.split(',').map(|x| x.parse::<f64>().unwrap_or(0.0));
+        let (lat, lon) = (it.next().unwrap_or(0.0), it.next().unwrap_or(0.0));
+        self.live_location_change(room_id, event_id, lat, lon, true)
+    }
+}
+
+impl Engine {
+    fn live_location_change(&self, room_id: String, event_id: String, lat: f64, lon: f64, stop: bool) -> R<()> {
+        let (network, _, portal) = self.portal(&room_id)?;
+        if network != crate::tg::NET {
+            return Err(EngineError::msg("Not available on this network."));
+        }
+        let (_, remote, _) = self.inbox.remote_of(&event_id).ok_or_else(|| EngineError::msg("message not found"))?;
+        let id: i32 = remote.parse().map_err(|_| EngineError::msg("not sent yet"))?;
+        self.inbox.update_content(&room_id, &remote, |c| {
+            if c.get("com.omnichat.live_location").is_none() {
+                return false;
+            }
+            c["geo_uri"] = json!(format!("geo:{lat},{lon}"));
+            let seq = c["com.omnichat.live_location"]["seq"].as_i64().unwrap_or(0) + 1;
+            c["com.omnichat.live_location"]["seq"] = json!(seq);
+            if stop {
+                c["com.omnichat.live_location"]["until"] = json!(crate::inbox::now_ms());
+            }
+            true
+        });
+        let tg = self.tg_of(&room_id);
+        self.rt.block_on(async move { tg.move_live_location(&portal, id, lat, lon, stop).await })
     }
 }
 
@@ -351,6 +430,13 @@ impl Engine {
 
     pub(crate) fn send_upload_with(&self, room_id: &str, path: &str, mut content: Value, out: Outgoing, caption: &str, view_once: bool) -> R<String> {
         let (network, _, portal) = self.portal(room_id)?;
+        // View once where the network has it; elsewhere it would arrive as an ordinary photo.
+        if view_once && !matches!(network.as_str(), "whatsapp" | "telegram" | "signal" | "snapchat") {
+            return Err(EngineError::msg("View-once media can't be sent on this network: nothing was sent."));
+        }
+        // The caption as this network takes it (links written out where it has no hidden ones).
+        let caption_wire = crate::engine::text_for_network(&network, caption.to_string());
+        let caption = caption_wire.as_str();
         let unreadable = |e: std::io::Error| {
             log::warn!("can't read the file: {e}");
             EngineError::msg("Can't read the file.")
@@ -650,6 +736,11 @@ fn file_head(path: &str, max: usize) -> Vec<u8> {
 }
 
 /// Width and height of a PNG or JPEG, read from its header.
+/// A JPEG's width and height (or any picture's the app reads).
+pub(crate) fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
+    image_size(b)
+}
+
 fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     if b.len() > 24 && &b[..8] == b"\x89PNG\r\n\x1a\n" {
         let w = u32::from_be_bytes(b[16..20].try_into().ok()?);

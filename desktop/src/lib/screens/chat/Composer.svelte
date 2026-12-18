@@ -9,6 +9,7 @@
   import { app } from "../../state/app.svelte";
   import { toast } from "../../state/toast.svelte";
   import { previewOf } from "../../util/preview";
+  import { block, formatsOf, link, list, quote, wrap, type Edit } from "../../util/format";
   import EmojiPicker from "../../ui/EmojiPicker.svelte";
   import { openMenu, type MenuItem } from "../../ui/menu.svelte";
   import { cancelVoice, startVoice, type VoiceRecording } from "./voice";
@@ -137,7 +138,60 @@
     }
   }
 
+  // The formatting bar: shown while text is selected, with what this network formats.
+  let selStart = $state(0);
+  let selEnd = $state(0);
+  const formats = $derived(formatsOf(network));
+  function trackSelection() {
+    selStart = area?.selectionStart ?? 0;
+    selEnd = area?.selectionEnd ?? 0;
+  }
+  function format(kind: string) {
+    if (!area || !formats.has(kind)) return;
+    const [s, e] = [area.selectionStart, area.selectionEnd];
+    if (s === e) return;
+    const r: Edit =
+      kind === "bold" ? wrap(text, s, e, "*")
+      : kind === "italic" ? wrap(text, s, e, "_")
+      : kind === "strike" ? wrap(text, s, e, "~")
+      : kind === "code" ? wrap(text, s, e, "`")
+      : kind === "spoiler" ? wrap(text, s, e, "||")
+      : kind === "block" ? block(text, s, e)
+      : kind === "quote" ? quote(text, s, e)
+      : kind === "bullets" ? list(text, s, e, false)
+      : kind === "numbers" ? list(text, s, e, true)
+      : link(text, s, e);
+    text = r.text;
+    queueMicrotask(() => {
+      area?.focus();
+      area?.setSelectionRange(r.start, r.end);
+      trackSelection();
+    });
+  }
+  const formatButtons: { kind: string; label: string; title: string; cls?: string }[] = [
+    { kind: "bold", label: "B", title: t("Bold"), cls: "fb" },
+    { kind: "italic", label: "I", title: t("Italic"), cls: "fi" },
+    { kind: "strike", label: "S", title: t("Strikethrough"), cls: "fs" },
+    { kind: "code", label: "</>", title: t("Code"), cls: "fm" },
+    { kind: "block", label: "{ }", title: t("Code block"), cls: "fm" },
+    { kind: "quote", label: "❝", title: t("Quote") },
+    { kind: "bullets", label: "•", title: t("Bulleted list") },
+    { kind: "numbers", label: "1.", title: t("Numbered list") },
+    { kind: "link", label: "🔗", title: t("Link") },
+    { kind: "spoiler", label: "▒", title: t("Spoiler") },
+  ];
+
   function keydown(e: KeyboardEvent) {
+    // Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+E, Ctrl+K: bold, italic, strike, code, link.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      const kind = key === "b" ? "bold" : key === "i" ? "italic" : key === "x" && e.shiftKey ? "strike" : key === "e" ? "code" : key === "k" ? "link" : "";
+      if (kind && formats.has(kind) && area && area.selectionStart !== area.selectionEnd) {
+        e.preventDefault();
+        format(kind);
+        return;
+      }
+    }
     if (suggestions.length) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -220,6 +274,8 @@
     // Only where the chat takes them (Telegram: groups and channels; Messenger: chats that
     // aren't end-to-end encrypted; Signal: one-to-one chats).
     if (caps.polls) items.push({ label: t("Poll"), action: () => (app.modal = { name: "poll", arg: { roomId, network, limits: caps.poll ?? {} } }) });
+    if (caps.events) items.push({ label: t("Event"), action: () => (app.modal = { name: "wa-create", arg: { roomId, kind: "event" } }) });
+    if (caps.group_invite) items.push({ label: t("Invite to a group"), action: () => (app.modal = { name: "wa-create", arg: { roomId, kind: "invite" } }) });
     items.push({ separator: true, label: "" });
     items.push({ label: t("Schedule message"), action: () => (app.modal = { name: "schedule", arg: { roomId, text } }) });
     items.push({ label: t("Scheduled messages"), action: () => (app.modal = { name: "scheduled", arg: { roomId } }) });
@@ -419,6 +475,14 @@
     </div>
   {/if}
 
+  {#if formats.size && selEnd > selStart && !voice}
+    <div class="fmt glass" role="toolbar" aria-label={t("Formatting")}>
+      {#each formatButtons.filter((b) => formats.has(b.kind)) as b (b.kind)}
+        <button class="fmt-b {b.cls ?? ''}" title={b.title} aria-label={b.title} onmousedown={(e) => (e.preventDefault(), format(b.kind))}>{b.label}</button>
+      {/each}
+    </div>
+  {/if}
+
   <div class="composer">
     {#if voice}
       <button class="circle glass danger" aria-label={t("Delete")} onclick={() => stopVoice(false)}><Trash size={18} /></button>
@@ -438,8 +502,11 @@
           disabled={!canSend}
           {oninput}
           onkeydown={keydown}
-          onkeyup={() => (caret = area?.selectionStart ?? text.length)}
-          onclick={() => (caret = area?.selectionStart ?? text.length)}
+          onkeyup={() => ((caret = area?.selectionStart ?? text.length), trackSelection())}
+          onclick={() => ((caret = area?.selectionStart ?? text.length), trackSelection())}
+          onselect={trackSelection}
+          onmouseup={trackSelection}
+          onblur={() => (selEnd = selStart)}
           onpaste={paste}
           spellcheck="true"
         ></textarea>
@@ -500,6 +567,40 @@
     color: var(--text-2);
     font-size: 12px;
     min-width: 0;
+  }
+  .fmt {
+    display: flex;
+    gap: 2px;
+    align-self: flex-start;
+    margin: 0 0 6px 44px;
+    padding: 3px;
+    border-radius: 12px;
+  }
+  .fmt-b {
+    min-width: 30px;
+    height: 28px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .fmt-b:hover {
+    background: var(--hover, rgba(127, 127, 127, 0.15));
+  }
+  .fb {
+    font-weight: 700;
+  }
+  .fi {
+    font-style: italic;
+  }
+  .fs {
+    text-decoration: line-through;
+  }
+  .fm {
+    font-family: ui-monospace, monospace;
   }
   .composer-wrap {
     padding: 0 14px 12px;

@@ -112,6 +112,7 @@ private fun officialDomainOf(network: String): String = when (network) {
     "discord" -> "discord.com"
     "telegram" -> "telegram.org"
     "signal" -> "signal.org"
+    "rcs" -> "messages.google.com"
     "messenger", "facebook" -> "messenger.com"
     else -> Networks.name(network)
 }

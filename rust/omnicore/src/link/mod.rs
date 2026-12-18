@@ -93,7 +93,7 @@ pub fn snap_clone(inbox: &Inbox) -> bool {
 }
 /// What the paired PC may call on the phone, and nothing else: the link's own calls (they
 /// check what they hand out themselves)...
-const LINK_SERVED: &[&str] = &["link_accounts", "link_settings", "link_export_session", "link_hosted_rooms", "link_room_rows", "link_media", "link_accept_telegram", "link_accept_discord"];
+const LINK_SERVED: &[&str] = &["link_accounts", "link_settings", "link_export_session", "link_hosted_rooms", "link_room_rows", "link_media", "link_accept_telegram", "link_accept_discord", "link_premium"];
 
 /// ...and the calls about the chats the phone runs for it (`Engine::link_route`), whose chat,
 /// message or network must be one of those (`hosted_networks`).
@@ -107,7 +107,7 @@ const LINK_CHAT: &[&str] = &[
     "set_marked_unread", "set_membership", "set_muted", "set_pinned", "set_room_avatar", "set_room_ghost", "set_room_name",
     "set_room_topic", "set_starred", "set_transcript", "set_typing", "snap_save_message", "snap_view_all", "start_call", "start_chat",
     "start_chat_as", "start_video_call", "starred", "transcript", "view_once_closed", "view_once_open", "vote_poll", "wa_join_invite",
-    "wa_join_link",
+    "wa_join_link", "whatsapp_answer_business", "whatsapp_answer_event", "whatsapp_send_event", "whatsapp_send_group_invite",
 ];
 
 /// The controls of a call the phone runs for the PC (WhatsApp's), named by the call's ID.
@@ -1141,6 +1141,7 @@ impl Link {
                 self.rt.spawn_blocking(move || {
                     e.link_hosted_sync();
                     e.link_heal();
+                    e.link_premium_sync();
                 });
             }
         }
@@ -1205,7 +1206,11 @@ impl Link {
                             && me.role().as_deref() == Some("pc")
                             && let Some(e) = me.engine.get().and_then(Weak::upgrade)
                         {
-                            me.rt.spawn_blocking(move || e.link_heal());
+                            me.rt.spawn_blocking(move || {
+                                e.link_heal();
+                                // Throttled to every 6 hours inside.
+                                e.link_premium_sync();
+                            });
                         }
                         let Ok(frames) = ch.seal(&serde_json::to_vec(&Msg::Ping).unwrap_or_default()) else { break };
                         for f in frames {

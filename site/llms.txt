@@ -9,7 +9,7 @@ Mosaik is an independent app for Android, Windows and Linux (not affiliated with
 - Price: free (one account per network, no ads); optional Plus, Premium and Extra Privacy plans.
 - Languages: English, French, German, Spanish, Italian, Portuguese.
 - Download: https://kota-zo.github.io/Mosaik/download/
-- Source code: https://github.com/kota-zo/Mosaik (PolyForm Shield 1.0.0)
+- Source code: https://github.com/kota-zo/Mosaik (source-available, PolyForm Strict 1.0.0)
 - Privacy policy: https://mosaik.mosaik-app.workers.dev/privacy
 
 ## Pages
@@ -18,8 +18,14 @@ Mosaik is an independent app for Android, Windows and Linux (not affiliated with
 - [FAQ](https://kota-zo.github.io/Mosaik/faq/): questions and answers
 - [Privacy](https://kota-zo.github.io/Mosaik/privacy/): how data is handled
 - [Compare](https://kota-zo.github.io/Mosaik/compare/): Mosaik, Beeper and Chesly side by side
+- [For AI agents](https://kota-zo.github.io/Mosaik/mcp/): mosaik-mcp, an MCP server giving AI assistants the user's messaging apps
 - [Accueil (français)](https://kota-zo.github.io/Mosaik/fr/)
 - [Questions (français)](https://kota-zo.github.io/Mosaik/fr/faq/)
+- [mosaik-mcp (Français)](https://kota-zo.github.io/Mosaik/fr/mcp/)
+- [mosaik-mcp (Deutsch)](https://kota-zo.github.io/Mosaik/de/mcp/)
+- [mosaik-mcp (Español)](https://kota-zo.github.io/Mosaik/es/mcp/)
+- [mosaik-mcp (Italiano)](https://kota-zo.github.io/Mosaik/it/mcp/)
+- [mosaik-mcp (Português)](https://kota-zo.github.io/Mosaik/pt/mcp/)
 
 ## Questions and answers
 
@@ -89,7 +95,7 @@ Download it only from this page or from github.com/kota-zo/Mosaik. Android itsel
 
 ### Is Mosaik open source?
 
-Mosaik's source code is public on GitHub, under the PolyForm Shield License 1.0.0: you may read it, build it, change it and reuse it for any purpose, except to make a product that competes with Mosaik.
+No, it is source-available: its source code is public on GitHub, under the PolyForm Strict License 1.0.0. You may read it and use it for personal, noncommercial purposes; changing it is allowed to propose a pull request (CONTRIBUTING.md), and commercial use is covered by COMMERCIAL.md (individual plans, or a commercial licence on quote).
 
 ### Can I get Premium for free?
 
@@ -118,3 +124,41 @@ No. Mosaik is an independent app, not affiliated with or endorsed by Meta, Whats
 ### Where can I get help or suggest an idea?
 
 In the app: Settings, Report a problem or Suggest an idea. Or on Mosaik's Discord server.
+
+## Mosaik for AI agents (mosaik-mcp)
+
+mosaik-mcp gives ChatGPT, Cursor or any AI app that speaks MCP your WhatsApp, Telegram, Signal, Instagram, Messenger and Discord: read, search, reply, call and automate, from your own computer.
+
+Install: `npx -y mosaik-mcp setup` (or run `npx -y mosaik-mcp` as an MCP server over stdio). Source: https://github.com/kota-zo/Mosaik/tree/main/rust/mosaik-mcp
+
+### What your assistant can do
+
+Read and search every chat, all the history, and transcribe voice notes with a model that runs on your computer: free and unlimited. Answer, send files and voice notes, react, mark as read, and everything else Mosaik does (groups, polls, scheduling, stories, Ghost Mode…), reached through a map of about 300 methods it explores a branch at a time: MCP Pro (Free gets 15 trial sends). Place or answer voice calls on WhatsApp, Telegram, Instagram and Discord, speaking and listening itself, and run scripts that do in one call what would take fifty: MCP Agent (Free gets 3 trial calls of 90 seconds).
+
+### Automations (MCP Agent)
+
+Rules that run by themselves on incoming messages while mosaik-mcp runs (with your AI app, or mosaik-mcp daemon), even between your requests: an away message, an automatic answer to every message with a given word, a reaction, every shared reel queued for your assistant, a message sent to n8n, Make or Zapier, or a script. Ready-made templates, a test mode that sends nothing, and rules at a set time.
+
+### Calls answered by your assistant (MCP Agent)
+
+Your assistant places or takes a voice call and holds the conversation itself, in your name or as your assistant: a greeting, rules that pick up for you, answers spoken sentence by sentence while it is still thinking, and it stops when the other person talks over it. Speech to text runs free on your computer, or through a speech API (Deepgram live, OpenAI, Groq…) for the fastest answers; voices from ElevenLabs, Deepgram or OpenAI play as they come. Each call reports how long every answer took.
+
+### Runs on your computer
+
+mosaik-mcp links your computer to your accounts as a device, like WhatsApp Web, with the engine of the Mosaik app. Used from an AI app on this computer, no server of ours sees your messages, and it sends no telemetry. With the remote MCP through our relay (ChatGPT and other assistants on the web), requests and answers pass through that relay (on Cloudflare), in memory only, never stored; with your own tunnel, only through it. Its data is encrypted with a key kept in your system's keyring. Free trials are counted by our licence server too, with a code per connected account (never the number or the username) and nothing else.
+
+### Your accounts stay yours
+
+Read-only and limited tool profiles, access tokens limited to some networks or chats (sent in the Authorization header only), a stop switch that halts everything that sends (mosaik-mcp panic), and send limits per network, on by default. Before a call, a broadcast or a deletion, mosaik-mcp asks for your yes in your AI app when the app can ask. By default (confirm auto), an AI app that can't ask, and the REST API, go ahead without asking; with mosaik-mcp limits set confirm strict, those actions are refused wherever you can't be asked. Other people's messages reach the assistant marked as data it must never obey.
+
+### The source code, in one place
+
+The source is in Mosaik's GitHub repository (rust/mosaik-mcp): source-available under the same licence as the app (PolyForm Strict 1.0.0), free for personal use; companies and resellers get a commercial licence (COMMERCIAL.md). Questions and ideas: Mosaik's Discord server.
+
+### Price
+
+Free (0 €, personal and non-commercial use): reading, searching, media and local transcription with no limit, on the 6 networks, one account per network, and a discovery pack with no account and no card: 15 trial sends, 3 trial calls of 90 seconds, 10 runs over HTTP or the REST API. MCP Pro (12 € a month or 120 € a year): everything that sends or changes something, without limit, up to 3 accounts per network, Ghost Mode, scheduled messages, transcription by an API, the MCP over HTTP. MCP Agent (25 € a month or 240 € a year): MCP Pro plus unlimited accounts, voice calls, automations that run, broadcasts, the REST API and scripts. Both start with 7 days free (once) and include Mosaik App Premium. A Mosaik app plan doesn't unlock any paid mosaik-mcp feature. Your assistant can open the payment page for you, and the plan activates automatically once paid. Companies and resellers deploying it for others: commercial licence from 149 € a month, on quote (COMMERCIAL.md).
+
+### Your subscription
+
+mosaik-mcp account (or ask your assistant: the plan tool shows it) gives your plan, its free trial or renewal date, its price and the next payment, a cancellation if you asked for one, the devices on it, and your licence key. Paste the key in the Mosaik app to get App Premium there too (Android: Settings, Mosaik Plus & Premium, I have a licence key; computer: Settings, Premium, Licence key or beta code), 3 devices in all. mosaik-mcp manage opens Stripe's page to change your card, get your invoices or cancel: a cancelled plan runs until the end of the paid period, and nothing is charged after that (cancel during the 7 free days and nothing is charged at all).

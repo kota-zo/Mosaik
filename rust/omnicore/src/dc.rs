@@ -63,6 +63,9 @@ pub(crate) mod call;
 pub(crate) mod interact;
 #[path = "dc_read.rs"]
 pub(crate) mod read;
+/// A chat's sound and "unread" mark, both ways.
+#[path = "dc_state.rs"]
+pub(crate) mod state;
 
 fn err(e: impl std::fmt::Display) -> EngineError {
     EngineError::msg(e.to_string())
@@ -843,6 +846,8 @@ impl Dc {
             }
         }
         self.inbox.set_setting(&self.skey("req_v1"), "1");
+        // Chats muted there (or no longer): here too, once their rooms exist.
+        self.mutes_from_settings(&d["user_guild_settings"]);
         for (room, id) in fetch_targets {
             if !self.still(ready_gen) {
                 return;
@@ -1511,6 +1516,7 @@ impl Dc {
             "PASSIVE_UPDATE_V1" | "PASSIVE_UPDATE_V2" => self.passive_update(t, d),
             "USER_GUILD_SETTINGS_UPDATE" => {
                 self.guilds.lock().unwrap_or_else(|e| e.into_inner()).add_settings(d);
+                self.mutes_from_settings(d);
             }
             "MESSAGE_CREATE" if guild.is_some() => {
                 let me = self.me().unwrap_or_default();
@@ -1951,7 +1957,9 @@ impl Dc {
     pub async fn send_text(&self, channel: &str, text: &str, reply: Option<&str>) -> R<String> {
         // The composer's markers (*bold* …) in Discord's markdown.
         let text = crate::richtext::markers_to_discord(text);
-        let mut body = json!({ "content": text, "nonce": Self::nonce(), "tts": false, "flags": 0, "mobile_network_type": "unknown" });
+        // Link previews off (privacy): Discord is asked not to embed the links (SUPPRESS_EMBEDS).
+        let flags = if crate::inbox::link_previews_on(&self.inbox) { 0 } else { 1 << 2 };
+        let mut body = json!({ "content": text, "nonce": Self::nonce(), "tts": false, "flags": flags, "mobile_network_type": "unknown" });
         if let Some(r) = reply {
             body["message_reference"] = json!({ "channel_id": channel, "message_id": r });
         }

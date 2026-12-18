@@ -1,0 +1,81 @@
+{
+  "manifest_version": "0.3",
+  "name": "mosaik",
+  "display_name": "Mosaik — your messaging apps",
+  "version": "0.0.0",
+  "description": "WhatsApp, Instagram, Messenger, Telegram, Signal, Discord: read, search, reply, voice notes, calls. Runs on your computer.",
+  "long_description": "Mosaik connects your messaging accounts on this computer (no cloud, no per-message fee) on 6 networks: WhatsApp, Instagram, Messenger, Telegram, Signal and Discord. Free: Claude reads and searches your chats and transcribes voice notes on this computer, with no limit, one account per network, plus a discovery pack (15 trial sends, 3 trial calls of 90 seconds, 10 runs over HTTP). MCP Pro (12 €/month or 120 €/year): replies, files, voice notes, reactions and everything else that sends or changes something, up to 3 accounts per network, Ghost Mode, scheduled messages. MCP Agent (25 €/month or 240 €/year): MCP Pro plus unlimited accounts, voice calls (WhatsApp, Telegram, Instagram, Messenger, Discord), automations, broadcasts, the REST API and scripts. Both: a 7-day free trial (once), Mosaik App Premium included. Read-only and limited tool profiles, a stop switch (mosaik-mcp panic) and send limits keep your accounts safe.",
+  "author": {
+    "name": "Mosaik",
+    "url": "https://github.com/kota-zo/Mosaik"
+  },
+  "homepage": "https://github.com/kota-zo/Mosaik",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kota-zo/Mosaik"
+  },
+  "server": {
+    "type": "binary",
+    "entry_point": "server/mosaik-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/mosaik-mcp",
+      "args": [
+        "serve"
+      ],
+      "env": {
+        "MOSAIK_MCP_TOOLS": "${user_config.tools}",
+        "MOSAIK_MCP_DATA": "${user_config.data_dir}",
+        "ELEVENLABS_API_KEY": "${user_config.elevenlabs_api_key}",
+        "OPENAI_API_KEY": "${user_config.openai_api_key}"
+      }
+    }
+  },
+  "user_config": {
+    "tools": {
+      "type": "string",
+      "title": "Tools",
+      "description": "What Claude may do: read (read and search only), chat (also reply), calls (also calls), full (everything).",
+      "default": "chat",
+      "required": false
+    },
+    "data_dir": {
+      "type": "directory",
+      "title": "Data folder",
+      "description": "Where Mosaik keeps your accounts. Leave empty for the default.",
+      "required": false
+    },
+    "elevenlabs_api_key": {
+      "type": "string",
+      "title": "ElevenLabs API key",
+      "description": "Optional: a natural voice for calls and voice notes.",
+      "sensitive": true,
+      "required": false
+    },
+    "openai_api_key": {
+      "type": "string",
+      "title": "OpenAI API key",
+      "description": "Optional: a voice through OpenAI, and transcription through OpenAI with MCP Pro (transcription on this computer needs no key).",
+      "sensitive": true,
+      "required": false
+    }
+  },
+  "tools_generated": true,
+  "compatibility": {
+    "platforms": [
+      "linux",
+      "darwin",
+      "win32"
+    ]
+  },
+  "keywords": [
+    "whatsapp",
+    "instagram",
+    "telegram",
+    "signal",
+    "messenger",
+    "messaging",
+    "calls",
+    "voice"
+  ],
+  "license": "PolyForm-Strict-1.0.0"
+}

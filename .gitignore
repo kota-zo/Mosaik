@@ -16,4 +16,6 @@
 
 # Reference screenshots of stock apps and Mosaik: private conversations, never commit
 references/
+# …but mosaik-mcp's skill has its own references (built into the binary)
+!rust/mosaik-mcp/skills/mosaik/references/
 server/license/wrangler.deploy.toml

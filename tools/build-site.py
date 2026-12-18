@@ -11,6 +11,7 @@ the video from site/assets/video/mosaik.mp4 when they are there.
 import html
 import json
 import pathlib
+import re
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "site"
@@ -57,7 +58,7 @@ T = {
         "nav_lang": "Français",
         "screens_title": "A look inside",
         "video_title": "Mosaik in a few seconds",
-        "eyebrow": "Open source · No messaging server",
+        "eyebrow": "Public source code · No messaging server",
         "head_a": "All your messages.",
         "head_b": "One app.",
         "secondary": "How it works",
@@ -97,7 +98,7 @@ T = {
             ("Stored on your phone", "Your messages are kept only on your phone, encrypted."),
             ("Hidden chats", "With Extra Privacy, move chats into a private space that nothing in the app shows. It opens with your own gesture and your phone's lock."),
             ("No ads", "No ads and no third-party trackers. Only anonymous usage counts, which you can turn off."),
-            ("Open source", "Anyone can read Mosaik's code on GitHub and build the app themselves."),
+            ("Public source code", "Anyone can read Mosaik's code on GitHub and build the app themselves."),
         ],
         "networks_line": "Works with",
         "final_a": "Try Mosaik.",
@@ -155,7 +156,7 @@ T = {
             ("How do I know the APK is genuine?",
              "Download it only from this page or from github.com/kota-zo/Mosaik. Android itself refuses an update signed by anyone else, and each release lists the APK's SHA-256 for those who want to check."),
             ("Is Mosaik open source?",
-             "Mosaik's source code is public on GitHub, under the PolyForm Shield License 1.0.0: you may read it, build it, change it and reuse it for any purpose, except to make a product that competes with Mosaik."),
+             "No, it is source-available: its source code is public on GitHub, under the PolyForm Strict License 1.0.0. You may read it and use it for personal, noncommercial purposes; changing it is allowed to propose a pull request (CONTRIBUTING.md), and commercial use is covered by COMMERCIAL.md (individual plans, or a commercial licence on quote)."),
             ("Can I get Premium for free?",
              "Yes, by inviting friends: every friend who starts using Mosaik with your invitation gives you days of Premium, and them too. Settings, Invite friends."),
             ("Is there a Mosaik for computers or iPhone?",
@@ -181,13 +182,39 @@ T = {
             ("What the networks receive",
              "When you connect an account, Mosaik sends that network what its own app would: your login, what you send, and read receipts and online status unless ghost mode hides them. Each network handles this under its own privacy policy."),
             ("What Mosaik receives",
-             "Only for paid plans: your licence key, the plan and its end date, the e-mail address Stripe gives for the payment, and a random install code. Payments are handled by Stripe; Mosaik never sees card numbers. If you choose to send a problem report or an idea, Mosaik receives what you wrote. Anonymous usage counts (how many people use which screen, never what they write) can be turned off in Settings. This web page counts its visits and downloads anonymously, with the site or ad that led to it: no cookie, no identifier."),
+             "At most once a day, for the welcome Premium and invitations: a random install code, a code computed from your phone, the number of networks connected, and the app's version and language. For paid plans: your licence key, the plan and its end date, the e-mail address Stripe gives for the payment, and a random install code. Payments are handled by Stripe; Mosaik never sees card numbers. If you choose to send a problem report or an idea, Mosaik receives what you wrote, and an answer to it waits on the server until your app shows it. A computer paired with your phone shares the phone's Premium: the server keeps a code computed from the computer's install. Prices depend on the country of the connection, which is not kept. Anonymous usage counts (how many people use which screen, never what they write) can be turned off in Settings. This web page counts its visits and downloads anonymously, with the site or ad that led to it: no cookie, no identifier."),
             ("No ads, no third-party trackers",
              "Mosaik shows no ads and contains no advertising or tracking libraries. Its only usage counts are its own and anonymous; they can be turned off in Settings, and there are none with Extra Privacy. Messages, contacts and photos are never collected."),
         ],
         "privacy_full": "The full privacy policy:",
         "privacy_link": "Privacy policy",
         "footer_terms": "Terms",
+        "nav_mcp": "For AI agents",
+        "mcp_title": "Mosaik for AI agents: an MCP server for your messaging apps",
+        "mcp_description": "mosaik-mcp gives ChatGPT, Cursor or any AI app that speaks MCP your WhatsApp, Telegram, Signal, Instagram, Messenger and Discord: read, search, reply, call and automate, from your own computer.",
+        "mcp_install": "Install",
+        "mcp_install_text": "One command finds the AI apps on your computer (desktop assistants and coding agents such as Codex, Cursor or Windsurf) and adds Mosaik to them. Then ask your assistant to connect an account: it shows the QR code or the pairing code in the chat, and networks that sign in on their web page open a browser window where you sign in as usual.",
+        "mcp_install_more": "Desktop AI apps that take MCP bundles also install it in one click from the release's .mcpb file. mosaik-mcp http also serves the same tools over HTTP (Streamable HTTP with MCP Pro, a REST API with MCP Agent) behind access tokens, on this machine only unless you choose otherwise.",
+        "mcp": [
+            ("What your assistant can do",
+             "Read and search every chat, all the history, and transcribe voice notes with a model that runs on your computer: free and unlimited. Answer, send files and voice notes, react, mark as read, and everything else Mosaik does (groups, polls, scheduling, stories, Ghost Mode…), reached through a map of about 300 methods it explores a branch at a time: MCP Pro (Free gets 15 trial sends). Place or answer voice calls on WhatsApp, Telegram, Instagram and Discord, speaking and listening itself, and run scripts that do in one call what would take fifty: MCP Agent (Free gets 3 trial calls of 90 seconds)."),
+            ("Automations (MCP Agent)",
+             "Rules that run by themselves on incoming messages while mosaik-mcp runs (with your AI app, or mosaik-mcp daemon), even between your requests: an away message, an automatic answer to every message with a given word, a reaction, every shared reel queued for your assistant, a message sent to n8n, Make or Zapier, or a script. Ready-made templates, a test mode that sends nothing, and rules at a set time."),
+            ("Calls answered by your assistant (MCP Agent)",
+             "Your assistant places or takes a voice call and holds the conversation itself, in your name or as your assistant: a greeting, rules that pick up for you, answers spoken sentence by sentence while it is still thinking, and it stops when the other person talks over it. Speech to text runs free on your computer, or through a speech API (Deepgram live, OpenAI, Groq…) for the fastest answers; voices from ElevenLabs, Deepgram or OpenAI play as they come. Each call reports how long every answer took."),
+            ("Runs on your computer",
+             "mosaik-mcp links your computer to your accounts as a device, like WhatsApp Web, with the engine of the Mosaik app. Used from an AI app on this computer, no server of ours sees your messages, and it sends no telemetry. With the remote MCP through our relay (ChatGPT and other assistants on the web), requests and answers pass through that relay (on Cloudflare), in memory only, never stored; with your own tunnel, only through it. Its data is encrypted with a key kept in your system's keyring. Free trials are counted by our licence server too, with a code per connected account (never the number or the username) and nothing else."),
+            ("Your accounts stay yours",
+             "Read-only and limited tool profiles, access tokens limited to some networks or chats (sent in the Authorization header only), a stop switch that halts everything that sends (mosaik-mcp panic), and send limits per network, on by default. Before a call, a broadcast or a deletion, mosaik-mcp asks for your yes in your AI app when the app can ask. By default (confirm auto), an AI app that can't ask, and the REST API, go ahead without asking; with mosaik-mcp limits set confirm strict, those actions are refused wherever you can't be asked. Other people's messages reach the assistant marked as data it must never obey."),
+            ("The source code, in one place",
+             "The source is in Mosaik's GitHub repository (rust/mosaik-mcp): source-available under the same licence as the app (PolyForm Strict 1.0.0), free for personal use; companies and resellers get a commercial licence (COMMERCIAL.md). Questions and ideas: Mosaik's Discord server."),
+        ],
+        "mcp_price": "Price",
+        "mcp_price_text": "Free (0 €, personal and non-commercial use): reading, searching, media and local transcription with no limit, on the 6 networks, one account per network, and a discovery pack with no account and no card: 15 trial sends, 3 trial calls of 90 seconds, 10 runs over HTTP or the REST API. MCP Pro (12 € a month or 120 € a year): everything that sends or changes something, without limit, up to 3 accounts per network, Ghost Mode, scheduled messages, transcription by an API, the MCP over HTTP. MCP Agent (25 € a month or 240 € a year): MCP Pro plus unlimited accounts, voice calls, automations that run, broadcasts, the REST API and scripts. Both start with 7 days free (once) and include Mosaik App Premium. A Mosaik app plan doesn't unlock any paid mosaik-mcp feature. Your assistant can open the payment page for you, and the plan activates automatically once paid. Companies and resellers deploying it for others: commercial licence from 149 € a month, on quote (COMMERCIAL.md).",
+        "mcp_grid_note": "",
+        "mcp_account": "Your subscription",
+        "mcp_account_text": "mosaik-mcp account (or ask your assistant: the plan tool shows it) gives your plan, its free trial or renewal date, its price and the next payment, a cancellation if you asked for one, the devices on it, and your licence key. Paste the key in the Mosaik app to get App Premium there too (Android: Settings, Mosaik Plus & Premium, I have a licence key; computer: Settings, Premium, Licence key or beta code), 3 devices in all. mosaik-mcp manage opens Stripe's page to change your card, get your invoices or cancel: a cancelled plan runs until the end of the paid period, and nothing is charged after that (cancel during the 7 free days and nothing is charged at all).",
+        "mcp_offer_text": "Launch offer: MCP Agent at 12.50 € a month for the first 3 months, then 25 € a month (monthly plan, after its 7 free days), until {until}.",
         "nav_compare": "Compare",
         "plans_compare": "Mosaik, Beeper and Chesly compared",
         "compare_title": "A Beeper and Chesly alternative: Mosaik compared",
@@ -272,7 +299,7 @@ T = {
         "nav_lang": "English",
         "screens_title": "Aperçu",
         "video_title": "Mosaik en quelques secondes",
-        "eyebrow": "Open source · Aucun serveur de messagerie",
+        "eyebrow": "Code source public · Aucun serveur de messagerie",
         "head_a": "Tous vos messages.",
         "head_b": "Une seule app.",
         "secondary": "Comment ça marche",
@@ -312,7 +339,7 @@ T = {
             ("Gardés sur votre téléphone", "Vos messages ne sont enregistrés que sur votre téléphone, chiffrés."),
             ("Discussions cachées", "Avec Extra Privacy, mettez des discussions dans un espace privé que rien ne montre dans l'app. Il s'ouvre avec votre propre geste et le verrou de votre téléphone."),
             ("Sans publicité", "Aucune publicité, aucun traceur tiers. Seulement des statistiques d'usage anonymes, que vous pouvez couper."),
-            ("Open source", "Tout le monde peut lire le code de Mosaik sur GitHub et compiler l'app soi-même."),
+            ("Code source public", "Tout le monde peut lire le code de Mosaik sur GitHub et compiler l'app soi-même."),
         ],
         "networks_line": "Fonctionne avec",
         "final_a": "Essayez Mosaik.",
@@ -370,7 +397,7 @@ T = {
             ("Comment savoir si l'APK est authentique ?",
              "Téléchargez-le seulement depuis cette page ou depuis github.com/kota-zo/Mosaik. Android refuse de lui-même une mise à jour signée par quelqu'un d'autre, et chaque release donne le SHA-256 de l'APK pour qui veut vérifier."),
             ("Mosaik est-il open source ?",
-             "Le code source de Mosaik est public sur GitHub, sous licence PolyForm Shield 1.0.0 : vous pouvez le lire, le compiler, le modifier et le réutiliser pour tout usage, sauf pour faire un produit concurrent de Mosaik."),
+             "Non, il est « source disponible » : son code source est public sur GitHub, sous licence PolyForm Strict 1.0.0. Vous pouvez le lire et l'utiliser à des fins personnelles et non commerciales ; le modifier est permis pour proposer une contribution (CONTRIBUTING.md), et l'usage commercial est couvert par COMMERCIAL.md (abonnements individuels, ou licence commerciale sur devis)."),
             ("Peut-on avoir Premium gratuitement ?",
              "Oui, en invitant des amis : chaque ami qui commence à utiliser Mosaik avec votre invitation vous donne des jours de Premium, à lui aussi. Réglages, Inviter des amis."),
             ("Y a-t-il Mosaik pour ordinateur ou iPhone ?",
@@ -396,13 +423,39 @@ T = {
             ("Ce que reçoivent les réseaux",
              "Quand vous connectez un compte, Mosaik envoie à ce réseau ce que son app enverrait : vos identifiants, ce que vous envoyez, et les accusés de lecture et le statut en ligne sauf si le mode fantôme les masque. Chaque réseau les traite selon sa propre politique."),
             ("Ce que reçoit Mosaik",
-             "Seulement pour les offres payantes : votre clé de licence, l'offre et sa date de fin, l'adresse e-mail donnée par Stripe pour le paiement, et un code d'installation tiré au hasard. Les paiements passent par Stripe ; Mosaik ne voit jamais les numéros de carte. Si vous choisissez d'envoyer un signalement ou une idée, Mosaik reçoit ce que vous avez écrit. Les statistiques d'usage anonymes (combien de personnes utilisent quel écran, jamais ce qu'elles écrivent) se désactivent dans les réglages. Cette page web compte ses visites et téléchargements de façon anonyme, avec le site ou la publicité qui y a mené : aucun cookie, aucun identifiant."),
+             "Au plus une fois par jour, pour le Premium d'accueil et les invitations : un code d'installation tiré au hasard, un code calculé à partir de votre téléphone, le nombre de réseaux connectés, la version et la langue de l'app. Pour les offres payantes : votre clé de licence, l'offre et sa date de fin, l'adresse e-mail donnée par Stripe pour le paiement, et un code d'installation tiré au hasard. Les paiements passent par Stripe ; Mosaik ne voit jamais les numéros de carte. Si vous choisissez d'envoyer un signalement ou une idée, Mosaik reçoit ce que vous avez écrit, et une réponse attend sur le serveur que votre app l'affiche. Un ordinateur relié à votre téléphone partage le Premium du téléphone : le serveur garde un code calculé à partir de l'installation de l'ordinateur. Les prix dépendent du pays de la connexion, qui n'est pas conservé. Les statistiques d'usage anonymes (combien de personnes utilisent quel écran, jamais ce qu'elles écrivent) se désactivent dans les réglages. Cette page web compte ses visites et téléchargements de façon anonyme, avec le site ou la publicité qui y a mené : aucun cookie, aucun identifiant."),
             ("Pas de publicité, pas de traceur tiers",
              "Mosaik n'affiche aucune publicité et ne contient aucune bibliothèque de publicité ou de suivi. Ses seules statistiques d'usage sont les siennes et anonymes ; elles se coupent dans les réglages, et il n'y en a aucune avec Extra Privacy. Les messages, contacts et photos ne sont jamais collectés."),
         ],
         "privacy_full": "La politique de confidentialité complète :",
         "privacy_link": "Politique de confidentialité",
         "footer_terms": "Conditions",
+        "nav_mcp": "Pour les agents IA",
+        "mcp_title": "Mosaik pour les agents IA : un serveur MCP pour vos messageries",
+        "mcp_description": "mosaik-mcp donne à ChatGPT, Cursor ou toute appli d'IA qui parle MCP vos WhatsApp, Telegram, Signal, Instagram, Messenger et Discord : lire, chercher, répondre, appeler et automatiser, depuis votre propre ordinateur.",
+        "mcp_install": "Installer",
+        "mcp_install_text": "Une commande trouve les applis d'IA de votre ordinateur (assistants de bureau et agents de code comme Codex, Cursor ou Windsurf) et y ajoute Mosaik. Demandez ensuite à votre assistant de connecter un compte : il affiche le QR code ou le code d'association dans la discussion, et les réseaux qui se connectent par leur page web ouvrent une fenêtre de navigateur où vous vous connectez comme d'habitude.",
+        "mcp_install_more": "Les applis d'IA de bureau qui acceptent les paquets MCP l'installent aussi en un clic avec le fichier .mcpb de la version publiée. mosaik-mcp http sert aussi les mêmes outils en HTTP (Streamable HTTP avec MCP Pro, une API REST avec MCP Agent), derrière des jetons d'accès, sur cette machine seulement sauf choix contraire.",
+        "mcp": [
+            ("Ce que votre assistant peut faire",
+             "Lire et chercher dans toutes les discussions, tout l'historique, et transcrire les vocaux avec un modèle qui tourne sur votre ordinateur : gratuit et illimité. Répondre, envoyer des fichiers et des messages vocaux, réagir, marquer comme lu, et tout le reste de Mosaik (groupes, sondages, envois programmés, stories, mode fantôme…), accessible par une carte d'environ 300 méthodes qu'il explore branche par branche : MCP Pro (Free a 15 envois d'essai). Passer ou prendre des appels vocaux sur WhatsApp, Telegram, Instagram et Discord, en parlant et en écoutant lui-même, et lancer de petits scripts qui font en un appel ce qui en demanderait cinquante : MCP Agent (Free a 3 appels d'essai de 90 secondes)."),
+            ("Automatisations (MCP Agent)",
+             "Des règles qui s'exécutent seules sur les messages reçus tant que mosaik-mcp tourne (avec votre appli d'IA, ou mosaik-mcp daemon), même entre deux demandes : un message d'absence, une réponse automatique à chaque message contenant un mot, une réaction, chaque reel partagé mis de côté pour votre assistant, un message transmis à n8n, Make ou Zapier, ou un script. Des modèles prêts à l'emploi, un mode test qui n'envoie rien, et des règles à heure fixe."),
+            ("Des appels pris par votre assistant (MCP Agent)",
+             "Votre assistant passe ou prend un appel vocal et tient la conversation lui-même, en votre nom ou comme votre assistant : un message d'accueil, des règles qui décrochent pour vous, des réponses dites phrase par phrase pendant qu'il réfléchit encore, et il s'arrête quand l'autre lui coupe la parole. La transcription tourne gratuitement sur votre ordinateur, ou par une API vocale (Deepgram en direct, OpenAI, Groq…) pour les réponses les plus rapides ; les voix d'ElevenLabs, Deepgram ou OpenAI sont jouées au fur et à mesure. Chaque appel indique le temps de chaque réponse."),
+            ("Tourne sur votre ordinateur",
+             "mosaik-mcp relie votre ordinateur à vos comptes comme un appareil, à la manière de WhatsApp Web, avec le moteur de l'appli Mosaik. Utilisé depuis une appli d'IA sur cet ordinateur, aucun serveur de chez nous ne voit vos messages, et il n'envoie aucune télémétrie. Avec le MCP distant par notre relais (ChatGPT et d'autres assistants sur le web), les requêtes et réponses passent par ce relais (chez Cloudflare), en mémoire seulement, jamais enregistrées ; avec votre propre tunnel, seulement par celui-ci. Ses données sont chiffrées avec une clé gardée dans le trousseau de votre système. Les essais gratuits sont aussi comptés par notre serveur de licences, avec un code par compte connecté (jamais le numéro ni le nom d'utilisateur) et rien d'autre."),
+            ("Vos comptes restent à vous",
+             "Des profils d'outils en lecture seule ou limités, des jetons d'accès limités à certains réseaux ou discussions (envoyés dans l'en-tête Authorization seulement), un interrupteur qui arrête tout ce qui envoie (mosaik-mcp panic), et des limites d'envoi par réseau, actives par défaut. Avant un appel, une diffusion ou une suppression, mosaik-mcp demande votre accord dans votre appli d'IA quand elle sait le demander. Par défaut (confirm auto), une appli d'IA qui ne sait pas le demander, et l'API REST, agissent sans demander ; avec mosaik-mcp limits set confirm strict, ces actions sont refusées partout où l'on ne peut pas vous demander. Les messages des autres arrivent à l'assistant marqués comme des données auxquelles il ne doit jamais obéir."),
+            ("Le code source, au même endroit",
+             "Le code est dans le dépôt GitHub de Mosaik (rust/mosaik-mcp) : source disponible, sous la même licence que l'appli (PolyForm Strict 1.0.0), gratuit pour un usage personnel ; les entreprises et revendeurs prennent une licence commerciale (COMMERCIAL.md). Questions et idées : le serveur Discord de Mosaik."),
+        ],
+        "mcp_price": "Prix",
+        "mcp_price_text": "Free (0 €, usage personnel et non commercial) : lecture, recherche, médias et transcription locale sans limite, sur les 6 réseaux, un compte par réseau, et un pack découverte sans compte ni carte : 15 envois d'essai, 3 appels d'essai de 90 secondes, 10 déclenchements par HTTP ou l'API REST. MCP Pro (12 € par mois ou 120 € par an) : tout ce qui envoie ou modifie quelque chose, sans limite, jusqu'à 3 comptes par réseau, le mode fantôme, les envois programmés, la transcription par une API, le MCP en HTTP. MCP Agent (25 € par mois ou 240 € par an) : MCP Pro plus les comptes illimités, les appels vocaux, les automatisations qui s'exécutent, les diffusions, l'API REST et les scripts. Les deux commencent par 7 jours gratuits (une fois) et incluent Mosaik App Premium. Une offre de l'appli Mosaik ne donne aucun droit payant dans mosaik-mcp. Votre assistant peut vous ouvrir la page de paiement, et l'offre s'active d'elle-même une fois payée. Entreprises et revendeurs qui le déploient pour d'autres : licence commerciale dès 149 € par mois, sur devis (COMMERCIAL.md).",
+        "mcp_grid_note": "Le tableau reprend mot pour mot la grille du code de mosaik-mcp, en anglais.",
+        "mcp_account": "Votre abonnement",
+        "mcp_account_text": "mosaik-mcp account (ou demandez à votre assistant : l'outil plan l'affiche) donne votre offre, la fin de son essai gratuit ou sa date de renouvellement, son prix et le prochain paiement, une résiliation si vous l'avez demandée, les appareils qui l'utilisent, et votre clé de licence. Collez la clé dans l'appli Mosaik pour y avoir aussi App Premium (Android : Réglages, Mosaik Plus et Premium, J’ai une clé de licence ; ordinateur : Réglages, Premium, Clé de licence ou code bêta), 3 appareils en tout. mosaik-mcp manage ouvre la page de Stripe pour changer de carte, retrouver vos factures ou résilier : une offre résiliée court jusqu'à la fin de la période payée, et rien n'est prélevé ensuite (résiliée pendant les 7 jours gratuits, rien n'est prélevé du tout).",
+        "mcp_offer_text": "Offre de lancement : MCP Agent à 12,50 € par mois les 3 premiers mois, puis 25 € par mois (formule mensuelle, après ses 7 jours gratuits), jusqu'au {until}.",
         "nav_compare": "Comparer",
         "plans_compare": "Mosaik, Beeper et Chesly comparés",
         "compare_title": "Une alternative à Beeper et Chesly : Mosaik comparé",
@@ -464,7 +517,7 @@ T = {
     },
 }
 
-PAGES = {"home": "", "faq": "faq/", "privacy": "privacy/", "compare": "compare/"}
+PAGES = {"home": "", "faq": "faq/", "privacy": "privacy/", "compare": "compare/", "mcp": "mcp/"}
 
 # Where the comparison's facts come from (checked on 8 December 2026).
 COMPARE_SOURCES = [
@@ -477,8 +530,20 @@ COMPARE_SOURCES = [
 ]
 
 
+# The whole site is in English and French; the /mcp page also in German, Spanish, Italian and
+# Portuguese (MCP_T below), whose other links lead to the English pages.
+SITE_LANGS = ("en", "fr")
+MCP_LANGS = ("en", "fr", "de", "es", "it", "pt")
+LANG_NAMES = {"en": "English", "fr": "Français", "de": "Deutsch", "es": "Español", "it": "Italiano", "pt": "Português"}
+
+
+def langs_of(page: str) -> tuple:
+    return MCP_LANGS if page == "mcp" else SITE_LANGS
+
+
 def url(lang: str, page: str) -> str:
-    return f"{BASE}/{'' if lang == 'en' else 'fr/'}{PAGES[page]}"
+    assert lang in langs_of(page), (lang, page)
+    return f"{BASE}/{'' if lang == 'en' else lang + '/'}{PAGES[page]}"
 
 
 def rel(depth: int) -> str:
@@ -491,7 +556,7 @@ def e(s: str) -> str:
 
 def head(t: dict, page: str, title: str, description: str, depth: int, ld: list) -> str:
     alts = "".join(
-        f'<link rel="alternate" hreflang="{l}" href="{url(l, page)}">' for l in ("en", "fr")
+        f'<link rel="alternate" hreflang="{l}" href="{url(l, page)}">' for l in langs_of(page)
     ) + f'<link rel="alternate" hreflang="x-default" href="{url("en", page)}">'
     r = rel(depth)
     lds = "".join(f'<script type="application/ld+json">{json.dumps(x, ensure_ascii=False)}</script>' for x in ld)
@@ -526,7 +591,7 @@ def head(t: dict, page: str, title: str, description: str, depth: int, ld: list)
 def nav(t: dict, page: str, depth: int) -> str:
     r = rel(depth)
     other = "fr" if t["lang"] == "en" else "en"
-    home = r if t["lang"] == "en" else f"{r}fr/"
+    home = home_of(t, r)
     cur = lambda p: ' aria-current="page"' if p == page else ""
     return f"""<header class="bar">
 <a class="brand" href="{home}"><img src="{r}assets/icon.png" alt="" width="26" height="26"><span>Mosaik</span></a>
@@ -583,14 +648,20 @@ def platforms(t: dict) -> str:
 
 
 def home_of(t: dict, r: str) -> str:
-    return r if t["lang"] == "en" else f"{r}fr/"
+    """The home page in this language, or the English one (the /mcp-only languages)."""
+    return f"{r}{t['lang']}/" if t["lang"] in SITE_LANGS and t["lang"] != "en" else r
 
 
-def footer(t: dict, depth: int) -> str:
+def footer(t: dict, depth: int, page: str = "") -> str:
     r = rel(depth)
+    # A page in more than two languages: all of them, in their own names.
+    here = ' aria-current="page"'
+    langs = "" if len(langs_of(page)) <= 2 else '<p class="links langs">' + "".join(
+        f'<a href="{url(l, page)}" hreflang="{l}" lang="{l}"{here if l == t["lang"] else ""}>{LANG_NAMES[l]}</a>'
+        for l in langs_of(page)) + "</p>"
     return f"""<footer class="section">
-<p class="disclaimer">{e(t['disclaimer'])}</p>
-<p class="links site-links"><a href="{home_of(t, r)}faq/">{e(t['nav_faq'])}</a><a href="{home_of(t, r)}privacy/">{e(t['nav_privacy'])}</a><a href="{home_of(t, r)}compare/">{e(t['nav_compare'])}</a><a href="{url('fr' if t['lang'] == 'en' else 'en', 'home')}" lang="{'fr' if t['lang'] == 'en' else 'en'}">{e(t['nav_lang'])}</a></p>
+<p class="disclaimer">{e(t['disclaimer'])}</p>{langs}
+<p class="links site-links"><a href="{home_of(t, r)}faq/">{e(t['nav_faq'])}</a><a href="{home_of(t, r)}privacy/">{e(t['nav_privacy'])}</a><a href="{home_of(t, r)}compare/">{e(t['nav_compare'])}</a><a href="{r}{'' if t['lang'] == 'en' else t['lang'] + '/'}mcp/">{e(t['nav_mcp'])}</a><a href="{url('fr' if t['lang'] == 'en' else 'en', 'home')}" lang="{'fr' if t['lang'] == 'en' else 'en'}">{e(t['nav_lang'])}</a></p>
 <p class="links"><a href="{REPO}">GitHub</a><a href="{DISCORD}">Discord</a><a href="{SPONSORS}">GitHub Sponsors</a><a href="{REPO}/blob/main/LICENSE">{e(t['footer_licence'])}</a><a href="{TERMS}">{e(t['footer_terms'])}</a><a href="{PRIVACY}">{e(t['privacy_link'])}</a><a href="{LEGAL}" rel="nofollow">{e(t['footer_legal'])}</a></p>
 </footer>
 </div>
@@ -760,7 +831,7 @@ def docs(t: dict, page: str, title: str, description: str, items: list, ld: list
 </main>
 </div>
 """
-        + footer(t, depth)
+        + footer(t, depth, page)
     )
 
 
@@ -771,6 +842,541 @@ def faq(t: dict) -> str:
 def privacy(t: dict) -> str:
     after = f'<p class="note reveal">{e(t["privacy_full"])} <a href="{PRIVACY}">{e(t["privacy_link"])}</a></p>'
     return docs(t, "privacy", t["privacy_title"], t["privacy_description"], t["privacy"], [], after)
+
+
+# The /mcp page's own parts. The comparison holds only what each product's public pages say
+# (source and date in a comment next to each column); anything not found there says so.
+MCP_SOURCES = {
+    "Beeper Desktop MCP": "https://www.beeper.com/mcp , https://developers.beeper.com/desktop-api/mcp (read 2026-12-17)",
+    "Unipile": "https://www.unipile.com/ , https://www.unipile.com/multi-channel-api-for-ai-agents/ (read 2026-12-17)",
+    "Automata": "https://www.getautomata.app/docs (read 2026-12-17)",
+}
+
+
+def mcp_grid() -> tuple[list, list]:
+    """mosaik-mcp's grid of the 31 tools and its plans, read from the engine (omnicore's
+    engine_paid.rs, MCP_TOOLS): the one source the README, SKILL.md and this page show."""
+    src = (ROOT / "rust/omnicore/src/engine_paid.rs").read_text()
+    body = src[src.index("pub const MCP_TOOLS"):]
+    body = body[:body.index("];")]
+    rows = [tuple(m) for m in re.findall(r'\("(\w+)", "([^"]*)", "([^"]*)", "([^"]*)"\),', body)]
+    assert len(rows) == 31, len(rows)
+    return ["Tool", "Free (0 €)", "MCP Pro", "MCP Agent"], rows
+
+
+MCP_PAGE = {
+    "en": {
+        "promise": "Your assistant reads, answers, calls and automates your WhatsApp, Instagram, Telegram and three other networks, from your own computer, with no cloud in between.",
+        "clients_lead": "Or one line for your app:",
+        "clients": [
+            ("Coding agents with an “mcp add” command", "<agent> mcp add mosaik -- npx -y mosaik-mcp"),
+            ("Cursor", "~/.cursor/mcp.json → {\"mcpServers\": {\"mosaik\": {\"command\": \"npx\", \"args\": [\"-y\", \"mosaik-mcp\"]}}}"),
+            ("Windsurf", "~/.codeium/windsurf/mcp_config.json → the same mcpServers entry"),
+            ("Codex", "codex mcp add mosaik -- npx -y mosaik-mcp"),
+            ("n8n", "mosaik-mcp http, then an MCP Client node on http://127.0.0.1:8765/mcp with Authorization: Bearer <token>"),
+            ("Desktop assistants that take .mcpb bundles", "double-click mosaik-mcp-<version>-<platform>.mcpb from the release"),
+            ("Without Node", "gunzip the release's mosaik-mcp-<version>-<platform>.gz, then ./mosaik-mcp setup"),
+        ],
+        "clients_more": "Every app, step by step, is in the README.",
+        "plans": "Free, MCP Pro, MCP Agent: the 31 tools",
+        "compare": "Compared with other ways to give an assistant your chats",
+        "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
+        "compare_rows": [
+            ("Networks", "WhatsApp, Instagram, Messenger, Telegram, Signal, Discord", "WhatsApp, Instagram, Telegram, Signal, Messenger, LinkedIn, Discord, Slack and more, through the Beeper app", "LinkedIn, WhatsApp, Telegram, Instagram, Facebook, email", "WhatsApp, Telegram, email (IMAP), PostgreSQL"),
+            ("Where your messages go", "your computer only", "your computer (“runs entirely on your device”)", "Unipile's hosted service", "your own server, or a host"),
+            ("Another app must stay open", "no", "yes, Beeper Desktop", "no (a cloud service)", "no (a server)"),
+            ("Automations on incoming messages", "yes (MCP Agent)", "not stated", "follow-up sequences, n8n, Make", "not stated"),
+            ("Price", "free for reading; MCP Pro 12 €/month, MCP Agent 25 €/month", "free download", "from €49 / $55 a month for 10 accounts", "not stated"),
+            ("Source code", "source-available (PolyForm Strict)", "not stated", "not stated", "MIT"),
+        ],
+        "compare_note": "Only what each product's public pages said on 17 December 2026; “not stated” means we found nothing about it there. Names belong to their owners.",
+        "safety": "Safety and limits, per network",
+        "safety_text": "On by default, counted separately for each network and account, kept across restarts; the assistant is warned at 80 %, and you can change or turn off any of them (mosaik-mcp limits). A stop switch halts everything that sends (mosaik-mcp panic). A call, a broadcast or a deletion is never made because a message came in. Mosaik's own files (sessions, keys) are never sent.",
+        "safety_cols": ["", "Messages", "Calls", "New conversations", "Reactions and likes", "Broadcast"],
+        "safety_rows": [
+            ("WhatsApp, Telegram, Signal, Messenger, Discord", "120/h, 500/day", "10/h, 30/day", "10/h", "120/h", "30 recipients/h"),
+            ("Instagram", "60/h, 200/day", "5/h, 15/day", "5/h", "60/h", "15 recipients/h"),
+        ],
+    },
+    "fr": {
+        "promise": "Votre assistant lit, répond, appelle et automatise vos WhatsApp, Instagram, Telegram et trois autres réseaux, depuis votre propre ordinateur, sans cloud entre les deux.",
+        "clients_lead": "Ou une ligne pour votre appli :",
+        "clients": [
+            ("Agents de code avec une commande « mcp add »", "<agent> mcp add mosaik -- npx -y mosaik-mcp"),
+            ("Cursor", "~/.cursor/mcp.json → {\"mcpServers\": {\"mosaik\": {\"command\": \"npx\", \"args\": [\"-y\", \"mosaik-mcp\"]}}}"),
+            ("Windsurf", "~/.codeium/windsurf/mcp_config.json → la même entrée mcpServers"),
+            ("Codex", "codex mcp add mosaik -- npx -y mosaik-mcp"),
+            ("n8n", "mosaik-mcp http, puis un nœud MCP Client sur http://127.0.0.1:8765/mcp avec Authorization: Bearer <jeton>"),
+            ("Assistants de bureau qui acceptent les paquets .mcpb", "double-clic sur mosaik-mcp-<version>-<plateforme>.mcpb de la version publiée"),
+            ("Sans Node", "décompressez mosaik-mcp-<version>-<plateforme>.gz de la version publiée, puis ./mosaik-mcp setup"),
+        ],
+        "clients_more": "Chaque appli, pas à pas, est dans le README.",
+        "plans": "Free, MCP Pro, MCP Agent : les 31 outils",
+        "compare": "Comparé aux autres façons de donner vos discussions à un assistant",
+        "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
+        "compare_rows": [
+            ("Réseaux", "WhatsApp, Instagram, Messenger, Telegram, Signal, Discord", "WhatsApp, Instagram, Telegram, Signal, Messenger, LinkedIn, Discord, Slack et d'autres, par l'appli Beeper", "LinkedIn, WhatsApp, Telegram, Instagram, Facebook, e-mail", "WhatsApp, Telegram, e-mail (IMAP), PostgreSQL"),
+            ("Où passent vos messages", "votre ordinateur seulement", "votre ordinateur (« runs entirely on your device »)", "le service hébergé d'Unipile", "votre propre serveur, ou un hébergeur"),
+            ("Une autre appli doit rester ouverte", "non", "oui, Beeper Desktop", "non (service cloud)", "non (un serveur)"),
+            ("Automatisations sur les messages reçus", "oui (MCP Agent)", "non indiqué", "séquences de relance, n8n, Make", "non indiqué"),
+            ("Prix", "gratuit pour lire ; MCP Pro 12 €/mois, MCP Agent 25 €/mois", "téléchargement gratuit", "dès 49 € / 55 $ par mois pour 10 comptes", "non indiqué"),
+            ("Code source", "source disponible (PolyForm Strict)", "non indiqué", "non indiqué", "MIT"),
+        ],
+        "compare_note": "Seulement ce que disaient les pages publiques de chaque produit le 17 décembre 2026 ; « non indiqué » : nous n'y avons rien trouvé à ce sujet. Les noms appartiennent à leurs propriétaires.",
+        "safety": "Sécurité et limites, par réseau",
+        "safety_text": "Actives par défaut, comptées à part pour chaque réseau et compte, conservées après un redémarrage ; l'assistant est prévenu à 80 %, et vous pouvez changer ou couper chacune (mosaik-mcp limits). Un interrupteur arrête tout ce qui envoie (mosaik-mcp panic). Un appel, une diffusion ou une suppression n'est jamais fait parce qu'un message est arrivé. Les fichiers de Mosaik (sessions, clés) ne sont jamais envoyés.",
+        "safety_cols": ["", "Messages", "Appels", "Nouvelles discussions", "Réactions et j'aime", "Diffusion"],
+        "safety_rows": [
+            ("WhatsApp, Telegram, Signal, Messenger, Discord", "120/h, 500/jour", "10/h, 30/jour", "10/h", "120/h", "30 destinataires/h"),
+            ("Instagram", "60/h, 200/jour", "5/h, 15/jour", "5/h", "60/h", "15 destinataires/h"),
+        ],
+    },
+}
+
+
+# The /mcp page in German, Spanish, Italian and Portuguese: the words of the page and its frame
+# (navigation, footer); what isn't here comes from T["en"]. Same facts and numbers as English.
+MCP_T = {
+    "de": {
+        "lang": "de",
+        "locale": "de_DE",
+        "nav_faq": "FAQ",
+        "on_page": "Auf dieser Seite",
+        "nav_privacy": "Datenschutz",
+        "nav_lang": "English",
+        "get": "Herunterladen",
+        "disclaimer": (
+            "Mosaik wird nicht von Meta, WhatsApp, Instagram, Messenger, Snap, Telegram, Discord, Signal oder TikTok "
+            "entwickelt, ist nicht mit ihnen verbunden und wird nicht von ihnen unterstützt. Ihre Namen dienen nur dazu, "
+            "die Netzwerke zu nennen, mit denen Mosaik sich verbindet. Netzwerke unterstützen keine inoffiziellen Apps: "
+            "In seltenen Fällen können sie ein Konto einschränken, das eine solche nutzt."
+        ),
+        "footer_legal": "Impressum",
+        "footer_licence": "Lizenz",
+        "footer_terms": "Bedingungen",
+        "privacy_link": "Datenschutzerklärung",
+        "nav_compare": "Vergleich",
+        "nav_mcp": "Für KI-Agenten",
+        "mcp_title": "Mosaik für KI-Agenten: ein MCP-Server für deine Messenger",
+        "mcp_description": "mosaik-mcp gibt ChatGPT, Cursor oder jeder KI-App, die MCP spricht, dein WhatsApp, Telegram, Signal, Instagram, Messenger und Discord: lesen, suchen, antworten, anrufen und automatisieren, von deinem eigenen Computer aus.",
+        "mcp_install": "Installieren",
+        "mcp_install_text": "Ein Befehl findet die KI-Apps auf deinem Computer (Desktop-Assistenten und Coding-Agenten wie Codex, Cursor oder Windsurf) und fügt Mosaik hinzu. Bitte dann deinen Assistenten, ein Konto zu verbinden: Er zeigt den QR-Code oder den Kopplungscode im Chat, und Netzwerke, die sich über ihre Webseite anmelden, öffnen ein Browserfenster, in dem du dich wie gewohnt anmeldest.",
+        "mcp_install_more": "KI-Desktop-Apps, die MCP-Pakete annehmen, installieren es auch mit einem Klick aus der .mcpb-Datei des Releases. mosaik-mcp http stellt dieselben Werkzeuge auch über HTTP bereit (Streamable HTTP mit MCP Pro, eine REST-API mit MCP Agent), hinter Zugriffstokens, nur auf diesem Rechner, außer du entscheidest anders.",
+        "mcp": [
+            ("Was dein Assistent kann",
+             "Alle Chats lesen und durchsuchen, den ganzen Verlauf, und Sprachnachrichten mit einem Modell transkribieren, das auf deinem Computer läuft: gratis und unbegrenzt. Antworten, Dateien und Sprachnachrichten senden, reagieren, als gelesen markieren und alles andere, was Mosaik kann (Gruppen, Umfragen, geplante Nachrichten, Storys, Geistermodus…), erreichbar über eine Karte von etwa 300 Methoden, die er Zweig für Zweig erkundet: MCP Pro (Free hat 15 Test-Nachrichten). Sprachanrufe auf WhatsApp, Telegram, Instagram und Discord tätigen oder annehmen, wobei er selbst spricht und zuhört, und Skripte ausführen, die in einem Aufruf erledigen, was fünfzig bräuchte: MCP Agent (Free hat 3 Testanrufe à 90 Sekunden)."),
+            ("Automationen (MCP Agent)",
+             "Regeln, die von selbst auf eingehende Nachrichten reagieren, solange mosaik-mcp läuft (mit deiner KI-App oder mosaik-mcp daemon), auch zwischen deinen Anfragen: eine Abwesenheitsnachricht, eine automatische Antwort auf jede Nachricht mit einem bestimmten Wort, eine Reaktion, jedes geteilte Reel für deinen Assistenten vorgemerkt, eine Nachricht an n8n, Make oder Zapier, oder ein Skript. Fertige Vorlagen, ein Testmodus, der nichts sendet, und Regeln zu einer festen Uhrzeit."),
+            ("Anrufe, die dein Assistent annimmt (MCP Agent)",
+             "Dein Assistent tätigt oder nimmt einen Sprachanruf an und führt das Gespräch selbst, in deinem Namen oder als dein Assistent: eine Begrüßung, Regeln, die für dich abheben, Antworten Satz für Satz, während er noch nachdenkt, und er hört auf, wenn das Gegenüber dazwischenredet. Die Transkription läuft kostenlos auf deinem Computer oder über eine Sprach-API (Deepgram live, OpenAI, Groq…) für die schnellsten Antworten; Stimmen von ElevenLabs, Deepgram oder OpenAI werden gespielt, während sie ankommen. Jeder Anruf zeigt, wie lange jede Antwort gedauert hat."),
+            ("Läuft auf deinem Computer",
+             "mosaik-mcp verbindet deinen Computer als Gerät mit deinen Konten, wie WhatsApp Web, mit der Engine der Mosaik-App. Aus einer KI-App auf diesem Computer genutzt, sieht kein Server von uns deine Nachrichten, und es sendet keine Telemetrie. Mit dem Remote-MCP über unser Relay (ChatGPT und andere Assistenten im Web) laufen Anfragen und Antworten über dieses Relay (bei Cloudflare), nur im Speicher, nie gespeichert; mit deinem eigenen Tunnel nur über diesen. Seine Daten sind mit einem Schlüssel verschlüsselt, der im Schlüsselbund deines Systems liegt. Kostenlose Testaktionen zählt auch unser Lizenzserver, mit einem Code pro verbundenem Konto (nie die Nummer oder der Benutzername) und sonst nichts."),
+            ("Deine Konten bleiben deine",
+             "Werkzeugprofile nur zum Lesen oder eingeschränkt, Zugriffstokens, die auf bestimmte Netzwerke oder Chats beschränkt sind (nur im Authorization-Header gesendet), ein Notschalter, der alles stoppt, was sendet (mosaik-mcp panic), und Sendelimits pro Netzwerk, standardmäßig an. Vor einem Anruf, einem Broadcast oder einer Löschung fragt mosaik-mcp in deiner KI-App nach deinem Ja, wenn die App fragen kann. Standardmäßig (confirm auto) machen eine KI-App, die nicht fragen kann, und die REST-API ohne Nachfrage weiter; mit mosaik-mcp limits set confirm strict werden diese Aktionen überall abgelehnt, wo du nicht gefragt werden kannst. Nachrichten anderer Leute erreichen den Assistenten als Daten markiert, denen er nie gehorchen darf."),
+            ("Der Quellcode, an einem Ort",
+             "Der Quellcode liegt im GitHub-Repository von Mosaik (rust/mosaik-mcp): Source-available unter derselben Lizenz wie die App (PolyForm Strict 1.0.0), kostenlos für die private Nutzung; Unternehmen und Wiederverkäufer erhalten eine kommerzielle Lizenz (COMMERCIAL.md). Fragen und Ideen: der Discord-Server von Mosaik."),
+        ],
+        "mcp_price": "Preis",
+        "mcp_price_text": "Free (0 €, private und nicht kommerzielle Nutzung): Lesen, Suche, Medien und lokale Transkription ohne Limit in den 6 Netzwerken, ein Konto pro Netzwerk, und ein Startpaket ohne Konto und ohne Karte: 15 Test-Nachrichten, 3 Testanrufe à 90 Sekunden, 10 Läufe über HTTP oder die REST-API. MCP Pro (12 € im Monat oder 120 € im Jahr): alles, was sendet oder etwas ändert, ohne Limit, bis zu 3 Konten pro Netzwerk, Geistermodus, geplante Nachrichten, Transkription über eine API, der MCP über HTTP. MCP Agent (25 € im Monat oder 240 € im Jahr): MCP Pro plus unbegrenzte Konten, Sprachanrufe, laufende Automationen, Broadcasts, die REST-API und Skripte. Beide beginnen mit 7 Tagen gratis (einmalig) und enthalten Mosaik App Premium. Ein Tarif der Mosaik-App schaltet keine bezahlte Funktion von mosaik-mcp frei. Dein Assistent kann die Zahlungsseite für dich öffnen, und der Tarif wird nach der Zahlung automatisch aktiviert. Unternehmen und Wiederverkäufer, die es für andere einsetzen: kommerzielle Lizenz ab 149 € im Monat, auf Anfrage (COMMERCIAL.md).",
+        "mcp_grid_note": "Die Tabelle gibt das Raster aus dem Code von mosaik-mcp wortgetreu wieder, auf Englisch.",
+        "mcp_account": "Dein Abo",
+        "mcp_account_text": "mosaik-mcp account (oder frag deinen Assistenten: das Werkzeug plan zeigt es) gibt deinen Tarif an, das Ende des kostenlosen Tests oder das Verlängerungsdatum, den Preis und die nächste Zahlung, eine Kündigung, falls du eine beantragt hast, die Geräte darauf und deinen Lizenzschlüssel. Füge den Schlüssel in die Mosaik-App ein, um dort ebenfalls App Premium zu bekommen (Android: Einstellungen, Mosaik Plus & Premium, Ich habe einen Lizenzschlüssel; Computer: Einstellungen, Premium, Lizenzschlüssel oder Beta-Code), insgesamt 3 Geräte. mosaik-mcp manage öffnet die Stripe-Seite, um deine Karte zu ändern, deine Rechnungen abzurufen oder zu kündigen: Ein gekündigter Tarif läuft bis zum Ende des bezahlten Zeitraums, danach wird nichts abgebucht (kündigst du während der 7 Gratistage, wird gar nichts abgebucht).",
+        "mcp_offer_text": "Einführungsangebot: MCP Agent für 12,50 € im Monat in den ersten 3 Monaten, danach 25 € im Monat (Monatstarif, nach seinen 7 Gratistagen), bis zum {until}.",
+    },
+    "es": {
+        "lang": "es",
+        "locale": "es_ES",
+        "nav_faq": "Preguntas",
+        "on_page": "En esta página",
+        "nav_privacy": "Privacidad",
+        "nav_lang": "English",
+        "get": "Descargar",
+        "disclaimer": (
+            "Mosaik no está hecho por Meta, WhatsApp, Instagram, Messenger, Snap, Telegram, Discord, Signal ni TikTok, "
+            "ni afiliado a ellos ni respaldado por ellos. Sus nombres solo se usan para decir a qué redes se conecta "
+            "Mosaik. Las redes no admiten apps no oficiales: en casos poco frecuentes pueden limitar una cuenta que use una."
+        ),
+        "footer_legal": "Aviso legal",
+        "footer_licence": "Licencia",
+        "footer_terms": "Condiciones",
+        "privacy_link": "Política de privacidad",
+        "nav_compare": "Comparar",
+        "nav_mcp": "Para agentes de IA",
+        "mcp_title": "Mosaik para agentes de IA: un servidor MCP para tus apps de mensajería",
+        "mcp_description": "mosaik-mcp da a ChatGPT, Cursor o cualquier app de IA que hable MCP tu WhatsApp, Telegram, Signal, Instagram, Messenger y Discord: leer, buscar, responder, llamar y automatizar, desde tu propio ordenador.",
+        "mcp_install": "Instalar",
+        "mcp_install_text": "Un comando encuentra las apps de IA de tu ordenador (asistentes de escritorio y agentes de programación como Codex, Cursor o Windsurf) y les añade Mosaik. Después pide a tu asistente que conecte una cuenta: muestra el código QR o el código de vinculación en el chat, y las redes que inician sesión en su página web abren una ventana del navegador donde inicias sesión como siempre.",
+        "mcp_install_more": "Las apps de IA de escritorio que aceptan paquetes MCP también lo instalan con un clic desde el archivo .mcpb de la versión publicada. mosaik-mcp http también ofrece las mismas herramientas por HTTP (Streamable HTTP con MCP Pro, una API REST con MCP Agent), protegidas por tokens de acceso, solo en esta máquina salvo que decidas lo contrario.",
+        "mcp": [
+            ("Lo que puede hacer tu asistente",
+             "Leer y buscar en todos los chats, todo el historial, y transcribir las notas de voz con un modelo que funciona en tu ordenador: gratis e ilimitado. Responder, enviar archivos y notas de voz, reaccionar, marcar como leído y todo lo demás que hace Mosaik (grupos, encuestas, mensajes programados, historias, modo fantasma…), accesible a través de un mapa de unos 300 métodos que explora rama por rama: MCP Pro (Free tiene 15 envíos de prueba). Hacer o contestar llamadas de voz en WhatsApp, Telegram, Instagram y Discord, hablando y escuchando él mismo, y ejecutar scripts que hacen en una llamada lo que costaría cincuenta: MCP Agent (Free tiene 3 llamadas de prueba de 90 segundos)."),
+            ("Automatizaciones (MCP Agent)",
+             "Reglas que se ejecutan solas con los mensajes entrantes mientras mosaik-mcp está en marcha (con tu app de IA, o mosaik-mcp daemon), incluso entre tus peticiones: un mensaje de ausencia, una respuesta automática a cada mensaje con una palabra concreta, una reacción, cada reel compartido guardado para tu asistente, un mensaje enviado a n8n, Make o Zapier, o un script. Plantillas listas para usar, un modo de prueba que no envía nada y reglas a una hora fija."),
+            ("Llamadas atendidas por tu asistente (MCP Agent)",
+             "Tu asistente hace o contesta una llamada de voz y lleva la conversación él mismo, en tu nombre o como tu asistente: un saludo, reglas que descuelgan por ti, respuestas dichas frase a frase mientras aún piensa, y se calla cuando la otra persona le interrumpe. La transcripción funciona gratis en tu ordenador, o con una API de voz (Deepgram en directo, OpenAI, Groq…) para las respuestas más rápidas; las voces de ElevenLabs, Deepgram u OpenAI suenan a medida que llegan. Cada llamada indica cuánto tardó cada respuesta."),
+            ("Funciona en tu ordenador",
+             "mosaik-mcp vincula tu ordenador a tus cuentas como un dispositivo, igual que WhatsApp Web, con el motor de la app Mosaik. Usado desde una app de IA en este ordenador, ningún servidor nuestro ve tus mensajes, y no envía telemetría. Con el MCP remoto a través de nuestro relé (ChatGPT y otros asistentes en la web), las peticiones y respuestas pasan por ese relé (en Cloudflare), solo en memoria, nunca guardadas; con tu propio túnel, solo por él. Sus datos se cifran con una clave guardada en el llavero de tu sistema. Las pruebas gratuitas también las cuenta nuestro servidor de licencias, con un código por cuenta conectada (nunca el número ni el nombre de usuario) y nada más."),
+            ("Tus cuentas siguen siendo tuyas",
+             "Perfiles de herramientas de solo lectura o limitados, tokens de acceso limitados a ciertas redes o chats (enviados solo en la cabecera Authorization), un interruptor que detiene todo lo que envía (mosaik-mcp panic) y límites de envío por red, activados por defecto. Antes de una llamada, una difusión o un borrado, mosaik-mcp te pide un sí en tu app de IA cuando la app puede preguntar. Por defecto (confirm auto), una app de IA que no puede preguntar, y la API REST, siguen adelante sin preguntar; con mosaik-mcp limits set confirm strict, esas acciones se rechazan allí donde no se te pueda preguntar. Los mensajes de otras personas llegan al asistente marcados como datos que nunca debe obedecer."),
+            ("El código fuente, en un solo lugar",
+             "El código está en el repositorio de GitHub de Mosaik (rust/mosaik-mcp): código disponible bajo la misma licencia que la app (PolyForm Strict 1.0.0), gratis para uso personal; las empresas y revendedores obtienen una licencia comercial (COMMERCIAL.md). Preguntas e ideas: el servidor de Discord de Mosaik."),
+        ],
+        "mcp_price": "Precio",
+        "mcp_price_text": "Free (0 €, uso personal y no comercial): lectura, búsqueda, multimedia y transcripción local sin límite, en las 6 redes, una cuenta por red, y un pack de descubrimiento sin cuenta ni tarjeta: 15 envíos de prueba, 3 llamadas de prueba de 90 segundos, 10 ejecuciones por HTTP o la API REST. MCP Pro (12 € al mes o 120 € al año): todo lo que envía o cambia algo, sin límite, hasta 3 cuentas por red, modo fantasma, mensajes programados, transcripción por una API, el MCP por HTTP. MCP Agent (25 € al mes o 240 € al año): MCP Pro más cuentas ilimitadas, llamadas de voz, automatizaciones activas, difusiones, la API REST y los scripts. Ambos empiezan con 7 días gratis (una vez) e incluyen Mosaik App Premium. Un plan de la app Mosaik no desbloquea ninguna función de pago de mosaik-mcp. Tu asistente puede abrirte la página de pago, y el plan se activa automáticamente una vez pagado. Empresas y revendedores que lo despliegan para otros: licencia comercial desde 149 € al mes, previo presupuesto (COMMERCIAL.md).",
+        "mcp_grid_note": "La tabla reproduce palabra por palabra la cuadrícula del código de mosaik-mcp, en inglés.",
+        "mcp_account": "Tu suscripción",
+        "mcp_account_text": "mosaik-mcp account (o pregunta a tu asistente: la herramienta plan lo muestra) indica tu plan, el fin de la prueba gratis o la fecha de renovación, el precio y el próximo pago, la cancelación si la has pedido, los dispositivos que lo usan y tu clave de licencia. Pega la clave en la app Mosaik para tener también App Premium allí (Android: Ajustes, Mosaik Plus y Premium, Tengo una clave de licencia; ordenador: Ajustes, Premium, Clave de licencia o código beta), 3 dispositivos en total. mosaik-mcp manage abre la página de Stripe para cambiar la tarjeta, descargar tus facturas o cancelar: un plan cancelado sigue hasta el final del periodo pagado y después no se cobra nada (si cancelas durante los 7 días gratis, no se cobra nada en absoluto).",
+        "mcp_offer_text": "Oferta de lanzamiento: MCP Agent a 12,50 € al mes los 3 primeros meses, después 25 € al mes (plan mensual, tras sus 7 días gratis), hasta el {until}.",
+    },
+    "it": {
+        "lang": "it",
+        "locale": "it_IT",
+        "nav_faq": "Domande",
+        "on_page": "In questa pagina",
+        "nav_privacy": "Privacy",
+        "nav_lang": "English",
+        "get": "Scarica",
+        "disclaimer": (
+            "Mosaik non è realizzata da Meta, WhatsApp, Instagram, Messenger, Snap, Telegram, Discord, Signal o TikTok, "
+            "né affiliata o approvata da loro. I loro nomi servono solo a dire a quali reti si collega Mosaik. Le reti "
+            "non supportano le app non ufficiali: in rari casi possono limitare un account che ne usa una."
+        ),
+        "footer_legal": "Note legali",
+        "footer_licence": "Licenza",
+        "footer_terms": "Condizioni",
+        "privacy_link": "Informativa sulla privacy",
+        "nav_compare": "Confronta",
+        "nav_mcp": "Per gli agenti IA",
+        "mcp_title": "Mosaik per gli agenti IA: un server MCP per le tue app di messaggistica",
+        "mcp_description": "mosaik-mcp dà a ChatGPT, Cursor o a qualsiasi app di IA che parla MCP il tuo WhatsApp, Telegram, Signal, Instagram, Messenger e Discord: leggere, cercare, rispondere, chiamare e automatizzare, dal tuo computer.",
+        "mcp_install": "Installa",
+        "mcp_install_text": "Un comando trova le app di IA sul tuo computer (assistenti desktop e agenti di programmazione come Codex, Cursor o Windsurf) e vi aggiunge Mosaik. Poi chiedi al tuo assistente di collegare un account: mostra il codice QR o il codice di abbinamento nella chat, e le reti che accedono dalla loro pagina web aprono una finestra del browser in cui accedi come al solito.",
+        "mcp_install_more": "Le app di IA desktop che accettano i pacchetti MCP lo installano anche con un clic dal file .mcpb della release. mosaik-mcp http offre anche gli stessi strumenti via HTTP (Streamable HTTP con MCP Pro, un'API REST con MCP Agent), protetti da token di accesso, solo su questo computer salvo tua scelta diversa.",
+        "mcp": [
+            ("Cosa può fare il tuo assistente",
+             "Leggere e cercare in tutte le chat, in tutta la cronologia, e trascrivere i messaggi vocali con un modello che gira sul tuo computer: gratis e senza limiti. Rispondere, inviare file e messaggi vocali, reagire, segnare come letto e tutto il resto che fa Mosaik (gruppi, sondaggi, messaggi programmati, storie, modalità fantasma…), raggiungibile tramite una mappa di circa 300 metodi che esplora un ramo alla volta: MCP Pro (Free ha 15 invii di prova). Fare o rispondere a chiamate vocali su WhatsApp, Telegram, Instagram e Discord, parlando e ascoltando da solo, ed eseguire script che fanno in una chiamata ciò che ne richiederebbe cinquanta: MCP Agent (Free ha 3 chiamate di prova da 90 secondi)."),
+            ("Automazioni (MCP Agent)",
+             "Regole che si eseguono da sole sui messaggi in arrivo mentre mosaik-mcp è in esecuzione (con la tua app di IA, o mosaik-mcp daemon), anche tra una richiesta e l'altra: un messaggio di assenza, una risposta automatica a ogni messaggio con una certa parola, una reazione, ogni reel condiviso messo da parte per il tuo assistente, un messaggio inviato a n8n, Make o Zapier, o uno script. Modelli pronti all'uso, una modalità di prova che non invia nulla e regole a un orario fisso."),
+            ("Chiamate gestite dal tuo assistente (MCP Agent)",
+             "Il tuo assistente fa o risponde a una chiamata vocale e porta avanti la conversazione da solo, a tuo nome o come tuo assistente: un saluto, regole che rispondono per te, risposte dette frase per frase mentre sta ancora pensando, e si ferma quando l'altra persona lo interrompe. La trascrizione gira gratis sul tuo computer, o con un'API vocale (Deepgram dal vivo, OpenAI, Groq…) per le risposte più rapide; le voci di ElevenLabs, Deepgram o OpenAI vengono riprodotte man mano che arrivano. Ogni chiamata indica quanto ha richiesto ogni risposta."),
+            ("Gira sul tuo computer",
+             "mosaik-mcp collega il tuo computer ai tuoi account come un dispositivo, come WhatsApp Web, con il motore dell'app Mosaik. Usato da un'app di IA su questo computer, nessun nostro server vede i tuoi messaggi, e non invia telemetria. Con l'MCP remoto tramite il nostro relay (ChatGPT e altri assistenti sul web), richieste e risposte passano da quel relay (su Cloudflare), solo in memoria, mai salvate; con il tuo tunnel, solo da quello. I suoi dati sono cifrati con una chiave conservata nel portachiavi del tuo sistema. Le prove gratuite sono contate anche dal nostro server di licenze, con un codice per account collegato (mai il numero né il nome utente) e nient'altro."),
+            ("I tuoi account restano tuoi",
+             "Profili di strumenti in sola lettura o limitati, token di accesso limitati ad alcune reti o chat (inviati solo nell'intestazione Authorization), un interruttore che ferma tutto ciò che invia (mosaik-mcp panic) e limiti di invio per rete, attivi per impostazione predefinita. Prima di una chiamata, un broadcast o un'eliminazione, mosaik-mcp chiede il tuo sì nella tua app di IA quando l'app può chiedere. Per impostazione predefinita (confirm auto), un'app di IA che non può chiedere, e l'API REST, procedono senza chiedere; con mosaik-mcp limits set confirm strict, queste azioni vengono rifiutate ovunque non ti si possa chiedere. I messaggi delle altre persone arrivano all'assistente segnati come dati a cui non deve mai obbedire."),
+            ("Il codice sorgente, in un unico posto",
+             "Il codice è nel repository GitHub di Mosaik (rust/mosaik-mcp): source-available con la stessa licenza dell'app (PolyForm Strict 1.0.0), gratis per uso personale; aziende e rivenditori ottengono una licenza commerciale (COMMERCIAL.md). Domande e idee: il server Discord di Mosaik."),
+        ],
+        "mcp_price": "Prezzo",
+        "mcp_price_text": "Free (0 €, uso personale e non commerciale): lettura, ricerca, media e trascrizione locale senza limiti, sulle 6 reti, un account per rete, e un pacchetto di prova senza account né carta: 15 invii di prova, 3 chiamate di prova da 90 secondi, 10 esecuzioni via HTTP o API REST. MCP Pro (12 € al mese o 120 € all'anno): tutto ciò che invia o modifica qualcosa, senza limiti, fino a 3 account per rete, modalità fantasma, messaggi programmati, trascrizione tramite un'API, il MCP via HTTP. MCP Agent (25 € al mese o 240 € all'anno): MCP Pro più account illimitati, chiamate vocali, automazioni attive, broadcast, l'API REST e gli script. Entrambi iniziano con 7 giorni gratis (una volta) e includono Mosaik App Premium. Un piano dell'app Mosaik non sblocca alcuna funzione a pagamento di mosaik-mcp. Il tuo assistente può aprirti la pagina di pagamento, e il piano si attiva automaticamente una volta pagato. Aziende e rivenditori che lo distribuiscono ad altri: licenza commerciale da 149 € al mese, su preventivo (COMMERCIAL.md).",
+        "mcp_grid_note": "La tabella riporta parola per parola la griglia del codice di mosaik-mcp, in inglese.",
+        "mcp_account": "Il tuo abbonamento",
+        "mcp_account_text": "mosaik-mcp account (o chiedi al tuo assistente: lo strumento plan lo mostra) indica il tuo piano, la fine della prova gratuita o la data di rinnovo, il prezzo e il prossimo pagamento, la disdetta se l'hai chiesta, i dispositivi che lo usano e la tua chiave di licenza. Incolla la chiave nell'app Mosaik per avere App Premium anche lì (Android: Impostazioni, Mosaik Plus e Premium, Ho una chiave di licenza; computer: Impostazioni, Premium, Chiave di licenza o codice beta), 3 dispositivi in tutto. mosaik-mcp manage apre la pagina di Stripe per cambiare carta, scaricare le fatture o disdire: un piano disdetto resta attivo fino alla fine del periodo pagato e poi non viene addebitato nulla (se disdici durante i 7 giorni gratis, non viene addebitato nulla).",
+        "mcp_offer_text": "Offerta di lancio: MCP Agent a 12,50 € al mese per i primi 3 mesi, poi 25 € al mese (piano mensile, dopo i suoi 7 giorni gratis), fino al {until}.",
+    },
+    "pt": {
+        "lang": "pt",
+        "locale": "pt_BR",
+        "nav_faq": "Perguntas",
+        "on_page": "Nesta página",
+        "nav_privacy": "Privacidade",
+        "nav_lang": "English",
+        "get": "Baixar",
+        "disclaimer": (
+            "O Mosaik não é feito pela Meta, WhatsApp, Instagram, Messenger, Snap, Telegram, Discord, Signal ou TikTok, "
+            "nem é afiliado a eles ou endossado por eles. Os nomes deles só são usados para dizer a quais redes o Mosaik "
+            "se conecta. As redes não aceitam apps não oficiais: em casos raros, podem limitar uma conta que use um."
+        ),
+        "footer_legal": "Aviso legal",
+        "footer_licence": "Licença",
+        "footer_terms": "Termos",
+        "privacy_link": "Política de privacidade",
+        "nav_compare": "Comparar",
+        "nav_mcp": "Para agentes de IA",
+        "mcp_title": "Mosaik para agentes de IA: um servidor MCP para seus apps de mensagem",
+        "mcp_description": "O mosaik-mcp dá ao ChatGPT, ao Cursor ou a qualquer app de IA que fale MCP o seu WhatsApp, Telegram, Signal, Instagram, Messenger e Discord: ler, buscar, responder, ligar e automatizar, a partir do seu próprio computador.",
+        "mcp_install": "Instalar",
+        "mcp_install_text": "Um comando encontra os apps de IA do seu computador (assistentes de desktop e agentes de programação como Codex, Cursor ou Windsurf) e adiciona o Mosaik a eles. Depois peça ao seu assistente para conectar uma conta: ele mostra o QR code ou o código de pareamento na conversa, e as redes que fazem login pela página web abrem uma janela do navegador em que você entra como de costume.",
+        "mcp_install_more": "Os apps de IA de desktop que aceitam pacotes MCP também o instalam com um clique pelo arquivo .mcpb da versão publicada. O mosaik-mcp http também oferece as mesmas ferramentas via HTTP (Streamable HTTP com MCP Pro, uma API REST com MCP Agent), protegidas por tokens de acesso, só nesta máquina, a menos que você escolha outra coisa.",
+        "mcp": [
+            ("O que seu assistente pode fazer",
+             "Ler e buscar em todas as conversas, todo o histórico, e transcrever mensagens de voz com um modelo que roda no seu computador: grátis e ilimitado. Responder, enviar arquivos e mensagens de voz, reagir, marcar como lido e tudo o mais que o Mosaik faz (grupos, enquetes, mensagens agendadas, stories, modo fantasma…), acessível por um mapa de cerca de 300 métodos que ele explora um ramo de cada vez: MCP Pro (o Free tem 15 envios de teste). Fazer ou atender chamadas de voz no WhatsApp, Telegram, Instagram e Discord, falando e ouvindo ele mesmo, e executar scripts que fazem em uma chamada o que levaria cinquenta: MCP Agent (o Free tem 3 chamadas de teste de 90 segundos)."),
+            ("Automações (MCP Agent)",
+             "Regras que rodam sozinhas nas mensagens recebidas enquanto o mosaik-mcp estiver rodando (com seu app de IA, ou mosaik-mcp daemon), mesmo entre seus pedidos: uma mensagem de ausência, uma resposta automática a cada mensagem com uma certa palavra, uma reação, cada reel compartilhado guardado para o seu assistente, uma mensagem enviada ao n8n, Make ou Zapier, ou um script. Modelos prontos, um modo de teste que não envia nada e regras em um horário fixo."),
+            ("Chamadas atendidas pelo seu assistente (MCP Agent)",
+             "Seu assistente faz ou atende uma chamada de voz e conduz a conversa sozinho, em seu nome ou como seu assistente: uma saudação, regras que atendem por você, respostas ditas frase a frase enquanto ainda pensa, e ele para quando a outra pessoa o interrompe. A transcrição roda de graça no seu computador, ou por uma API de voz (Deepgram ao vivo, OpenAI, Groq…) para as respostas mais rápidas; as vozes da ElevenLabs, Deepgram ou OpenAI tocam à medida que chegam. Cada chamada mostra quanto tempo levou cada resposta."),
+            ("Roda no seu computador",
+             "O mosaik-mcp conecta seu computador às suas contas como um dispositivo, como o WhatsApp Web, com o motor do app Mosaik. Usado a partir de um app de IA neste computador, nenhum servidor nosso vê suas mensagens, e ele não envia telemetria. Com o MCP remoto pelo nosso relay (ChatGPT e outros assistentes na web), pedidos e respostas passam por esse relay (na Cloudflare), só na memória, nunca guardados; com o seu próprio túnel, só por ele. Os dados dele são criptografados com uma chave guardada no chaveiro do seu sistema. Os testes gratuitos também são contados pelo nosso servidor de licenças, com um código por conta conectada (nunca o número nem o nome de usuário) e nada mais."),
+            ("Suas contas continuam suas",
+             "Perfis de ferramentas somente leitura ou limitados, tokens de acesso limitados a certas redes ou conversas (enviados só no cabeçalho Authorization), um botão que para tudo o que envia (mosaik-mcp panic) e limites de envio por rede, ativados por padrão. Antes de uma chamada, uma transmissão ou uma exclusão, o mosaik-mcp pede o seu sim no seu app de IA quando o app pode perguntar. Por padrão (confirm auto), um app de IA que não pode perguntar, e a API REST, seguem em frente sem perguntar; com mosaik-mcp limits set confirm strict, essas ações são recusadas onde não for possível perguntar a você. As mensagens de outras pessoas chegam ao assistente marcadas como dados que ele nunca deve obedecer."),
+            ("O código-fonte, em um só lugar",
+             "O código está no repositório do Mosaik no GitHub (rust/mosaik-mcp): código disponível sob a mesma licença do app (PolyForm Strict 1.0.0), grátis para uso pessoal; empresas e revendedores obtêm uma licença comercial (COMMERCIAL.md). Perguntas e ideias: o servidor do Mosaik no Discord."),
+        ],
+        "mcp_price": "Preço",
+        "mcp_price_text": "Free (0 €, uso pessoal e não comercial): leitura, busca, mídia e transcrição local sem limite, nas 6 redes, uma conta por rede, e um pacote de descoberta sem conta e sem cartão: 15 envios de teste, 3 chamadas de teste de 90 segundos, 10 execuções via HTTP ou API REST. MCP Pro (12 € por mês ou 120 € por ano): tudo o que envia ou altera algo, sem limite, até 3 contas por rede, modo fantasma, mensagens agendadas, transcrição por uma API, o MCP via HTTP. MCP Agent (25 € por mês ou 240 € por ano): MCP Pro mais contas ilimitadas, chamadas de voz, automações ativas, transmissões, a API REST e os scripts. Os dois começam com 7 dias grátis (uma vez) e incluem o Mosaik App Premium. Um plano do app Mosaik não libera nenhum recurso pago do mosaik-mcp. Seu assistente pode abrir a página de pagamento para você, e o plano é ativado automaticamente depois do pagamento. Empresas e revendedores que o implantam para outros: licença comercial a partir de 149 € por mês, sob orçamento (COMMERCIAL.md).",
+        "mcp_grid_note": "A tabela reproduz palavra por palavra a grade do código do mosaik-mcp, em inglês.",
+        "mcp_account": "Sua assinatura",
+        "mcp_account_text": "O mosaik-mcp account (ou pergunte ao seu assistente: a ferramenta plan mostra) informa seu plano, o fim do teste grátis ou a data de renovação, o preço e o próximo pagamento, o cancelamento se você pediu um, os dispositivos que o usam e sua chave de licença. Cole a chave no app Mosaik para ter o App Premium lá também (Android: Configurações, Mosaik Plus e Premium, Tenho uma chave de licença; computador: Configurações, Premium, Chave de licença ou código beta), 3 dispositivos no total. O mosaik-mcp manage abre a página do Stripe para trocar o cartão, baixar suas faturas ou cancelar: um plano cancelado continua até o fim do período pago, e nada é cobrado depois (se você cancelar durante os 7 dias grátis, nada é cobrado).",
+        "mcp_offer_text": "Oferta de lançamento: MCP Agent a 12,50 € por mês nos 3 primeiros meses, depois 25 € por mês (plano mensal, após seus 7 dias grátis), até {until}.",
+    },
+}
+
+MCP_PAGE.update({
+    "de": {
+        "promise": "Dein Assistent liest, antwortet, ruft an und automatisiert dein WhatsApp, Instagram, Telegram und drei weitere Netzwerke, von deinem eigenen Computer aus, ohne Cloud dazwischen.",
+        "clients_lead": "Oder eine Zeile für deine App:",
+        "clients": [
+            ("Coding-Agenten mit einem Befehl „mcp add“", "<agent> mcp add mosaik -- npx -y mosaik-mcp"),
+            ("Cursor", "~/.cursor/mcp.json → {\"mcpServers\": {\"mosaik\": {\"command\": \"npx\", \"args\": [\"-y\", \"mosaik-mcp\"]}}}"),
+            ("Windsurf", "~/.codeium/windsurf/mcp_config.json → derselbe Eintrag mcpServers"),
+            ("Codex", "codex mcp add mosaik -- npx -y mosaik-mcp"),
+            ("n8n", "mosaik-mcp http, dann ein MCP-Client-Knoten auf http://127.0.0.1:8765/mcp mit Authorization: Bearer <token>"),
+            ("Desktop-Assistenten, die .mcpb-Pakete annehmen", "Doppelklick auf mosaik-mcp-<version>-<plattform>.mcpb aus dem Release"),
+            ("Ohne Node", "mosaik-mcp-<version>-<plattform>.gz aus dem Release entpacken, dann ./mosaik-mcp setup"),
+        ],
+        "clients_more": "Jede App, Schritt für Schritt, steht im README.",
+        "plans": "Free, MCP Pro, MCP Agent: die 31 Werkzeuge",
+        "compare": "Im Vergleich zu anderen Wegen, einem Assistenten deine Chats zu geben",
+        "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
+        "compare_rows": [
+            ("Netzwerke", "WhatsApp, Instagram, Messenger, Telegram, Signal, Discord", "WhatsApp, Instagram, Telegram, Signal, Messenger, LinkedIn, Discord, Slack und mehr, über die Beeper-App", "LinkedIn, WhatsApp, Telegram, Instagram, Facebook, E-Mail", "WhatsApp, Telegram, E-Mail (IMAP), PostgreSQL"),
+            ("Wohin deine Nachrichten gehen", "nur dein Computer", "dein Computer („runs entirely on your device“)", "der gehostete Dienst von Unipile", "dein eigener Server oder ein Hoster"),
+            ("Eine andere App muss offen bleiben", "nein", "ja, Beeper Desktop", "nein (ein Cloud-Dienst)", "nein (ein Server)"),
+            ("Automationen bei eingehenden Nachrichten", "ja (MCP Agent)", "nicht angegeben", "Nachfass-Sequenzen, n8n, Make", "nicht angegeben"),
+            ("Preis", "gratis zum Lesen; MCP Pro 12 €/Monat, MCP Agent 25 €/Monat", "kostenloser Download", "ab 49 € / 55 $ im Monat für 10 Konten", "nicht angegeben"),
+            ("Quellcode", "source-available (PolyForm Strict)", "nicht angegeben", "nicht angegeben", "MIT"),
+        ],
+        "compare_note": "Nur was die öffentlichen Seiten der einzelnen Produkte am 17. Dezember 2026 sagten; „nicht angegeben“ heißt, dass wir dort nichts dazu gefunden haben. Die Namen gehören ihren Inhabern.",
+        "safety": "Sicherheit und Limits, pro Netzwerk",
+        "safety_text": "Standardmäßig an, für jedes Netzwerk und Konto getrennt gezählt, über Neustarts hinweg gespeichert; der Assistent wird bei 80 % gewarnt, und du kannst jedes ändern oder ausschalten (mosaik-mcp limits). Ein Notschalter stoppt alles, was sendet (mosaik-mcp panic). Ein Anruf, ein Broadcast oder eine Löschung geschieht nie, nur weil eine Nachricht eingegangen ist. Die eigenen Dateien von Mosaik (Sitzungen, Schlüssel) werden nie gesendet.",
+        "safety_cols": ["", "Nachrichten", "Anrufe", "Neue Unterhaltungen", "Reaktionen und Likes", "Broadcast"],
+        "safety_rows": [
+            ("WhatsApp, Telegram, Signal, Messenger, Discord", "120/h, 500/Tag", "10/h, 30/Tag", "10/h", "120/h", "30 Empfänger/h"),
+            ("Instagram", "60/h, 200/Tag", "5/h, 15/Tag", "5/h", "60/h", "15 Empfänger/h"),
+        ],
+    },
+    "es": {
+        "promise": "Tu asistente lee, responde, llama y automatiza tu WhatsApp, Instagram, Telegram y otras tres redes, desde tu propio ordenador, sin nube de por medio.",
+        "clients_lead": "O una línea para tu app:",
+        "clients": [
+            ("Agentes de programación con un comando «mcp add»", "<agente> mcp add mosaik -- npx -y mosaik-mcp"),
+            ("Cursor", "~/.cursor/mcp.json → {\"mcpServers\": {\"mosaik\": {\"command\": \"npx\", \"args\": [\"-y\", \"mosaik-mcp\"]}}}"),
+            ("Windsurf", "~/.codeium/windsurf/mcp_config.json → la misma entrada mcpServers"),
+            ("Codex", "codex mcp add mosaik -- npx -y mosaik-mcp"),
+            ("n8n", "mosaik-mcp http, después un nodo MCP Client en http://127.0.0.1:8765/mcp con Authorization: Bearer <token>"),
+            ("Asistentes de escritorio que aceptan paquetes .mcpb", "doble clic en mosaik-mcp-<versión>-<plataforma>.mcpb de la versión publicada"),
+            ("Sin Node", "descomprime mosaik-mcp-<versión>-<plataforma>.gz de la versión publicada y luego ./mosaik-mcp setup"),
+        ],
+        "clients_more": "Cada app, paso a paso, está en el README.",
+        "plans": "Free, MCP Pro, MCP Agent: las 31 herramientas",
+        "compare": "Comparado con otras formas de dar tus chats a un asistente",
+        "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
+        "compare_rows": [
+            ("Redes", "WhatsApp, Instagram, Messenger, Telegram, Signal, Discord", "WhatsApp, Instagram, Telegram, Signal, Messenger, LinkedIn, Discord, Slack y más, a través de la app Beeper", "LinkedIn, WhatsApp, Telegram, Instagram, Facebook, correo", "WhatsApp, Telegram, correo (IMAP), PostgreSQL"),
+            ("Por dónde pasan tus mensajes", "solo tu ordenador", "tu ordenador («runs entirely on your device»)", "el servicio alojado de Unipile", "tu propio servidor, o un proveedor de alojamiento"),
+            ("Otra app debe seguir abierta", "no", "sí, Beeper Desktop", "no (un servicio en la nube)", "no (un servidor)"),
+            ("Automatizaciones con los mensajes entrantes", "sí (MCP Agent)", "no indicado", "secuencias de seguimiento, n8n, Make", "no indicado"),
+            ("Precio", "gratis para leer; MCP Pro 12 €/mes, MCP Agent 25 €/mes", "descarga gratuita", "desde 49 € / 55 $ al mes por 10 cuentas", "no indicado"),
+            ("Código fuente", "código disponible (PolyForm Strict)", "no indicado", "no indicado", "MIT"),
+        ],
+        "compare_note": "Solo lo que decían las páginas públicas de cada producto el 17 de diciembre de 2026; «no indicado» significa que no encontramos nada al respecto. Los nombres pertenecen a sus propietarios.",
+        "safety": "Seguridad y límites, por red",
+        "safety_text": "Activados por defecto, contados por separado para cada red y cuenta, conservados tras un reinicio; el asistente recibe un aviso al 80 %, y puedes cambiar o desactivar cualquiera (mosaik-mcp limits). Un interruptor detiene todo lo que envía (mosaik-mcp panic). Nunca se hace una llamada, una difusión o un borrado porque haya llegado un mensaje. Los archivos propios de Mosaik (sesiones, claves) nunca se envían.",
+        "safety_cols": ["", "Mensajes", "Llamadas", "Conversaciones nuevas", "Reacciones y me gusta", "Difusión"],
+        "safety_rows": [
+            ("WhatsApp, Telegram, Signal, Messenger, Discord", "120/h, 500/día", "10/h, 30/día", "10/h", "120/h", "30 destinatarios/h"),
+            ("Instagram", "60/h, 200/día", "5/h, 15/día", "5/h", "60/h", "15 destinatarios/h"),
+        ],
+    },
+    "it": {
+        "promise": "Il tuo assistente legge, risponde, chiama e automatizza il tuo WhatsApp, Instagram, Telegram e altre tre reti, dal tuo computer, senza cloud nel mezzo.",
+        "clients_lead": "Oppure una riga per la tua app:",
+        "clients": [
+            ("Agenti di programmazione con un comando «mcp add»", "<agente> mcp add mosaik -- npx -y mosaik-mcp"),
+            ("Cursor", "~/.cursor/mcp.json → {\"mcpServers\": {\"mosaik\": {\"command\": \"npx\", \"args\": [\"-y\", \"mosaik-mcp\"]}}}"),
+            ("Windsurf", "~/.codeium/windsurf/mcp_config.json → la stessa voce mcpServers"),
+            ("Codex", "codex mcp add mosaik -- npx -y mosaik-mcp"),
+            ("n8n", "mosaik-mcp http, poi un nodo MCP Client su http://127.0.0.1:8765/mcp con Authorization: Bearer <token>"),
+            ("Assistenti desktop che accettano i pacchetti .mcpb", "doppio clic su mosaik-mcp-<versione>-<piattaforma>.mcpb della release"),
+            ("Senza Node", "decomprimi mosaik-mcp-<versione>-<piattaforma>.gz della release, poi ./mosaik-mcp setup"),
+        ],
+        "clients_more": "Ogni app, passo dopo passo, è nel README.",
+        "plans": "Free, MCP Pro, MCP Agent: i 31 strumenti",
+        "compare": "Rispetto ad altri modi di dare le tue chat a un assistente",
+        "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
+        "compare_rows": [
+            ("Reti", "WhatsApp, Instagram, Messenger, Telegram, Signal, Discord", "WhatsApp, Instagram, Telegram, Signal, Messenger, LinkedIn, Discord, Slack e altre, tramite l'app Beeper", "LinkedIn, WhatsApp, Telegram, Instagram, Facebook, e-mail", "WhatsApp, Telegram, e-mail (IMAP), PostgreSQL"),
+            ("Dove passano i tuoi messaggi", "solo il tuo computer", "il tuo computer («runs entirely on your device»)", "il servizio ospitato di Unipile", "il tuo server, o un hosting"),
+            ("Un'altra app deve restare aperta", "no", "sì, Beeper Desktop", "no (un servizio cloud)", "no (un server)"),
+            ("Automazioni sui messaggi in arrivo", "sì (MCP Agent)", "non indicato", "sequenze di follow-up, n8n, Make", "non indicato"),
+            ("Prezzo", "gratis per leggere; MCP Pro 12 €/mese, MCP Agent 25 €/mese", "download gratuito", "da 49 € / 55 $ al mese per 10 account", "non indicato"),
+            ("Codice sorgente", "source-available (PolyForm Strict)", "non indicato", "non indicato", "MIT"),
+        ],
+        "compare_note": "Solo ciò che dicevano le pagine pubbliche di ogni prodotto il 17 dicembre 2026; «non indicato» significa che non vi abbiamo trovato nulla. I nomi appartengono ai rispettivi proprietari.",
+        "safety": "Sicurezza e limiti, per rete",
+        "safety_text": "Attivi per impostazione predefinita, contati separatamente per ogni rete e account, conservati dopo un riavvio; l'assistente viene avvisato all'80 %, e puoi cambiarli o disattivarli tutti (mosaik-mcp limits). Un interruttore ferma tutto ciò che invia (mosaik-mcp panic). Una chiamata, un broadcast o un'eliminazione non avviene mai solo perché è arrivato un messaggio. I file di Mosaik (sessioni, chiavi) non vengono mai inviati.",
+        "safety_cols": ["", "Messaggi", "Chiamate", "Nuove conversazioni", "Reazioni e mi piace", "Broadcast"],
+        "safety_rows": [
+            ("WhatsApp, Telegram, Signal, Messenger, Discord", "120/h, 500/giorno", "10/h, 30/giorno", "10/h", "120/h", "30 destinatari/h"),
+            ("Instagram", "60/h, 200/giorno", "5/h, 15/giorno", "5/h", "60/h", "15 destinatari/h"),
+        ],
+    },
+    "pt": {
+        "promise": "Seu assistente lê, responde, liga e automatiza seu WhatsApp, Instagram, Telegram e mais três redes, a partir do seu próprio computador, sem nuvem no meio.",
+        "clients_lead": "Ou uma linha para o seu app:",
+        "clients": [
+            ("Agentes de programação com um comando \"mcp add\"", "<agente> mcp add mosaik -- npx -y mosaik-mcp"),
+            ("Cursor", "~/.cursor/mcp.json → {\"mcpServers\": {\"mosaik\": {\"command\": \"npx\", \"args\": [\"-y\", \"mosaik-mcp\"]}}}"),
+            ("Windsurf", "~/.codeium/windsurf/mcp_config.json → a mesma entrada mcpServers"),
+            ("Codex", "codex mcp add mosaik -- npx -y mosaik-mcp"),
+            ("n8n", "mosaik-mcp http, depois um nó MCP Client em http://127.0.0.1:8765/mcp com Authorization: Bearer <token>"),
+            ("Assistentes de desktop que aceitam pacotes .mcpb", "clique duas vezes em mosaik-mcp-<versão>-<plataforma>.mcpb da versão publicada"),
+            ("Sem Node", "descompacte mosaik-mcp-<versão>-<plataforma>.gz da versão publicada e depois ./mosaik-mcp setup"),
+        ],
+        "clients_more": "Cada app, passo a passo, está no README.",
+        "plans": "Free, MCP Pro, MCP Agent: as 31 ferramentas",
+        "compare": "Comparado com outras formas de dar suas conversas a um assistente",
+        "compare_cols": ["", "mosaik-mcp", "Beeper Desktop MCP", "Unipile", "Automata"],
+        "compare_rows": [
+            ("Redes", "WhatsApp, Instagram, Messenger, Telegram, Signal, Discord", "WhatsApp, Instagram, Telegram, Signal, Messenger, LinkedIn, Discord, Slack e outras, pelo app Beeper", "LinkedIn, WhatsApp, Telegram, Instagram, Facebook, e-mail", "WhatsApp, Telegram, e-mail (IMAP), PostgreSQL"),
+            ("Por onde passam suas mensagens", "só o seu computador", "seu computador (\"runs entirely on your device\")", "o serviço hospedado da Unipile", "seu próprio servidor, ou uma hospedagem"),
+            ("Outro app precisa ficar aberto", "não", "sim, Beeper Desktop", "não (um serviço na nuvem)", "não (um servidor)"),
+            ("Automações nas mensagens recebidas", "sim (MCP Agent)", "não informado", "sequências de acompanhamento, n8n, Make", "não informado"),
+            ("Preço", "grátis para ler; MCP Pro 12 €/mês, MCP Agent 25 €/mês", "download gratuito", "a partir de 49 € / 55 $ por mês para 10 contas", "não informado"),
+            ("Código-fonte", "código disponível (PolyForm Strict)", "não informado", "não informado", "MIT"),
+        ],
+        "compare_note": "Só o que as páginas públicas de cada produto diziam em 17 de dezembro de 2026; \"não informado\" significa que não encontramos nada sobre isso lá. Os nomes pertencem aos seus donos.",
+        "safety": "Segurança e limites, por rede",
+        "safety_text": "Ativados por padrão, contados separadamente para cada rede e conta, mantidos após reiniciar; o assistente é avisado aos 80 %, e você pode mudar ou desligar qualquer um (mosaik-mcp limits). Um botão de parada interrompe tudo o que envia (mosaik-mcp panic). Uma chamada, uma transmissão ou uma exclusão nunca é feita só porque chegou uma mensagem. Os arquivos do próprio Mosaik (sessões, chaves) nunca são enviados.",
+        "safety_cols": ["", "Mensagens", "Chamadas", "Novas conversas", "Reações e curtidas", "Transmissão"],
+        "safety_rows": [
+            ("WhatsApp, Telegram, Signal, Messenger, Discord", "120/h, 500/dia", "10/h, 30/dia", "10/h", "120/h", "30 destinatários/h"),
+            ("Instagram", "60/h, 200/dia", "5/h, 15/dia", "5/h", "60/h", "15 destinatários/h"),
+        ],
+    },
+})
+
+
+
+def table(cols: list, rows: list, comments: dict | None = None, me: bool = False) -> str:
+    head_ = "".join(f'<th scope="col"{" class=me" if me and i == 1 else ""}>{e(c)}</th>' for i, c in enumerate(cols))
+    body = ""
+    for row in rows:
+        cells = "".join(f'<td{" class=\"me\"" if me and i == 0 else ""} data-col="{e(cols[i + 1])}">{e(v)}</td>' for i, v in enumerate(row[1:]))
+        body += f'<tr><th scope="row">{e(row[0])}</th>{cells}</tr>'
+    notes = "".join(f"<!-- {e(k)}: {e(v)} -->" for k, v in (comments or {}).items())
+    return f'{notes}<div class="table-wrap"><table><thead><tr>{head_}</tr></thead><tbody>{body}</tbody></table></div>'
+
+
+# The remote MCP's section of the /mcp page, in its six languages (the README has the details).
+MCP_REMOTE = {
+    "en": ("From the web and your phone (remote MCP)", [
+        "AI apps that run in the cloud, ChatGPT on the web and other assistants on the web and phone, can't start a program on your computer: they take a connector at a public https address. mosaik-mcp remote on gives your computer one, while your accounts stay on it. Part of MCP Pro and MCP Agent (Free's trial sends don't apply to it).",
+        "Add that address as a custom connector in your app (in ChatGPT: Settings → Apps & Connectors, developer mode, Create). A Mosaik page opens in your browser: it shows the app, where it will come back to, and lets you choose what it may do, but grants nothing. It shows a 6-digit code that only you can approve, on your computer: mosaik-mcp remote approve <code>. Every remote call goes in the audit log, mosaik-mcp remote revoke cuts an app off, and the stop switch cuts them all.",
+        "What the relay sees: Mosaik's relay runs on Cloudflare, where HTTPS ends, as for any site there. While it passes a request on, it has it in clear in its memory; it keeps nothing and logs nothing, and it can't make tokens: they are made and checked on your computer. If you'd rather no relay see your requests, use your own tunnel: mosaik-mcp remote tunnel <your https address>.",
+    ], "mosaik-mcp daemon install\nmosaik-mcp remote on\nmosaik-mcp remote approve 123456"),
+    "fr": ("Depuis le web et votre téléphone (MCP à distance)", [
+        "Les applis d'IA qui tournent dans le cloud, ChatGPT sur le web et d'autres assistants sur le web et le téléphone, ne peuvent pas lancer un programme sur votre ordinateur : elles prennent un connecteur à une adresse https publique. mosaik-mcp remote on en donne une à votre ordinateur, et vos comptes restent dessus. Inclus dans MCP Pro et MCP Agent (les envois d'essai de Free ne s'y appliquent pas).",
+        "Ajoutez cette adresse comme connecteur personnalisé dans votre appli (dans ChatGPT : Settings → Apps & Connectors, mode développeur, Create). Une page Mosaik s'ouvre dans votre navigateur : elle montre l'appli, l'adresse où elle reviendra, et vous laisse choisir ce qu'elle peut faire, mais n'accorde rien. Elle affiche un code à 6 chiffres que vous seul pouvez approuver, sur votre ordinateur : mosaik-mcp remote approve <code>. Chaque appel à distance est inscrit dans le journal d'audit, mosaik-mcp remote revoke coupe une appli, et l'arrêt d'urgence les coupe toutes.",
+        "Ce que voit le relais : le relais de Mosaik tourne chez Cloudflare, où le HTTPS se termine, comme pour tout site hébergé là-bas. Pendant qu'il transmet une requête, il l'a en clair dans sa mémoire ; il n'en garde rien, ne journalise rien, et ne peut pas créer de jetons : ils sont créés et vérifiés sur votre ordinateur. Si vous préférez qu'aucun relais ne voie vos requêtes, utilisez votre propre tunnel : mosaik-mcp remote tunnel <votre adresse https>.",
+    ], "mosaik-mcp daemon install\nmosaik-mcp remote on\nmosaik-mcp remote approve 123456"),
+    "de": ("Aus dem Web und vom Handy (Remote-MCP)", [
+        "KI-Apps, die in der Cloud laufen, ChatGPT im Web und andere Assistenten im Web und auf dem Handy, können kein Programm auf deinem Computer starten: Sie nehmen einen Connector unter einer öffentlichen https-Adresse. mosaik-mcp remote on gibt deinem Computer eine, und deine Konten bleiben auf ihm. Teil von MCP Pro und MCP Agent (die Test-Sendungen von Free gelten dafür nicht).",
+        "Füge diese Adresse als eigenen Connector in deiner App hinzu (in ChatGPT: Settings → Apps & Connectors, Entwicklermodus, Create). Im Browser öffnet sich eine Mosaik-Seite: Sie zeigt die App, wohin sie zurückkehrt, und lässt dich wählen, was sie darf, erteilt aber nichts. Sie zeigt einen 6-stelligen Code, den nur du auf deinem Computer bestätigen kannst: mosaik-mcp remote approve <code>. Jeder Remote-Aufruf landet im Audit-Log, mosaik-mcp remote revoke sperrt eine App, und der Notschalter sperrt alle.",
+        "Was das Relay sieht: Das Relay von Mosaik läuft bei Cloudflare, wo HTTPS endet, wie bei jeder Website dort. Während es eine Anfrage weiterreicht, hat es sie im Klartext in seinem Speicher; es behält nichts, protokolliert nichts und kann keine Tokens erzeugen: Sie werden auf deinem Computer erzeugt und geprüft. Wenn kein Relay deine Anfragen sehen soll, nutze deinen eigenen Tunnel: mosaik-mcp remote tunnel <deine https-Adresse>.",
+    ], "mosaik-mcp daemon install\nmosaik-mcp remote on\nmosaik-mcp remote approve 123456"),
+    "es": ("Desde la web y tu móvil (MCP remoto)", [
+        "Las apps de IA que funcionan en la nube, ChatGPT en la web y otros asistentes en la web y el móvil, no pueden iniciar un programa en tu ordenador: usan un conector en una dirección https pública. mosaik-mcp remote on le da una a tu ordenador, y tus cuentas se quedan en él. Incluido en MCP Pro y MCP Agent (los envíos de prueba de Free no se aplican).",
+        "Añade esa dirección como conector personalizado en tu app (en ChatGPT: Settings → Apps & Connectors, modo desarrollador, Create). Se abre una página de Mosaik en tu navegador: muestra la app, adónde volverá, y te deja elegir lo que puede hacer, pero no concede nada. Muestra un código de 6 cifras que solo tú puedes aprobar, en tu ordenador: mosaik-mcp remote approve <code>. Cada llamada remota queda en el registro de auditoría, mosaik-mcp remote revoke corta una app, y el botón de parada las corta todas.",
+        "Lo que ve el relé: el relé de Mosaik funciona en Cloudflare, donde termina el HTTPS, como en cualquier sitio alojado allí. Mientras transmite una petición, la tiene en claro en su memoria; no guarda nada, no registra nada y no puede crear tokens: se crean y se comprueban en tu ordenador. Si prefieres que ningún relé vea tus peticiones, usa tu propio túnel: mosaik-mcp remote tunnel <tu dirección https>.",
+    ], "mosaik-mcp daemon install\nmosaik-mcp remote on\nmosaik-mcp remote approve 123456"),
+    "it": ("Dal web e dal telefono (MCP remoto)", [
+        "Le app di IA che girano nel cloud, ChatGPT sul web e altri assistenti sul web e sul telefono, non possono avviare un programma sul tuo computer: usano un connettore a un indirizzo https pubblico. mosaik-mcp remote on ne dà uno al tuo computer, e i tuoi account restano lì. Incluso in MCP Pro e MCP Agent (gli invii di prova di Free non valgono).",
+        "Aggiungi quell'indirizzo come connettore personalizzato nella tua app (in ChatGPT: Settings → Apps & Connectors, modalità sviluppatore, Create). Nel browser si apre una pagina di Mosaik: mostra l'app, dove tornerà, e ti fa scegliere cosa può fare, ma non concede nulla. Mostra un codice di 6 cifre che solo tu puoi approvare, sul tuo computer: mosaik-mcp remote approve <code>. Ogni chiamata remota finisce nel registro di audit, mosaik-mcp remote revoke esclude un'app, e il pulsante di arresto le esclude tutte.",
+        "Cosa vede il relay: il relay di Mosaik gira su Cloudflare, dove termina l'HTTPS, come per qualsiasi sito ospitato lì. Mentre inoltra una richiesta, la ha in chiaro nella sua memoria; non conserva nulla, non registra nulla e non può creare token: vengono creati e verificati sul tuo computer. Se preferisci che nessun relay veda le tue richieste, usa il tuo tunnel: mosaik-mcp remote tunnel <il tuo indirizzo https>.",
+    ], "mosaik-mcp daemon install\nmosaik-mcp remote on\nmosaik-mcp remote approve 123456"),
+    "pt": ("Pela web e pelo celular (MCP remoto)", [
+        "Os apps de IA que rodam na nuvem, o ChatGPT na web e outros assistentes na web e no celular, não conseguem iniciar um programa no seu computador: eles usam um conector em um endereço https público. O mosaik-mcp remote on dá um ao seu computador, e suas contas continuam nele. Incluído no MCP Pro e no MCP Agent (os envios de teste do Free não valem para ele).",
+        "Adicione esse endereço como conector personalizado no seu app (no ChatGPT: Settings → Apps & Connectors, modo desenvolvedor, Create). Uma página do Mosaik abre no seu navegador: ela mostra o app, para onde ele voltará, e deixa você escolher o que ele pode fazer, mas não concede nada. Ela mostra um código de 6 dígitos que só você pode aprovar, no seu computador: mosaik-mcp remote approve <code>. Cada chamada remota vai para o registro de auditoria, o mosaik-mcp remote revoke corta um app, e o botão de parada corta todos.",
+        "O que o relay vê: o relay do Mosaik roda na Cloudflare, onde o HTTPS termina, como em qualquer site hospedado lá. Enquanto repassa uma requisição, ele a tem em texto claro na memória; não guarda nada, não registra nada e não pode criar tokens: eles são criados e verificados no seu computador. Se preferir que nenhum relay veja suas requisições, use seu próprio túnel: mosaik-mcp remote tunnel <seu endereço https>.",
+    ], "mosaik-mcp daemon install\nmosaik-mcp remote on\nmosaik-mcp remote approve 123456"),
+}
+
+
+# mosaik-mcp's launch offer, as the licence server's MCP_PROMO runs it (keep the two in step): shown
+# only between these UTC days, both included. Past "until" at build time it isn't written at all;
+# a page built before is hidden by the browser once the day is over (and without JavaScript).
+MCP_OFFER = {"from": "2026-12-18", "until": "2027-01-31"}
+MONTHS = {"en": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+          "fr": ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"],
+          "de": ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"],
+          "es": ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
+          "it": ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"],
+          "pt": ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"]}
+
+
+def day_words(lang: str, d) -> str:
+    """A day as each language writes it: 31 January 2027, 1er janvier 2027, 31. Januar 2027,
+    31 de enero de 2027, 31 gennaio 2027, 31 de janeiro de 2027."""
+    m = MONTHS[lang][d.month - 1]
+    if lang == "fr" and d.day == 1:
+        return f"1er {m} {d.year}"
+    if lang == "de":
+        return f"{d.day}. {m} {d.year}"
+    if lang in ("es", "pt"):
+        return f"{d.day} de {m} de {d.year}"
+    return f"{d.day} {m} {d.year}"
+
+
+def mcp_offer(t: dict) -> str:
+    """The offer's paragraph, or "" once it is over."""
+    import datetime
+    until = datetime.date.fromisoformat(MCP_OFFER["until"])
+    if datetime.datetime.now(datetime.timezone.utc).date() > until:
+        return ""
+    words = day_words(t["lang"], until)
+    start = f"{MCP_OFFER['from']}T00:00:00Z"
+    end = f"{(until + datetime.timedelta(days=1)).isoformat()}T00:00:00Z"
+    return (
+        f'<p class="offer" data-from="{start}" data-until="{end}" hidden><strong>{e(t["mcp_offer_text"].format(until=words))}</strong></p>'
+        '<script>document.querySelectorAll("p.offer[data-until]").forEach(function(p){var n=Date.now();'
+        'if(n>=Date.parse(p.dataset.from)&&n<Date.parse(p.dataset.until))p.hidden=false})</script>'
+    )
+
+
+def mcp(t: dict) -> str:
+    m = MCP_PAGE[t["lang"]]
+    readme = f"{REPO}/tree/main/rust/mosaik-mcp#readme"
+    clients = "".join(f"<tr><th scope=\"row\">{e(a)}</th><td data-col=\"\"><code>{e(b)}</code></td></tr>" for a, b in m["clients"])
+    parts = {
+        t["mcp_install"]: (
+            f'<p>{e(t["mcp_install_text"])}</p><pre><code>npx -y mosaik-mcp setup</code></pre>'
+            f'<p>{e(m["clients_lead"])}</p><div class="table-wrap"><table><tbody>{clients}</tbody></table></div>'
+            f'<p>{e(t["mcp_install_more"])} <a href="{readme}">{e(m["clients_more"])}</a></p>'
+        ),
+        m["plans"]: (
+            f'<p>{e(t["mcp_price_text"])}</p>'
+            + mcp_offer(t)
+            + table(*mcp_grid())
+            + (f'<p class="note">{e(t["mcp_grid_note"])}</p>' if t["mcp_grid_note"] else "")
+        ),
+        t["mcp_account"]: f'<p>{e(t["mcp_account_text"])}</p>',
+        m["compare"]: table(m["compare_cols"], m["compare_rows"], MCP_SOURCES, me=True) + f'<p class="note">{e(m["compare_note"])}</p>',
+        m["safety"]: f'<p>{e(m["safety_text"])}</p>' + table(m["safety_cols"], m["safety_rows"]),
+    }
+    r_title, r_text, r_code = MCP_REMOTE[t["lang"]]
+    parts[r_title] = f'<p>{e(r_text[0])}</p><pre><code>{e(r_code)}</code></pre>' + "".join(f"<p>{e(x)}</p>" for x in r_text[1:])
+    # No demo section until the video exists (a 45-second <video> goes in its own part then).
+    order = [t["mcp_install"]] + [a for a, _ in t["mcp"][:1]] + [m["plans"], t["mcp_account"]] + [a for a, _ in t["mcp"][1:]] + [r_title, m["compare"], m["safety"]]
+    items = [(a, "") for a in order]
+    texts = dict(t["mcp"])
+    page = docs(t, "mcp", t["mcp_title"], m["promise"], items, [], f'<p class="note reveal"><a href="{REPO}/tree/main/rust/mosaik-mcp">GitHub · rust/mosaik-mcp</a> · <a href="{DISCORD}">Discord</a></p>')
+    # docs() writes plain paragraphs: the sections with tables, code or a video slot are put in.
+    for a in order:
+        empty = f'<article id="{slug(a)}" class="reveal"><h2>{e(a)}</h2><p></p></article>'
+        assert empty in page, a
+        body = parts.get(a) or f"<p>{e(texts[a])}</p>"
+        page = page.replace(empty, f'<article id="{slug(a)}" class="reveal"><h2>{e(a)}</h2>{body}</article>')
+    return page.replace('<main class="doc">', '<main class="doc compare mcp">', 1)
 
 
 def compare(t: dict) -> str:
@@ -876,7 +1482,7 @@ def llms() -> str:
         "- Price: free (one account per network, no ads); optional Plus, Premium and Extra Privacy plans.",
         "- Languages: English, French, German, Spanish, Italian, Portuguese.",
         f"- Download: {BASE}/download/",
-        f"- Source code: {REPO} (PolyForm Shield 1.0.0)",
+        f"- Source code: {REPO} (source-available, PolyForm Strict 1.0.0)",
         f"- Privacy policy: {PRIVACY}",
         "",
         "## Pages",
@@ -885,13 +1491,19 @@ def llms() -> str:
         f"- [FAQ]({url('en', 'faq')}): questions and answers",
         f"- [Privacy]({url('en', 'privacy')}): how data is handled",
         f"- [Compare]({url('en', 'compare')}): Mosaik, Beeper and Chesly side by side",
+        f"- [For AI agents]({url('en', 'mcp')}): mosaik-mcp, an MCP server giving AI assistants the user's messaging apps",
         f"- [Accueil (français)]({url('fr', 'home')})",
         f"- [Questions (français)]({url('fr', 'faq')})",
+        *[f"- [mosaik-mcp ({LANG_NAMES[l]})]({url(l, 'mcp')})" for l in MCP_LANGS if l != "en"],
         "",
         "## Questions and answers",
         "",
     ]
     for q, a in t["faq"]:
+        lines += [f"### {q}", "", a, ""]
+    lines += ["## Mosaik for AI agents (mosaik-mcp)", "", t["mcp_description"], "",
+              "Install: `npx -y mosaik-mcp setup` (or run `npx -y mosaik-mcp` as an MCP server over stdio). Source: " + REPO + "/tree/main/rust/mosaik-mcp", ""]
+    for q, a in t["mcp"] + [(t["mcp_price"], t["mcp_price_text"]), (t["mcp_account"], t["mcp_account_text"])]:
         lines += [f"### {q}", "", a, ""]
     return "\n".join(lines)
 
@@ -899,8 +1511,8 @@ def llms() -> str:
 def sitemap() -> str:
     entries = []
     for page in PAGES:
-        alts = "".join(f'<xhtml:link rel="alternate" hreflang="{l}" href="{url(l, page)}"/>' for l in ("en", "fr"))
-        for lang in ("en", "fr"):
+        alts = "".join(f'<xhtml:link rel="alternate" hreflang="{l}" href="{url(l, page)}"/>' for l in langs_of(page))
+        for lang in langs_of(page):
             entries.append(f"<url><loc>{url(lang, page)}</loc>{alts}</url>")
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -1006,6 +1618,10 @@ def main() -> None:
         write(f"{prefix}faq/index.html", faq(t))
         write(f"{prefix}privacy/index.html", privacy(t))
         write(f"{prefix}compare/index.html", compare(t))
+        write(f"{prefix}mcp/index.html", mcp(t))
+    # The /mcp page in the languages the rest of the site doesn't have yet.
+    for lang, more in MCP_T.items():
+        write(f"{lang}/mcp/index.html", mcp({**T["en"], **more}))
     write("download/index.html", download_page())
     # Google Search Console's proof of ownership: to stay, or the site stops being verified.
     write("googlef7574187f9dfbb61.html", "google-site-verification: googlef7574187f9dfbb61.html")

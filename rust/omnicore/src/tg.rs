@@ -29,6 +29,8 @@ mod call;
 /// Groups, topics, polls, blocking, deleting chats, timers.
 pub(crate) mod groups;
 mod read_sync;
+/// Muted, pinned and archived, both ways (chat_state.rs).
+mod chat_state;
 /// Connections the server no longer knows as initialised (CONNECTION_NOT_INITED).
 mod reinit;
 /// A sticker's whole pack, for the sticker picker.
@@ -875,8 +877,10 @@ impl Tg {
             if let grammers_client::tl::enums::Dialog::Dialog(ref raw) = d.raw {
                 let mentions = raw.unread_mentions_count.max(0) as i64;
                 let unread = (raw.unread_count.max(0) as i64).max(mentions);
-                // "Marked as unread" on a device, or no longer.
+                // "Marked as unread" on a device, or no longer; pinned, muted, in the main list
+                // (not archived), as Telegram has them.
                 self.inbox.marked_unread_elsewhere(&room, raw.unread_mark);
+                self.inbox.chat_state_from_network(&room, &chat_state::NetChatState { unread_mark: None, ..chat_state::dialog_state(raw) }, false);
                 let changed = if unread == 0 {
                     // Read there: read here too, up to the last message.
                     self.inbox.unread_from_network(&room, 0, Some(0));
@@ -902,6 +906,8 @@ impl Tg {
                 break;
             }
         }
+        // The archive (folder 1), listed on its own.
+        self.load_archive(client).await;
         // Forums: their topics, each a chat under the group.
         for chat in forums {
             self.load_topics(&chat, None).await;
@@ -924,7 +930,7 @@ impl Tg {
             Some(topics) => client.invoke(&tl::functions::messages::GetForumTopicsById { peer: (&peer).into(), topics }).await,
             None => {
                 client
-                    .invoke(&tl::functions::messages::GetForumTopics { peer: (&peer).into(), q: None, offset_date: 0, offset_id: 0, offset_topic: 0, limit: 100 })
+                    .invoke(&tl::functions::messages::GetForumTopics { peer: (&peer).into(), q: None, icon_emoji_id: None, closed: None, offset_date: 0, offset_id: 0, offset_topic: 0, limit: 100 })
                     .await
             }
         };
@@ -1143,6 +1149,11 @@ impl Tg {
         // Read (or marked unread) on another device: see read_sync.rs.
         if let Some(read) = read_sync::own_read(u) {
             self.apply_own_read(read);
+            return;
+        }
+        // Muted, pinned or archived on another device: see chat_state.rs.
+        if let Some(changes) = chat_state::state_change(u) {
+            self.apply_state(changes);
             return;
         }
         match u {
@@ -1601,7 +1612,7 @@ impl Tg {
             let random_id = random_id();
             let updates = client
                 .invoke(&tl::functions::messages::SendMessage {
-                    no_webpage: false, silent: false, background: false, clear_draft: false, noforwards: false, update_stickersets_order: false,
+                    no_webpage: !crate::inbox::link_previews_on(&self.inbox), silent: false, background: false, clear_draft: false, noforwards: false, update_stickersets_order: false,
                     invert_media: false, allow_paid_floodskip: false,
                     peer: (&peer).into(),
                     reply_to: Some(reply_to(reply.unwrap_or(topic), (reply.is_some_and(|r| r != topic)).then_some(topic))),
@@ -1616,10 +1627,82 @@ impl Tg {
                 .map_err(err)?;
             return sent_id(&updates, random_id).map(|id| id.to_string()).ok_or_else(|| err("sent, but Telegram gave no message ID"));
         }
-        let msg = InputMessage::new().text(plain).reply_to(reply);
+        // Link previews off (privacy): Telegram is asked not to add one either.
+        let msg = InputMessage::new().text(plain).reply_to(reply).link_preview(crate::inbox::link_previews_on(&self.inbox));
         let msg = if ents.is_empty() { msg } else { msg.fmt_entities(tl_ents(&ents)) };
         let m = client.send_message(peer, msg).await.map_err(err)?;
         Ok(m.id().to_string())
+    }
+
+    /// Shares a place as Telegram's own location (a venue when it has a name), not a link.
+    pub async fn send_location(&self, remote: &str, lat: f64, lon: f64, name: &str) -> R<String> {
+        let client = self.client()?;
+        let peer = self.peer(remote).await?;
+        let point = tl::enums::InputGeoPoint::Point(tl::types::InputGeoPoint { lat, long: lon, accuracy_radius: None });
+        let media: tl::enums::InputMedia = if name.trim().is_empty() {
+            tl::types::InputMediaGeoPoint { geo_point: point }.into()
+        } else {
+            tl::types::InputMediaVenue {
+                geo_point: point,
+                title: name.trim().to_string(),
+                address: String::new(),
+                provider: String::new(),
+                venue_id: String::new(),
+                venue_type: String::new(),
+            }
+            .into()
+        };
+        let msg = InputMessage::new().text("").media(media).reply_to(split_portal(remote).1);
+        let m = client.send_message(peer, msg).await.map_err(err)?;
+        Ok(m.id().to_string())
+    }
+
+    /// Shares a live location for `period_s` seconds (Telegram takes 60 s to a day); its
+    /// message then moves with [Tg::move_live_location].
+    pub async fn send_live_location(&self, remote: &str, lat: f64, lon: f64, period_s: i32) -> R<String> {
+        let client = self.client()?;
+        let peer = self.peer(remote).await?;
+        let media = tl::types::InputMediaGeoLive {
+            stopped: false,
+            geo_point: tl::enums::InputGeoPoint::Point(tl::types::InputGeoPoint { lat, long: lon, accuracy_radius: None }),
+            heading: None,
+            period: Some(period_s.clamp(60, 86_400)),
+            proximity_notification_radius: None,
+        };
+        let msg = InputMessage::new().text("").media(media).reply_to(split_portal(remote).1);
+        let m = client.send_message(peer, msg).await.map_err(err)?;
+        Ok(m.id().to_string())
+    }
+
+    /// A newer position of a live location shared here, or its end (`stop`).
+    pub async fn move_live_location(&self, remote: &str, id: i32, lat: f64, lon: f64, stop: bool) -> R<()> {
+        let client = self.client()?;
+        let peer = self.peer(remote).await?;
+        let media = tl::types::InputMediaGeoLive {
+            stopped: stop,
+            geo_point: tl::enums::InputGeoPoint::Point(tl::types::InputGeoPoint { lat, long: lon, accuracy_radius: None }),
+            heading: None,
+            period: None,
+            proximity_notification_radius: None,
+        };
+        client
+            .invoke(&tl::functions::messages::EditMessage {
+                no_webpage: false,
+                invert_media: false,
+                peer: (&peer).into(),
+                id,
+                message: None,
+                media: Some(media.into()),
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                quick_reply_shortcut_id: None,
+                rich_message: None,
+            })
+            .await
+            .map_err(err)?;
+        Ok(())
     }
 
     /// Tells the chat the user is typing (or stopped).

@@ -93,6 +93,7 @@
   "Forget": {"de": "Vergessen", "es": "Olvidar", "it": "Dimentica", "pt": "Esquecer"},
   "Forget this licence": {"de": "Diese Lizenz vergessen", "es": "Olvidar esta licencia", "it": "Dimentica questa licenza", "pt": "Esquecer esta licença"},
   "Forget transcripts": {"de": "Transkripte vergessen", "es": "Olvidar las transcripciones", "it": "Dimentica le trascrizioni", "pt": "Esquecer as transcrições"},
+  "Formatting": {"fr": "Mise en forme", "de": "Formatierung", "es": "Formato", "it": "Formattazione", "pt": "Formatação"},
   "Forwarded": {"de": "Weitergeleitet", "es": "Reenviado", "it": "Inoltrato", "pt": "Encaminhada"},
   "Free up space": {"de": "Speicher freigeben", "es": "Liberar espacio", "it": "Libera spazio", "pt": "Liberar espaço"},
   "Fri": {"fr": "Ven", "de": "Fr", "es": "Vie", "it": "Ven", "pt": "Sex"},

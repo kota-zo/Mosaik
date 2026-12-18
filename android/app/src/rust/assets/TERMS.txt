@@ -1,5 +1,5 @@
 CONDITIONS D'UTILISATION DE MOSAIK
-Version du 7 décembre 2026
+Version du 17 décembre 2026
 
 (English below.)
 
@@ -16,6 +16,39 @@ Mosaik n'est ni affilié à Meta Platforms, WhatsApp, Instagram, Telegram, Signa
 TikTok, Snap Inc. ou LinkedIn,
 ni approuvé par eux ; leurs noms servent seulement à dire à quels réseaux l'app se connecte.
 
+2bis. mosaik-mcp
+Ces conditions s'appliquent aussi à mosaik-mcp, le programme pour ordinateur qui donne à un
+assistant IA l'accès à vos comptes de messagerie (WhatsApp, Instagram, Messenger, Telegram, Signal
+et Discord ; d'autres réseaux en mode expérimental). Vous choisissez ce que l'assistant peut faire
+(lecture seule, réponses, appels, automatisations) et vous restez responsable de ce qu'il envoie
+en votre nom, comme si vous l'aviez envoyé vous-même : ce sont de vraies personnes qui le
+reçoivent. mosaik-mcp s'exécute sur votre ordinateur ; vous restez tenu de respecter les
+conditions de chaque réseau (article 3), qui peuvent limiter ou interdire les envois automatisés.
+Si l'assistant enregistre ou transcrit un appel ou des messages vocaux, ou parle à votre place,
+il vous appartient d'en informer vos interlocuteurs et, là où la loi l'exige, d'obtenir leur
+accord. L'usage personnel et non commercial est gratuit, dans les limites de l'offre Gratuit
+(lecture et recherche sans limite, un compte par réseau, et un pack découverte de 15 envois,
+3 appels de 90 secondes et 10 déclenchements par HTTP ou webhooks, une seule fois, comptés par
+compte de messagerie connecté). mosaik-mcp a ses propres offres, distinctes de celles de l'application :
+MCP Pro (12 € par mois ou 120 € par an) et MCP Agent (25 € par mois ou 240 € par an), dont le
+contenu est décrit dans la documentation de mosaik-mcp et sur sa page web. Chacune commence par
+7 jours gratuits, une seule fois par client (le même ordinateur, la même carte ou la même adresse
+e-mail n'y ont droit qu'une fois) ; la carte est demandée au départ et l'abonnement est facturé à
+la fin de l'essai, sauf résiliation avant. Tant qu'elles sont actives, elles incluent Premium dans
+l'application. Un abonnement Plus, Premium ou Extra Privacy de l'application ne donne aucune
+fonction payante de mosaik-mcp. Un abonnement MCP Pro ou MCP Agent couvre aussi votre propre
+activité professionnelle ; le déploiement pour des tiers ou la revente demande une licence
+commerciale, dès 149 € par mois sur devis (article 4). Le paiement, le renouvellement et la
+résiliation suivent l'article 6.
+Le MCP à distance (mosaik-mcp remote, MCP Pro et MCP Agent) donne à votre ordinateur une
+adresse publique pour les applis d'IA en ligne. Par défaut, il passe par un relais que nous
+exploitons chez Cloudflare : il transmet les requêtes entre l'appli et votre ordinateur sans
+pouvoir accorder un accès, que vous seul accordez sur votre ordinateur. Le relais est fourni tel
+quel, sans garantie de disponibilité ; nous pouvons limiter son usage (nombre et taille des
+requêtes) ou le couper à une adresse qui en abuse. Vous pouvez à la place utiliser votre propre
+tunnel (mosaik-mcp remote tunnel). Ce qu'il voit de vos requêtes est décrit dans la politique de
+confidentialité (point 2bis).
+
 3. Vos comptes sur les réseaux
 Vous restez lié par les conditions de chaque réseau que vous connectez. Ces réseaux n'ont pas
 autorisé Mosaik et peuvent, à tout moment, changer leur fonctionnement, limiter l'accès des
@@ -26,17 +59,23 @@ responsabilité. Nous ne répondons pas d'une suspension ou d'une restriction de
 par un réseau.
 
 4. Usage permis
-Vous pouvez utiliser Mosaik pour votre usage personnel, sur vos appareils. Il est interdit
+Vous pouvez utiliser Mosaik pour votre usage personnel, sur vos appareils. Avec un abonnement
+Plus ou Premium, vous pouvez aussi l'utiliser pour votre propre activité professionnelle, avec vos
+propres comptes. L'usage pour le compte de tiers (agences, entreprises qui le déploient pour
+plusieurs personnes ou pour des clients, intégration dans un produit, revente) demande une licence
+commerciale sur devis (fichier COMMERCIAL.md du dépôt de code). Il est interdit
 d'envoyer des messages non sollicités en masse, de harceler, de surveiller une personne d'une
 manière que la loi interdit, d'enfreindre la loi ou les droits d'autrui, de revendre
 l'application ou de contourner la vérification des abonnements.
 
 5. Licence
 Nous vous accordons un droit personnel, non exclusif et non transférable d'utiliser Mosaik.
-Le code de Mosaik est publié sous la licence PolyForm Shield 1.0.0 (affichée dans
-l'application) : ce qu'elle permet (lire le code, le modifier pour soi, le réutiliser dans un
-produit qui ne concurrence pas Mosaik) reste permis. Elle interdit de s'en servir pour un produit
-concurrent, même gratuit, comme une copie de Mosaik republiée ou une autre messagerie unifiée. Les composants de tiers
+Le code de Mosaik est public, sous la licence PolyForm Strict 1.0.0 (affichée dans
+l'application) : elle permet de le lire et de l'utiliser à des fins personnelles et non
+commerciales, mais pas de le modifier ni de le redistribuer. Pour proposer une contribution, le
+fichier CONTRIBUTING.md du dépôt autorise en plus à le modifier et le compiler chez soi, sans le
+redistribuer. Les versions publiées sous une autre licence (PolyForm Noncommercial avant la
+1.0.0-beta.4, PolyForm Shield ensuite) restent sous celle-ci. Les composants de tiers
 sont utilisés sous leurs propres licences (voir « Licences tierces » dans l'application). Les
 abonnements donnent accès aux fonctions payantes de l'application publiée par nous.
 
@@ -132,7 +171,7 @@ impératives de votre pays.
 --------------------------------------------------------------------------------
 
 MOSAIK TERMS OF USE
-Version of 7 December 2026
+Version of 17 December 2026
 
 1. Scope and publisher (legal notice)
 These terms apply to the Mosaik app and its Plus and Premium subscriptions, published by an
@@ -148,6 +187,34 @@ or endorsed by Meta Platforms, WhatsApp, Instagram, Telegram, Signal, Discord, T
 Inc. or LinkedIn; their names
 are used only to say which networks the app connects to.
 
+2a. mosaik-mcp
+These terms also apply to mosaik-mcp, the computer program that gives an AI assistant access to
+your messaging accounts (WhatsApp, Instagram, Messenger, Telegram, Signal and Discord; other
+networks in an experimental mode). You choose what the assistant may do (read only, replies, calls,
+automations) and you remain responsible for what it sends in your name, as if you had sent it
+yourself: real people receive it. mosaik-mcp runs on your computer; you remain bound by each
+network's terms (section 3), which may limit or forbid automated sending. If the assistant
+records or transcribes a call or voice messages, or speaks for you, it is up to you to tell the
+people you talk to and, where the law requires it, to get their consent. Personal, noncommercial
+use is free within the Free plan's limits (reading and searching with no limit, one account per
+network, and a discovery pack of 15 sends, 3 calls of 90 seconds and 10 runs over HTTP or
+webhooks, once, counted per messaging account connected). mosaik-mcp has its own plans, apart from the app's:
+MCP Pro (12 € a month or 120 € a year) and MCP Agent (25 € a month or 240 € a year), as
+described in mosaik-mcp's documentation and web page. Each starts with 7 free days, once per
+customer (the same computer, card or email address gets them only once); the card is asked at
+the start and the subscription is charged when the trial ends unless cancelled before. While
+active, they include Premium in the app. An app Plus, Premium or Extra Privacy subscription gives
+no paid feature of mosaik-mcp. An MCP Pro or MCP Agent subscription also covers your own
+professional work; deploying it for others or reselling it needs a commercial licence, from
+149 € a month on quote (section 4). Payment, renewal and cancellation follow section 6.
+The remote MCP (mosaik-mcp remote, MCP Pro and MCP Agent) gives your computer a public address
+for online AI apps. By default it goes through a relay we run on Cloudflare: it passes requests
+between the app and your computer and can't grant any access, which only you grant, on your
+computer. The relay is provided as is, with no promise of availability; we may limit its use
+(number and size of requests) or cut off an address that abuses it. You may use your own tunnel
+instead (mosaik-mcp remote tunnel). What it sees of your requests is described in the privacy
+policy (point 2a).
+
 3. Your accounts on the networks
 You remain bound by the terms of each network you connect. These networks have not authorised
 Mosaik and may at any time change how they work, limit unofficial apps, or suspend an account
@@ -156,16 +223,21 @@ may therefore stop working without notice. You use Mosaik with your accounts at 
 We are not liable for a suspension or restriction of an account decided by a network.
 
 4. Permitted use
-You may use Mosaik for your personal use, on your devices. You may not send unsolicited bulk
+You may use Mosaik for your personal use, on your devices. With a Plus or Premium subscription
+you may also use it for your own professional work, with your own accounts. Use on behalf of
+others (agencies, companies deploying it for several people or for clients, embedding it in a
+product, reselling it) needs a commercial licence, on quote (COMMERCIAL.md in the source
+repository). You may not send unsolicited bulk
 messages, harass anyone, monitor a person in a way the law forbids, break the law or infringe
 anyone's rights, resell the app or get around the subscription check.
 
 5. Licence
 We grant you a personal, non-exclusive, non-transferable right to use Mosaik. Mosaik's code is
-published under the PolyForm Shield License 1.0.0 (shown in the app): what it allows (reading
-the code, changing it for yourself, reusing it in a product that does not compete with Mosaik)
-remains allowed. It forbids using it for a competing product, even a free one, such as a
-republished copy of Mosaik or another unified messaging app. Third-party components are used under their own licences (see
+public, under the PolyForm Strict License 1.0.0 (shown in the app): it allows reading it and
+using it for personal, noncommercial purposes, but not changing or redistributing it. To propose a
+contribution, CONTRIBUTING.md in the repository also allows changing and compiling it on your own
+machines, without redistributing it. Versions published under another licence (PolyForm
+Noncommercial before 1.0.0-beta.4, PolyForm Shield after) stay under it. Third-party components are used under their own licences (see
 "Third-party licenses" in the app). Subscriptions give access to the paid features of the app as
 published by us.
 

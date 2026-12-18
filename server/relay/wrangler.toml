@@ -1,0 +1,30 @@
+# mosaik-mcp's relay (Cloudflare Worker): the remote MCP's public address for computers running
+# mosaik-mcp (worker.js). A Worker of its own, apart from the licence server: it carries other
+# people's requests in clear in its memory, so it gets no secret, no KV, no Stripe, no logs.
+#
+# No secret at all: PREMIUM_PUBLIC_KEY is the licence server's PUBLIC key (the one built into the
+# apps as PREMIUM_PUBLIC_KEY), used to check that a computer has MCP Pro or MCP Agent.
+name = "mosaik-mcp-relay"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+# Nothing it carries is logged: Workers Logs and traces off. (Cloudflare's own request analytics,
+# without bodies or headers, stay as for any Worker.)
+[observability]
+enabled = false
+
+# One object per address: the computer's WebSocket and the requests on their way. SQLite-backed
+# (Workers Free plan); it stores one number per address, the time of the last sign-in.
+[[durable_objects.bindings]]
+name = "TUNNEL"
+class_name = "McpTunnel"
+
+[[migrations]]
+tag = "mcp-tunnel-v1"
+new_sqlite_classes = ["McpTunnel"]
+
+[vars]
+# The licence server's public key, base64 (32 bytes): lab/secrets/premium.env's PREMIUM_PUBLIC_KEY.
+PREMIUM_PUBLIC_KEY = "REPLACE_WITH_THE_PUBLIC_KEY"
+# The address users see, if not the Worker's own (a custom domain): https://relay.example
+# PUBLIC_ORIGIN = "https://mcp-relay.example"

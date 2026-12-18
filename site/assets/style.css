@@ -236,7 +236,11 @@ details p { color: var(--dim); margin: 0 0 22px; max-width: 680px; }
 .doc article { padding: 26px 0; border-top: 1px solid var(--line); }
 .doc article h2 { font-size: 20px; letter-spacing: -0.02em; line-height: 1.3; }
 .doc article p { color: var(--dim); margin: 10px 0 0; max-width: 680px; }
-.doc .end { margin-top: 48px; padding-top: 48px; border-top: 1px solid var(--line); }
+.doc pre { margin: 14px 0 0; padding: 14px 16px; background: var(--raise); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; max-width: 680px; }
+.doc code { font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text); }
+.doc article ul.plain { color: var(--dim); margin: 10px 0 0; padding-left: 20px; max-width: 680px; }
+/* Not the bar's .end (pushed to the right, as a row): a block across the page. */
+.doc .end { justify-self: stretch; display: block; margin-top: 48px; padding-top: 48px; border-top: 1px solid var(--line); }
 .doc .download { align-items: flex-start; }
 .doc .buttons { justify-content: flex-start; }
 
@@ -426,3 +430,8 @@ footer.section { padding: 48px 48px 64px; color: var(--mute); font-size: 13px; }
   .compare .me { background: none; }
   .compare .me::before { color: var(--text); }
 }
+/* The page for AI agents: a place for the demo video, commands that wrap in the install table. */
+.mcp .demo-slot { margin: 18px 0 0; aspect-ratio: 16 / 9; max-width: 680px; display: grid; place-items: center; border: 1px dashed var(--line-strong); border-radius: 16px; color: var(--mute); text-align: center; padding: 16px; }
+.mcp .demo-slot p { margin: 0; }
+.mcp video { margin: 18px 0 0; border-radius: 16px; max-width: 680px; }
+.mcp td code { white-space: pre-wrap; word-break: break-word; font-size: 13px; }

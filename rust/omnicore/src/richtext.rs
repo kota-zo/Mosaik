@@ -95,17 +95,7 @@ impl Rich {
                         prefixes.push((s.start + i + 1, "> ".into()));
                     }
                 }
-                Style::Item => {
-                    let list = spans.iter().filter(|l| matches!(l.style, Style::List(_)) && l.start <= s.start && l.end >= s.end).last();
-                    let mark = match list.map(|l| &l.style) {
-                        Some(Style::List(Some(first))) => {
-                            let n = spans.iter().filter(|o| o.style == Style::Item && list.is_some_and(|l| o.start >= l.start && o.end <= l.end) && o.start < s.start).count();
-                            format!("{}. ", *first as usize + n)
-                        }
-                        _ => "- ".into(),
-                    };
-                    prefixes.push((s.start, mark));
-                }
+                Style::Item => prefixes.push((s.start, item_mark(&spans, s))),
                 _ => {}
             }
         }
@@ -305,7 +295,7 @@ fn with_code_blocks(text: &str, r: &mut Rich, between: fn(&str, &mut Rich)) {
     between(rest, r);
 }
 
-/// Lines with inline markers; those starting "> " are quotes.
+/// Lines with inline markers; those starting "> " are quotes, "- ", "* " or "1. " list items.
 fn marker_lines(text: &str, r: &mut Rich) {
     let lines: Vec<&str> = text.split('\n').collect();
     let quoted = |l: &str| l.starts_with("> ") || l == ">";
@@ -313,6 +303,23 @@ fn marker_lines(text: &str, r: &mut Rich) {
     while i < lines.len() {
         if i > 0 {
             r.text.push('\n');
+        }
+        if let Some((first, _)) = marker_item(lines[i]) {
+            // A list: the items that follow, numbered or not as the first one is.
+            let l = r.open(Style::List(first));
+            let start = i;
+            while i < lines.len() && marker_item(lines[i]).is_some_and(|(n, _)| n.is_some() == first.is_some()) {
+                if i > start {
+                    r.text.push('\n');
+                }
+                let (_, item) = marker_item(lines[i]).unwrap_or((None, ""));
+                let it = r.open(Style::Item);
+                inline_markers(item, r);
+                r.close(it);
+                i += 1;
+            }
+            r.close(l);
+            continue;
         }
         if quoted(lines[i]) {
             let q = r.open(Style::Quote);
@@ -383,6 +390,19 @@ fn inline_markers(s: &str, r: &mut Rich) {
                 }
             }
         }
+        // A link written as [label](https://…): the label shows, the address is the link's.
+        if c == '['
+            && let Some((label, url, len)) = marker_link(rest)
+        {
+            let p = r.open(Style::Link(url.to_string()));
+            inline_markers(label, r);
+            r.close(p);
+            let to = byte(k) + len;
+            while k < cs.len() && byte(k) < to {
+                k += 1;
+            }
+            continue;
+        }
         if rest.starts_with("||") {
             if let Some(end) = rest[2..].find("||") {
                 if end > 0 && !rest[2..2 + end].contains('\n') {
@@ -433,6 +453,136 @@ fn inline_markers(s: &str, r: &mut Rich) {
     }
 }
 
+/// `[label](https://address)` at the start of `s`: the label, the address and the length
+/// of the whole. Only web addresses, on one line, the label not empty.
+fn marker_link(s: &str) -> Option<(&str, &str, usize)> {
+    let close = s.find("](")?;
+    let label = &s[1..close];
+    if label.trim().is_empty() || label.contains(['\n', '[', ']']) {
+        return None;
+    }
+    let after = &s[close + 2..];
+    let end = after.find(')')?;
+    let url = &after[..end];
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) || url.len() <= 8 || url.contains([' ', '\n', '(']) {
+        return None;
+    }
+    Some((label, url, close + 2 + end + 1))
+}
+
+/// Text written with `[label](address)` links, for a network with no hidden links: each
+/// one as "label (address)", or the address alone when the label is the address.
+pub fn links_as_text(text: &str) -> String {
+    if !text.contains("](") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('[') {
+        out.push_str(&rest[..i]);
+        match marker_link(&rest[i..]) {
+            Some((label, url, len)) => {
+                if label.trim() == url {
+                    out.push_str(url);
+                } else {
+                    out.push_str(label);
+                    out.push_str(" (");
+                    out.push_str(url);
+                    out.push(')');
+                }
+                rest = &rest[i + len..];
+            }
+            None => {
+                out.push('[');
+                rest = &rest[i + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+impl Rich {
+    /// The text as a network takes it with its spans, offsets in UTF-16 units: list items
+    /// with their "- " or "1. " (no network formats lists), quotes with "> " when the network
+    /// has no quotes of its own (`quotes` false), links as "label (address)" when it has no
+    /// hidden links (`links` false). The spans given are those the network formats.
+    pub fn wire(&self, quotes: bool, links: bool) -> (String, Vec<(usize, usize, Style)>) {
+        let spans = self.ordered();
+        // (byte of the text, prefix?, what goes in): prefixes start what follows, suffixes end
+        // what came before.
+        let mut inserts: Vec<(usize, bool, String)> = vec![];
+        for s in &spans {
+            match &s.style {
+                Style::Item => inserts.push((s.start, true, item_mark(&spans, s))),
+                Style::Quote if !quotes => {
+                    inserts.push((s.start, true, "> ".into()));
+                    for (i, _) in self.text[s.start..s.end].match_indices('\n') {
+                        inserts.push((s.start + i + 1, true, "> ".into()));
+                    }
+                }
+                Style::Link(url) if !links && self.text[s.start..s.end].trim() != url => {
+                    inserts.push((s.end, false, format!(" ({url})")));
+                }
+                _ => {}
+            }
+        }
+        // At one place: suffixes first, then prefixes (outer ones first, as `ordered` gives them).
+        inserts.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        let n = self.text.len();
+        let (mut before, mut after) = (vec![0usize; n + 1], vec![0usize; n + 1]);
+        let mut out = String::with_capacity(n + inserts.iter().map(|x| x.2.len()).sum::<usize>());
+        let mut ins = inserts.into_iter().peekable();
+        let mut at = 0;
+        for pos in 0..=n {
+            if !self.text.is_char_boundary(pos) {
+                continue;
+            }
+            out.push_str(&self.text[at..pos]);
+            at = pos;
+            before[pos] = out.len();
+            while let Some((p, _, t)) = ins.peek() {
+                if *p != pos {
+                    break;
+                }
+                out.push_str(t);
+                ins.next();
+            }
+            after[pos] = out.len();
+        }
+        let u16_at = |byte: usize| out[..byte].encode_utf16().count();
+        let kept = spans
+            .into_iter()
+            .filter(|s| match &s.style {
+                Style::List(_) | Style::Item => false,
+                Style::Quote => quotes,
+                Style::Link(_) => links,
+                _ => true,
+            })
+            .map(|s| {
+                let (a, b) = (after[s.start], before[s.end].max(after[s.start]));
+                let (a, b) = (u16_at(a), u16_at(b));
+                (a, b - a, s.style)
+            })
+            .filter(|(_, len, _)| *len > 0)
+            .collect();
+        (out, kept)
+    }
+}
+
+/// An item's "- " or its number ("3. "), from its list.
+fn item_mark(spans: &[Span], s: &Span) -> String {
+    let list = spans.iter().filter(|l| matches!(l.style, Style::List(_)) && l.start <= s.start && l.end >= s.end).last();
+    match list.map(|l| &l.style) {
+        Some(Style::List(Some(first))) => {
+            let n = spans.iter().filter(|o| o.style == Style::Item && list.is_some_and(|l| o.start >= l.start && o.end <= l.end) && o.start < s.start).count();
+            format!("{}. ", *first as usize + n)
+        }
+        _ => "- ".into(),
+    }
+}
+
 /// A text with markers as a message's content fields (`body`, and the HTML when there is
 /// formatting).
 pub fn markers_content(text: &str, content: &mut Value) {
@@ -461,9 +611,22 @@ pub fn markers_to_discord(text: &str) -> String {
             _ => "",
         }
     }
+    fn link_open(out: &mut String, s: &Style) {
+        if matches!(s, Style::Link(_)) {
+            out.push('[');
+        }
+    }
+    fn link_close(out: &mut String, s: &Style) {
+        if let Style::Link(url) = s {
+            out.push_str("](");
+            out.push_str(url);
+            out.push(')');
+        }
+    }
     // A code block's fence stands on its own line: Discord reads a word right after the
     // opening fence as the block's language.
     fn open_mark(out: &mut String, s: &Style) {
+        link_open(out, s);
         out.push_str(mark(s));
         if matches!(s, Style::Pre(_)) {
             out.push('\n');
@@ -474,6 +637,7 @@ pub fn markers_to_discord(text: &str) -> String {
             out.push('\n');
         }
         out.push_str(mark(s));
+        link_close(out, s);
     }
     fn emit<'a>(pos: usize, out: &mut String, spans: &'a [Span], next: &mut usize, stack: &mut Vec<&'a Span>) {
         while let Some(top) = stack.last() {
@@ -609,6 +773,15 @@ pub fn discord_to_rich(text: &str) -> Rich {
         i += 1;
     }
     r
+}
+
+/// A list item as typed in the composer: "- x" or "3. x" at the start of the line ("* x"
+/// stays text: a star there is more often the start of bold).
+fn marker_item(line: &str) -> Option<(Option<u32>, &str)> {
+    if line.starts_with(' ') || line.starts_with("* ") {
+        return None;
+    }
+    list_item(line).filter(|(_, item)| !item.trim().is_empty())
 }
 
 /// "- x", "* x" or "3. x" (after up to a few spaces): whether numbered (from which number) and the item.
@@ -801,6 +974,47 @@ mod tests {
 
     fn html(t: &str) -> String {
         markers_to_rich(t).to_html()
+    }
+
+    #[test]
+    fn markers_lists_and_links() {
+        let r = markers_to_rich("Courses:\n- *pain*\n- lait\n1. un\n2. deux\nvoir [le site](https://example.org/a?b=1)");
+        assert_eq!(
+            r.to_html(),
+            "Courses:<ul><li><b>pain</b></li><li>lait</li></ul><ol><li>un</li><li>deux</li></ol>voir <a href=\"https://example.org/a?b=1\">le site</a>"
+        );
+        assert_eq!(r.to_plain(), "Courses:\n- pain\n- lait\n1. un\n2. deux\nvoir le site");
+        // Not a link: no web address, a space in it, or no label.
+        for t in ["[a](ftp://x.y)", "[a](https://x y)", "[](https://x.y)", "[a] (https://x.y)"] {
+            assert!(markers_to_rich(t).spans.is_empty(), "{t}");
+        }
+        assert_eq!(links_as_text("see [docs](https://x.y/d) or [https://a.b](https://a.b), [x]"), "see docs (https://x.y/d) or https://a.b, [x]");
+    }
+
+    #[test]
+    fn wire_forms_for_each_network() {
+        let r = markers_to_rich("> *hi*\n- a [b](https://x.y)\n😀 _c_");
+        // Telegram: quotes and links its own, items keep their dash.
+        let (t, spans) = r.wire(true, true);
+        assert_eq!(t, "hi\n- a b\n😀 c");
+        assert_eq!(
+            spans,
+            vec![(0, 2, Style::Quote), (0, 2, Style::Bold), (7, 1, Style::Link("https://x.y".into())), (12, 1, Style::Italic)]
+        );
+        // Signal: neither: "> " and "label (address)" in the text, the bold moved past "> ".
+        let (t, spans) = r.wire(false, false);
+        assert_eq!(t, "> hi\n- a b (https://x.y)\n😀 c");
+        assert_eq!(spans, vec![(2, 2, Style::Bold), (28, 1, Style::Italic)]);
+        // Numbered items keep their numbers, from the first one.
+        let (t, _) = markers_to_rich("3. x\n4. *y*").wire(true, true);
+        assert_eq!(t, "3. x\n4. y");
+        // "* " at a line's start stays text (bold more often than a list).
+        assert_eq!(markers_to_rich("* not a list").to_plain(), "* not a list");
+    }
+
+    #[test]
+    fn discord_keeps_links() {
+        assert_eq!(markers_to_discord("*b* [site](https://x.y)"), "**b** [site](https://x.y)");
     }
 
     #[test]

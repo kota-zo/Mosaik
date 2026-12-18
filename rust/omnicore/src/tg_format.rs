@@ -132,90 +132,34 @@ pub fn to_html(text: &str, ents: &[Ent]) -> Option<String> {
     Some(out)
 }
 
-/// The app's markers: (token, kind, whether what is inside is formatted too).
-const MARKERS: &[(&str, fn() -> Kind, bool)] = &[
-    ("```", || Kind::Pre, false),
-    ("||", || Kind::Spoiler, true),
-    ("`", || Kind::Code, false),
-    ("*", || Kind::Bold, true),
-    ("_", || Kind::Italic, true),
-    ("~", || Kind::Strike, true),
-];
-
-fn starts(chars: &[char], i: usize, tok: &str) -> bool {
-    let n = tok.chars().count();
-    i + n <= chars.len() && chars[i..i + n].iter().copied().eq(tok.chars())
-}
-
-/// A marker may open here: at the start or after a space or punctuation, before a non-space.
-fn can_open(chars: &[char], i: usize, len: usize) -> bool {
-    let before = i == 0 || !chars[i - 1].is_alphanumeric();
-    let after = chars.get(i + len).is_some_and(|c| !c.is_whitespace());
-    before && after
-}
-
-/// A marker may close here: after a non-space, at the end or before a space or punctuation.
-fn can_close(chars: &[char], i: usize, len: usize) -> bool {
-    let before = i > 0 && !chars[i - 1].is_whitespace();
-    let after = chars.get(i + len).is_none_or(|c| !c.is_alphanumeric());
-    before && after
-}
-
-fn parse(chars: &[char], out: &mut String, units: &mut usize, ents: &mut Vec<Ent>) {
-    let mut i = 0;
-    'outer: while i < chars.len() {
-        for (tok, kind, nested) in MARKERS {
-            let n = tok.chars().count();
-            if !starts(chars, i, tok) || !(can_open(chars, i, n) || *tok == "```") {
-                continue;
-            }
-            let block = *tok == "```";
-            // Its closing marker: on the same line (a block may span lines).
-            let mut j = i + n;
-            while j < chars.len() {
-                if !block && chars[j] == '\n' {
-                    break;
-                }
-                if starts(chars, j, tok) && j > i + n && (block || can_close(chars, j, n)) {
-                    let inner = &chars[i + n..j];
-                    // A block's first line break (after the opening marker) isn't part of it.
-                    let inner = if block && inner.first() == Some(&'\n') { &inner[1..] } else { inner };
-                    let start = *units;
-                    let at = ents.len();
-                    if *nested {
-                        parse(inner, out, units, ents);
-                    } else {
-                        for c in inner {
-                            out.push(*c);
-                            *units += c.len_utf16();
-                        }
-                    }
-                    if *units > start {
-                        ents.insert(at, Ent { kind: kind(), offset: start, length: *units - start });
-                    }
-                    i = j + n;
-                    continue 'outer;
-                }
-                j += 1;
-            }
-        }
-        out.push(chars[i]);
-        *units += chars[i].len_utf16();
-        i += 1;
-    }
-}
-
 /// The text as sent (markers taken out) and its entities. A text without markers comes back as
 /// it is, with no entities.
 pub fn from_markers(text: &str) -> (String, Vec<Ent>) {
-    if !text.contains(['*', '_', '~', '`', '|']) {
+    if !text.contains(['*', '_', '~', '`', '|', '>', '[', '-', '.']) {
         return (text.to_string(), vec![]);
     }
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut units = 0;
-    let mut ents = vec![];
-    parse(&chars, &mut out, &mut units, &mut ents);
+    // The app's markers (richtext.rs): quotes become Telegram's blockquotes, [label](address)
+    // its text links; list items keep their "- " or number (Telegram has no lists).
+    let (out, spans) = crate::richtext::markers_to_rich(text).wire(true, true);
+    use crate::richtext::Style;
+    let ents = spans
+        .into_iter()
+        .filter_map(|(offset, length, style)| {
+            let kind = match style {
+                Style::Bold => Kind::Bold,
+                Style::Italic => Kind::Italic,
+                Style::Underline => Kind::Underline,
+                Style::Strike => Kind::Strike,
+                Style::Code => Kind::Code,
+                Style::Pre(_) => Kind::Pre,
+                Style::Spoiler => Kind::Spoiler,
+                Style::Quote => Kind::Blockquote,
+                Style::Link(u) => Kind::Link(u),
+                Style::List(_) | Style::Item => return None,
+            };
+            Some(Ent { kind, offset, length })
+        })
+        .collect();
     (out, ents)
 }
 
@@ -282,9 +226,10 @@ mod tests {
         let (t, ents) = from_markers("a `x*y*` b");
         assert_eq!(t, "a x*y* b");
         assert_eq!(ents, vec![e(Kind::Code, 2, 4)]);
+        // A code block's fences on their own lines: the lines they stand on are not its text.
         let (t, ents) = from_markers("```\nfn main() {}\n```");
-        assert_eq!(t, "fn main() {}\n");
-        assert_eq!(ents, vec![e(Kind::Pre, 0, 13)]);
+        assert_eq!(t, "fn main() {}");
+        assert_eq!(ents, vec![e(Kind::Pre, 0, 12)]);
         let (t, ents) = from_markers("||secret *b*||");
         assert_eq!(t, "secret b");
         assert_eq!(ents, vec![e(Kind::Spoiler, 0, 8), e(Kind::Bold, 7, 1)]);

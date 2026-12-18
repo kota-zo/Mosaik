@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 
 use crate::engine::{Engine, EngineError};
 
+/// The start of a trial refused because the licence server couldn't be asked.
+pub const TRIAL_UNREACHABLE: &str = "the trial couldn't be checked";
+
 type R<T> = Result<T, EngineError>;
 
 /// The paid features' data, by feature, and the locked chats.
@@ -26,7 +29,114 @@ CREATE TABLE IF NOT EXISTS chat_lock (
     room_id TEXT PRIMARY KEY,
     ts      INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mcp_credit (
+    kind TEXT PRIMARY KEY,
+    used INTEGER NOT NULL
+);
 "#;
+
+// ---- mosaik-mcp's plans ----
+//
+// mosaik-mcp has its own tiers (premium.rs: McpTier), apart from the app's: Free, MCP Pro, MCP
+// Agent. An app plan gives no paid MCP right; MCP Pro and MCP Agent include the app's Premium.
+// mosaik-mcp checks them (rust/mosaik-mcp/src/plans.rs); the engine keeps the discovery credits
+// of MCP Free here, in its encrypted database, and this grid: mosaik-mcp's README and SKILL.md
+// repeat it word for word (checked by mosaik-mcp's tests/mcp.rs), and the site's /mcp is built from it.
+
+/// The 30 tools of mosaik-mcp and what each tier gives: (tool, Free, MCP Pro, MCP Agent).
+/// "trial sends": the 15 sends of Free's discovery pack, shared by every tool that writes.
+pub const MCP_TOOLS: [(&str, &str, &str, &str); 31] = [
+    ("get_status", "✓", "✓", "✓"),
+    ("list_chats", "✓", "✓", "✓"),
+    ("find_chats", "✓", "✓", "✓"),
+    ("read_messages", "✓ (all the history)", "✓", "✓"),
+    ("search_messages", "✓", "✓", "✓"),
+    ("wait_for_messages", "✓", "✓", "✓"),
+    ("view_media", "✓", "✓", "✓"),
+    ("search_people", "✓", "✓", "✓"),
+    ("start_chat", "✓ (opens a chat, sends nothing)", "✓", "✓"),
+    ("explore", "✓", "✓", "✓"),
+    ("login_start", "1 account per network", "up to 3 accounts per network", "unlimited accounts"),
+    ("login_continue", "✓", "✓", "✓"),
+    ("login_status", "✓", "✓", "✓"),
+    ("logout", "✓", "✓", "✓"),
+    ("plan", "✓", "✓", "✓"),
+    ("voice", "✓ (settings, local model)", "✓", "✓"),
+    ("send_message", "trial sends", "✓", "✓"),
+    ("send_file", "trial sends", "✓", "✓"),
+    ("react", "trial sends", "✓", "✓"),
+    ("mark_read", "trial sends", "✓", "✓"),
+    ("manage_message", "edit, delete, forward: trial sends", "✓", "✓"),
+    ("manage_chat", "pin, archive, hide: ✓; other settings: trial sends", "✓", "✓"),
+    ("polls", "show: ✓; vote, create, close: trial sends", "✓", "✓"),
+    ("stories", "list, view: ✓; post, seen: trial sends", "✓", "✓"),
+    ("voice_message", "listen (local Whisper): ✓; send: trial sends", "✓, and transcription by an API", "✓"),
+    ("mosaik_call", "methods that read: ✓; methods that write: trial sends", "✓, and Ghost Mode, follow-ups, scheduled messages, reminders", "✓, and calls, away replies, bulk unfollow"),
+    ("call", "list, wait, hangup: ✓; start, answer: 3 trial calls of 90 s", "as Free", "✓ (length set with limits)"),
+    ("automations", "templates, test, list: ✓", "as Free", "✓: rules run (timed, keywords, away, auto-reactions, agent queue, webhooks)"),
+    ("events", "list (the journal, 7 days): ✓", "as Free", "✓, and signed webhooks (retried, nothing lost)"),
+    ("broadcast", "—", "—", "✓"),
+    ("run_script", "—", "—", "✓"),
+];
+
+/// The grid as a Markdown table: README, SKILL.md and the site's /mcp show this text.
+pub fn mcp_tools_table() -> String {
+    let mut out = String::from("| Tool | Free (0 €) | MCP Pro | MCP Agent |\n|---|---|---|---|\n");
+    for (tool, free, pro, agent) in MCP_TOOLS {
+        out.push_str(&format!("| `{tool}` | {free} | {pro} | {agent} |\n"));
+    }
+    out
+}
+
+/// The discovery credits of MCP Free, for the whole life of the install (never renewed).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum McpCredit {
+    /// A message, a file, a reaction or another write.
+    Send,
+    /// A call placed or answered, hung up after MCP_CALL_TRIAL_SECONDS.
+    Call,
+    /// A tool run over HTTP (/mcp), the REST API (/v1/tools) or a webhook flow.
+    Trigger,
+}
+
+/// How long a trial call lasts at most: it hangs up by itself then.
+pub const MCP_CALL_TRIAL_SECONDS: u64 = 90;
+
+impl McpCredit {
+    pub fn total(self) -> u32 {
+        match self {
+            McpCredit::Send => 15,
+            McpCredit::Call => 3,
+            McpCredit::Trigger => 10,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            McpCredit::Send => "send",
+            McpCredit::Call => "call",
+            McpCredit::Trigger => "trigger",
+        }
+    }
+}
+
+/// The discovery credits left.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct McpCredits {
+    pub sends: u32,
+    pub calls: u32,
+    pub triggers: u32,
+}
+
+impl McpCredits {
+    pub fn left(&self, kind: McpCredit) -> u32 {
+        match kind {
+            McpCredit::Send => self.sends,
+            McpCredit::Call => self.calls,
+            McpCredit::Trigger => self.triggers,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tier {
@@ -39,14 +149,14 @@ enum Tier {
 fn tier_of(feature: &str) -> Option<Tier> {
     match feature {
         "quick_replies" | "follow_ups" => Some(Tier::Plus),
-        "broadcast" | "away" | "cards" | "audience" => Some(Tier::Premium),
+        "broadcast" | "away" | "cards" | "audience" | "automations" => Some(Tier::Premium),
         "shield" | "chat_lock" | "private" => Some(Tier::Privacy),
         _ => None,
     }
 }
 
 /// The features whose data the engine keeps (`paid_items`).
-const STORED: &[&str] = &["quick_replies", "cards", "audience"];
+const STORED: &[&str] = &["quick_replies", "cards", "audience", "automations"];
 
 fn refused() -> EngineError {
     EngineError::msg("premium feature")
@@ -73,6 +183,138 @@ impl Engine {
         db.prepare("SELECT room_id FROM chat_lock")
             .and_then(|mut st| st.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()))
             .unwrap_or_default()
+    }
+}
+
+impl Engine {
+    /// mosaik-mcp's own state kept in the engine's encrypted database (its remote MCP's clients
+    /// and token hashes, its relay key): `mcp.<key>`. Not exported to the apps.
+    pub fn mcp_state(&self, key: &str) -> Option<String> {
+        self.inbox.setting(&format!("mcp.{key}"))
+    }
+
+    pub fn set_mcp_state(&self, key: &str, value: &str) {
+        self.inbox.set_setting(&format!("mcp.{key}"), value)
+    }
+
+    /// This install's signed licence token, for mosaik-mcp's relay ("" without one).
+    pub fn mcp_licence_token(&self) -> String {
+        crate::premium::licence_token(&self.dir)
+    }
+
+    /// The app's tier of this install.
+    pub fn app_tier(&self) -> crate::premium::AppTier {
+        crate::premium::app_tier(&self.dir)
+    }
+
+    /// mosaik-mcp's tier of this install: Free without an MCP plan, whatever the app's plan.
+    pub fn mcp_tier(&self) -> crate::premium::McpTier {
+        crate::premium::mcp_tier(&self.dir)
+    }
+
+    fn credit_used(&self, kind: McpCredit) -> u32 {
+        self.inbox.db().query_row("SELECT used FROM mcp_credit WHERE kind=?", [kind.key()], |r| r.get::<_, i64>(0)).optional().ok().flatten().unwrap_or(0).max(0) as u32
+    }
+
+    /// The discovery credits left (MCP Free).
+    pub fn mcp_credits(&self) -> McpCredits {
+        let left = |k: McpCredit| k.total().saturating_sub(self.credit_used(k));
+        McpCredits { sends: left(McpCredit::Send), calls: left(McpCredit::Call), triggers: left(McpCredit::Trigger) }
+    }
+
+    /// Takes one discovery credit: how many are left after it, or an error when none is.
+    ///
+    /// Counted here and, when this build has a licence server, there too, by the messaging
+    /// accounts connected (a fingerprint of each, never the number or the username): a new data
+    /// folder or a reset of this database doesn't give the pack again. The server unreachable, no
+    /// trial is taken (sending needs the network anyway).
+    pub fn mcp_credit_take(&self, kind: McpCredit) -> R<u32> {
+        let left_here = self.credit_take_here(kind)?;
+        match self.trial_on_server(kind, "take") {
+            Ok(None) => Ok(left_here),
+            Ok(Some((true, left))) => {
+                self.credit_used_at_least(kind, kind.total().saturating_sub(left));
+                Ok(left.min(left_here))
+            }
+            Ok(Some((false, _))) => {
+                self.credit_used_at_least(kind, kind.total());
+                Err(EngineError::msg("no discovery credit left"))
+            }
+            Err(e) => {
+                self.credit_give_back_here(kind);
+                Err(EngineError::msg(format!("{TRIAL_UNREACHABLE}: {e}")))
+            }
+        }
+    }
+
+    fn credit_take_here(&self, kind: McpCredit) -> R<u32> {
+        let db = self.inbox.db();
+        // One statement: two calls at once can't both take the last one.
+        let n = db.execute(
+            "INSERT INTO mcp_credit (kind, used) VALUES (?1, 1) ON CONFLICT (kind) DO UPDATE SET used = used + 1 WHERE used < ?2",
+            params![kind.key(), kind.total()],
+        )?;
+        if n == 0 {
+            return Err(EngineError::msg("no discovery credit left"));
+        }
+        let used: i64 = db.query_row("SELECT used FROM mcp_credit WHERE kind=?", [kind.key()], |r| r.get(0))?;
+        Ok(kind.total().saturating_sub(used.max(0) as u32))
+    }
+
+    /// What the server counted, kept here so that the figures shown follow it.
+    fn credit_used_at_least(&self, kind: McpCredit, used: u32) {
+        let _ = self.inbox.db().execute(
+            "INSERT INTO mcp_credit (kind, used) VALUES (?1, ?2) ON CONFLICT (kind) DO UPDATE SET used = MAX(used, ?2)",
+            params![kind.key(), used.min(kind.total())],
+        );
+    }
+
+    fn credit_give_back_here(&self, kind: McpCredit) {
+        let _ = self.inbox.db().execute("UPDATE mcp_credit SET used = used - 1 WHERE kind=? AND used > 0", [kind.key()]);
+    }
+
+    /// Gives back a credit taken for something that then failed (nothing was sent).
+    pub fn mcp_credit_give_back(&self, kind: McpCredit) {
+        self.credit_give_back_here(kind);
+        let _ = self.trial_on_server(kind, "give_back");
+    }
+
+    /// The fingerprints of the messaging accounts connected: PBKDF2 of the network and the
+    /// account's ID, so that the server can tell them apart without learning them.
+    fn trial_accounts(&self) -> Vec<String> {
+        let v: Value = self.networks().ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut out = vec![];
+        for n in v.as_array().into_iter().flatten() {
+            let net = n["id"].as_str().unwrap_or_default();
+            for l in n["logins"].as_array().into_iter().flatten() {
+                let id = l["id"].as_str().unwrap_or_default();
+                if id.is_empty() || id == "demo" {
+                    continue;
+                }
+                let mut k = [0u8; 32];
+                pbkdf2::pbkdf2_hmac::<sha2::Sha256>(format!("{net}:{id}").as_bytes(), b"mosaik-mcp-trial-v1", 20_000, &mut k);
+                out.push(k.iter().map(|b| format!("{b:02x}")).collect());
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The licence server's count: `None` when this build has none, else (taken, left).
+    fn trial_on_server(&self, kind: McpCredit, op: &str) -> Result<Option<(bool, u32)>, String> {
+        if crate::server::base().is_none() {
+            return Ok(None);
+        }
+        let body = json!({ "install": crate::premium::install_id(&self.dir), "kind": kind.key(), "accounts": self.trial_accounts(), "op": op });
+        let v = self.rt.block_on(crate::premium::post("/mcp/trial", body))?;
+        Ok(Some((v["ok"].as_bool().unwrap_or(false), v["left"].as_u64().unwrap_or(0) as u32)))
+    }
+
+    /// Speech to text with the local model for mosaik-mcp, where it is in every tier (the app's
+    /// `transcribe` stays Premium). Not exported to the apps.
+    pub fn mcp_transcribe(&self, model: String, pcm: String, language: String) -> R<String> {
+        self.transcribe_here(String::new(), String::new(), model, pcm, language)
     }
 }
 
@@ -115,15 +357,35 @@ impl Engine {
         Ok(Value::Object(out).to_string())
     }
 
+    /// A paid feature's items kept here, even after its plan ended: reading one's own items
+    /// unlocks nothing (they don't run), and they can be seen before being removed.
+    pub fn paid_items_kept(&self, feature: String) -> R<String> {
+        if !STORED.contains(&feature.as_str()) {
+            return self.paid_items(feature);
+        }
+        let db = self.inbox.db();
+        let mut st = db.prepare("SELECT key, value FROM paid_item WHERE feature=? ORDER BY ts, rowid")?;
+        let mut out = serde_json::Map::new();
+        for row in st.query_map([&feature], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (k, v) = row?;
+            out.insert(k, Value::String(v));
+        }
+        Ok(Value::Object(out).to_string())
+    }
+
     /// One item of a paid feature ("" when there is none): refused without its plan.
     pub fn paid_item(&self, feature: String, key: String) -> R<String> {
         self.stored(&feature)?;
         Ok(self.inbox.db().query_row("SELECT value FROM paid_item WHERE feature=? AND key=?", params![feature, key], |r| r.get(0)).optional()?.unwrap_or_default())
     }
 
-    /// Keeps (an empty `value`: forgets) one item of a paid feature: refused without its plan.
+    /// Keeps one item of a paid feature (refused without its plan), or forgets it (an empty
+    /// `value`, whatever the plan).
     pub fn set_paid_item(&self, feature: String, key: String, value: String) -> R<()> {
-        self.stored(&feature)?;
+        // Removing one's own item unlocks nothing: allowed after the plan ended too.
+        if !(value.is_empty() && STORED.contains(&feature.as_str())) {
+            self.stored(&feature)?;
+        }
         let db = self.inbox.db();
         if value.is_empty() {
             db.execute("DELETE FROM paid_item WHERE feature=? AND key=?", params![feature, key])?;
@@ -285,6 +547,55 @@ mod tests {
 
     fn refused(r: R<String>) -> bool {
         matches!(r, Err(e) if e.to_string().contains("premium feature"))
+    }
+
+    /// The discovery credits: kept in the engine's database, taken one by one down to zero,
+    /// given back, and there again when the engine opens again.
+    #[test]
+    fn mcp_discovery_credits() {
+        let dir = std::env::temp_dir().join(format!("omnicore-credits-{}", crate::engine::session_id()));
+        {
+            let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink)).unwrap();
+            assert_eq!(e.mcp_credits(), McpCredits { sends: 15, calls: 3, triggers: 10 });
+            for left in (0..15).rev() {
+                assert_eq!(e.mcp_credit_take(McpCredit::Send).unwrap(), left);
+            }
+            assert!(e.mcp_credit_take(McpCredit::Send).is_err(), "the 16th send");
+            e.mcp_credit_give_back(McpCredit::Send);
+            assert_eq!(e.mcp_credits().sends, 1);
+            for left in [2, 1, 0] {
+                assert_eq!(e.mcp_credit_take(McpCredit::Call).unwrap(), left);
+            }
+            assert!(e.mcp_credit_take(McpCredit::Call).is_err(), "the 4th call");
+            assert_eq!(e.mcp_credit_take(McpCredit::Trigger).unwrap(), 9);
+        }
+        let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink)).unwrap();
+        assert_eq!(e.mcp_credits(), McpCredits { sends: 1, calls: 0, triggers: 9 });
+        // In the encrypted inbox.db, not in a file of its own.
+        assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("credit")));
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app plan gives no MCP tier; an MCP plan includes the app's Premium.
+    #[test]
+    fn mcp_tiers_apart_from_the_app() {
+        use crate::premium::{AppTier, McpTier, with_tiers};
+        let dir = std::env::temp_dir().join(format!("omnicore-tiers-{}", crate::engine::session_id()));
+        let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink)).unwrap();
+        with_tiers("premium", "", || {
+            assert_eq!(e.app_tier(), AppTier::Premium);
+            assert_eq!(e.mcp_tier(), McpTier::Free);
+        });
+        with_tiers("premium", "pro", || {
+            assert_eq!(e.mcp_tier(), McpTier::Pro);
+            assert!(e.paid_allowed("automations").is_ok(), "MCP Pro includes the app's Premium");
+        });
+        assert_eq!(McpTier::Agent.app_tier(), AppTier::Premium);
+        assert_eq!(MCP_TOOLS.len(), 31);
+        assert_eq!(mcp_tools_table().lines().count(), 33);
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

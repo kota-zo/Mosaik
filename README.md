@@ -2,7 +2,7 @@
 
 <h1 align="center">Mosaik</h1>
 
-<p align="center"><b>All your messages in one Android app.</b><br>
+<p align="center"><b>All your messages in one app, on Android, Windows and Linux.</b><br>
 WhatsApp · Instagram · Messenger · Telegram · Signal · Discord · Snapchat · TikTok</p>
 
 <p align="center">
@@ -14,21 +14,51 @@ WhatsApp · Instagram · Messenger · Telegram · Signal · Discord · Snapchat 
 <p align="center">
   <a href="https://github.com/kota-zo/Mosaik/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/kota-zo/Mosaik?include_prereleases&label=latest&color=6D5BFF"></a>
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3A7BFF">
+  <img alt="Windows and Linux" src="https://img.shields.io/badge/desktop-Windows%20%C2%B7%20Linux-3A7BFF">
   <a href="https://discord.gg/Nzz67Vp6ZQ"><img alt="Discord" src="https://img.shields.io/badge/Discord-join-5865F2"></a>
 </p>
 
 <p align="center">One inbox, each network with its own look or one unified look.<br>
-Mosaik connects straight from your phone to each network: no server in the middle reads your messages.</p>
+Mosaik connects straight from your device to each network: no server in the middle reads your messages.</p>
 
-<p align="center"><img src=".github/social-preview.png" width="720" alt="Mosaik: all your messages in one Android app"></p>
+<p align="center"><img src=".github/social-preview.png" width="720" alt="Mosaik: all your messages in one app, on Android, Windows and Linux"></p>
 
-## Install in one minute
+## Install
+
+### On Android
 
 1. Tap **Download** above: the newest APK comes down.
 2. Open it. Android asks once to allow installs from your browser: allow it.
-3. Sign in to your networks. Mosaik offers its next versions itself (Settings → About Mosaik).
+3. Sign in to your networks.
 
-Android 10 or newer, 64-bit phone. Each APK's SHA-256 is in its release notes.
+Android 10 or newer, 64-bit phone. Mosaik offers its next versions itself (Settings → About Mosaik).
+
+### On a computer (Windows, Linux)
+
+Download the app from the [download page](https://kota-zo.github.io/Mosaik/download/), then:
+
+| System | Install |
+|---|---|
+| Windows 10 or 11 | open `Mosaik_<version>_x64-setup.exe` |
+| Ubuntu, Debian | `sudo apt install ./Mosaik_<version>_amd64.deb` |
+| Fedora | `sudo dnf install ./Mosaik-<version>-1.x86_64.rpm` |
+| Any Linux | `chmod +x Mosaik_<version>_amd64.AppImage && ./Mosaik_<version>_amd64.AppImage` |
+
+The computer app is a preview, with the same engine as the phone.
+
+### For your AI assistant (Windows, macOS, Linux)
+
+Let your AI assistant read and answer your messages, and even take your calls, from your own
+computer. With [Node.js](https://nodejs.org) installed, one command finds your AI apps and adds
+Mosaik to them:
+
+```bash
+npx -y mosaik-mcp setup
+```
+
+Then ask your assistant to connect WhatsApp or Instagram. Reading is free; replying, calls and
+automations are paid plans. Everything else is in [mosaik-mcp's guide](rust/mosaik-mcp/README.md)
+and on [its page](https://kota-zo.github.io/Mosaik/mcp/).
 
 ## Networks
 
@@ -122,6 +152,7 @@ only server Mosaik runs is the licence server in `server/license/`.
 |---|---|
 | `rust/omnicore/` | The engine, in Rust: one client per network (WhatsApp through [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust), Instagram, Messenger, TikTok, Telegram, Discord, Signal, Snapchat), the inbox database, media, calls, Premium licence checks. Exposed to the app through UniFFI. |
 | `android/` | The Kotlin / Jetpack Compose app, with one skin per network. |
+| `rust/mosaik-mcp/` | mosaik-mcp: the same engine as a server for AI assistants (MCP), with its command line. See [its README](rust/mosaik-mcp/README.md). |
 | `desktop/` | The Linux and Windows app: Tauri around the same engine. See [desktop/README.md](desktop/README.md). |
 | `server/license/` | The Cloudflare Worker that sells and checks Premium licences (Stripe checkout) and runs invitations. |
 | `tools/` | Build scripts and the licence key generator. |
@@ -152,10 +183,13 @@ contains the contributor licence agreement every contribution is accepted under.
 
 ### Licence
 
-Mosaik's code is under the [PolyForm Shield License 1.0.0](LICENSE): you may read it, build it,
-change it for yourself and reuse it for any purpose, except to make a product that competes with
-Mosaik, free ones included (a republished copy, a fork, another unified messaging app). Versions
-published before 1.0.0-beta.4 stay under the PolyForm Noncommercial License they came with.
+Mosaik is source-available, not open source: its code is under the
+[PolyForm Strict License 1.0.0](LICENSE). You may read it and use it for personal, noncommercial
+purposes. Changing and compiling it is allowed to prepare a pull request
+([CONTRIBUTING.md](CONTRIBUTING.md)); commercial use is described in [COMMERCIAL.md](COMMERCIAL.md)
+(individual Plus/Premium plans, or a commercial licence on quote for companies and resellers).
+Versions published before 1.0.0-beta.4 stay under the PolyForm Noncommercial License, and those
+from 1.0.0-beta.4 until this change under the PolyForm Shield License, as they came.
 Third-party components keep their own licences, listed in the app under About →
 Third-party licenses.
 

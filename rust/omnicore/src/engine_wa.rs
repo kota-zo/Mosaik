@@ -60,7 +60,15 @@ impl Engine {
                         self.inbox.set_setting(&ig.skey("mypic"), &json!({ "url": pic, "at": crate::inbox::now_ms() }).to_string());
                     }
             }
-            return Ok(json!({ "network": network, "login_id": me, "name": name, "username": name, "avatar": pic, "can_edit": false }).to_string());
+            // The edit form's fields when Instagram gives them (name, biography, website).
+            let ig3 = ig.clone();
+            let form = self.rt.block_on(async move { ig3.profile_form().await }).unwrap_or(Value::Null);
+            let username = form["username"].as_str().map(str::to_string).unwrap_or(name.clone());
+            return Ok(json!({
+                "network": network, "login_id": me, "name": form["full_name"].as_str().unwrap_or(&name), "username": username, "avatar": pic,
+                "biography": form["biography"], "website": form["external_url"], "can_edit": true,
+            })
+            .to_string());
         }
         if network != "whatsapp" {
             return Err(not_here(&network));
@@ -78,6 +86,9 @@ impl Engine {
     }
 
     pub fn set_my_name(&self, network: String, login_id: String, name: String) -> R<()> {
+        if network == "instagram" {
+            return self.instagram_edit_profile(login_id, json!({ "name": name }).to_string()).map(|_| ());
+        }
         if network != "whatsapp" {
             return Err(not_here(&network));
         }
@@ -86,6 +97,9 @@ impl Engine {
     }
 
     pub fn set_my_about(&self, network: String, login_id: String, about: String) -> R<()> {
+        if network == "instagram" {
+            return self.instagram_edit_profile(login_id, json!({ "biography": about }).to_string()).map(|_| ());
+        }
         if network != "whatsapp" {
             return Err(not_here(&network));
         }
@@ -94,12 +108,44 @@ impl Engine {
     }
 
     pub fn set_my_avatar(&self, network: String, login_id: String, path: String) -> R<()> {
+        if network == "instagram" {
+            let img = image::open(&path).map_err(|_| EngineError::msg("a profile picture must be a photo (JPEG, PNG or WebP)"))?;
+            // Square, in its middle, at most 1080: as Instagram shows it.
+            let side = img.width().min(img.height());
+            let img = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+            let img = if side > 1080 { img.resize(1080, 1080, image::imageops::FilterType::Lanczos3) } else { img };
+            let (w, h) = (img.width(), img.height());
+            let mut jpeg = Vec::new();
+            img.to_rgb8().write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).map_err(|e| EngineError::msg(e.to_string()))?;
+            let ig = self.ig.of(&login_id);
+            let r = self.rt.block_on(async move { ig.set_profile_picture(jpeg, w, h).await });
+            // The saved photo is read again next time.
+            self.inbox.set_setting(&self.ig.of(&login_id).skey("mypic"), "");
+            return r;
+        }
         if network != "whatsapp" {
             return Err(not_here(&network));
         }
         let data = std::fs::read(&path).map_err(|e| EngineError::msg(e.to_string()))?;
         let wa = self.wa.of(&login_id);
         self.rt.block_on(async move { wa.set_avatar(data).await })
+    }
+
+    /// Changes the Instagram profile: any of `name`, `username`, `biography`, `website` in
+    /// [changes_json]; the rest stays. Returns the profile as Instagram now has it.
+    pub fn instagram_edit_profile(&self, login_id: String, changes_json: String) -> R<String> {
+        let changes: Value = serde_json::from_str(&changes_json).map_err(|_| EngineError::msg("changes: a JSON object (name, username, biography, website)"))?;
+        let known = ["name", "username", "biography", "website"];
+        let Some(o) = changes.as_object().filter(|o| !o.is_empty()) else { return Err(EngineError::msg("changes: name, username, biography or website")) };
+        if let Some(k) = o.keys().find(|k| !known.contains(&k.as_str())) {
+            return Err(EngineError::msg(format!("changes: {k} can't be changed (name, username, biography, website)")));
+        }
+        if o.get("biography").and_then(Value::as_str).is_some_and(|b| b.chars().count() > 150) {
+            return Err(EngineError::msg("biography: 150 characters at most"));
+        }
+        let ig = self.ig.of(&login_id);
+        let u = self.rt.block_on(async move { ig.edit_profile(&changes).await })?;
+        Ok(json!({ "name": u["full_name"], "username": u["username"], "biography": u["biography"], "website": u["external_url"] }).to_string())
     }
 
     // ---- Contacts and new chats ----
@@ -131,15 +177,38 @@ impl Engine {
         if network == "instagram" {
             let ig = self.ig.of(&login_id);
             let q2 = q.trim_start_matches('@').to_string();
-            let found = self.rt.block_on(async move { ig.search(&q2).await })?;
+            let ig1 = ig.clone();
+            let mut found = self.rt.block_on(async move { ig1.search(&q2).await })?;
+            // Whether each can be written to: the search doesn't say, the profile does (the first 5).
+            let ids: Vec<String> = found.iter().take(5).map(|u| crate::ig::user_out(u)["id"].as_str().unwrap_or_default().to_string()).collect();
+            let profiles: Vec<Option<Value>> = self.rt.block_on(async move {
+                let asks = ids.iter().map(|id| {
+                    let ig = ig.clone();
+                    async move { if id.is_empty() { None } else { ig.graphql(crate::ig::DOC_PROFILE, crate::ig::profile_vars(id)).await.ok().and_then(|d| d.get("user").cloned()) } }
+                });
+                futures_util::future::join_all(asks).await
+            });
+            for (u, p) in found.iter_mut().zip(profiles) {
+                if let (Some(p), Some(o)) = (p, u.as_object_mut()) {
+                    for k in ["remove_message_entrypoint", "is_memorialized", "friendship_status"] {
+                        if let Some(v) = p.get(k) {
+                            o.insert(k.into(), v.clone());
+                        }
+                    }
+                }
+            }
             let out: Vec<Value> = found
                 .iter()
                 .map(|u| {
                     let u = crate::ig::user_out(u);
                     let username = u["username"].as_str().unwrap_or_default().to_string();
                     let full = u["full_name"].as_str().unwrap_or_default().to_string();
-                    json!({ "id": u["id"], "name": if full.is_empty() { username.clone() } else { full }, "avatar_url": u["pic"],
-                            "identifiers": [format!("instagram:{username}")] })
+                    let mut o = json!({ "id": u["id"], "name": if full.is_empty() { username.clone() } else { full }, "avatar_url": u["pic"],
+                            "identifiers": [format!("instagram:{username}")] });
+                    if let Some(c) = u.get("can_message") {
+                        o["can_message"] = c.clone();
+                    }
+                    o
                 })
                 .collect();
             return Ok(Value::Array(out).to_string());

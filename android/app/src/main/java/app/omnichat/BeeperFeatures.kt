@@ -490,8 +490,17 @@ object DirectShare {
         if (!sm.isRequestPinShortcutSupported) return false
         val r = repo.room(roomId) ?: return false
         val name = r.calledName(context)
-        val photo = if (r.avatar.isEmpty() || Shield.isLocked(context, roomId)) null else runCatching { repo.mediaPath(r.avatar)?.let { app.omnichat.ui.loadBitmap(it, 256) } }.getOrNull()?.asAndroidBitmap()
-        val icon = if (photo == null) android.graphics.drawable.Icon.createWithResource(context, R.mipmap.ic_launcher) else {
+        val icon = chatIcon(context, repo, r)
+        val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra(MainActivity.EXTRA_ROOM, roomId)
+        val info = ShortcutInfo.Builder(context, "pin_$roomId").setShortLabel(name.ifBlank { "Mosaik" }.take(24)).setIcon(icon).setIntent(intent).build()
+        return sm.requestPinShortcut(info, null)
+    }
+
+    /** A chat's icon for the launcher: its photo, or Mosaik's icon (never Android's blank one).
+     *  A locked chat shows no photo. */
+    private suspend fun chatIcon(context: Context, repo: Repo, r: Room): android.graphics.drawable.Icon {
+        val photo = if (r.avatar.isEmpty() || Shield.isLocked(context, r.id)) null else runCatching { repo.mediaPath(r.avatar)?.let { app.omnichat.ui.loadBitmap(it, 256) } }.getOrNull()?.asAndroidBitmap()
+        return if (photo == null) android.graphics.drawable.Icon.createWithResource(context, R.mipmap.ic_launcher) else {
             // An adaptive icon shows its middle two thirds.
             val side = 432
             val out = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.ARGB_8888)
@@ -503,12 +512,9 @@ object DirectShare {
             c.drawBitmap(soft, src, android.graphics.Rect(0, 0, side, side), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
             android.graphics.drawable.Icon.createWithAdaptiveBitmap(out)
         }
-        val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra(MainActivity.EXTRA_ROOM, roomId)
-        val info = ShortcutInfo.Builder(context, "pin_$roomId").setShortLabel(name.ifBlank { "Mosaik" }.take(24)).setIcon(icon).setIntent(intent).build()
-        return sm.requestPinShortcut(info, null)
     }
 
-    fun publishShortcuts(context: Context, rooms: List<Room>) {
+    suspend fun publishShortcuts(context: Context, repo: Repo, rooms: List<Room>) {
         runCatching {
             val sm = context.getSystemService(ShortcutManager::class.java) ?: return
             // A locked chat is never named on the home screen (the launcher shows these to anyone).
@@ -519,6 +525,8 @@ object DirectShare {
                     .putExtra(MainActivity.EXTRA_ROOM, r.id)
                 ShortcutInfo.Builder(context, "room_${r.id.hashCode()}")
                     .setShortLabel(r.name.take(24))
+                    // Without one, the launcher showed Android's blank icon beside each chat.
+                    .setIcon(chatIcon(context, repo, r))
                     .setLongLabel("${r.name} (${Networks.name(r.network)})")
                     .setRank(idx)
                     .setIntent(intent)

@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="__LANG__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Mosaik</title>
+<style nonce="__NONCE__">
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI Variable Text", "Segoe UI", "Cantarell", "Ubuntu", "Noto Sans", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --bg: #f2f2f7; --card: #ffffff; --group: rgba(118,118,128,.08); --fill: rgba(118,118,128,.12); --fill-strong: rgba(118,118,128,.2);
+  --separator: rgba(60,60,67,.15); --text: #000; --text-2: rgba(60,60,67,.6); --blue: #007aff; --green: #34c759; --red: #ff3b30;
+  --glass: rgba(255,255,255,.72); --glass-border: rgba(0,0,0,.08); --shadow: 0 8px 28px rgba(0,0,0,.12), 0 1px 3px rgba(0,0,0,.08);
+  --r-panel: 18px; --r-card: 12px; --r-control: 10px; --ease-out: cubic-bezier(.16,1,.3,1); --ease-spring: cubic-bezier(.34,1.36,.64,1);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #000; --card: #1c1c1e; --group: rgba(255,255,255,.055); --fill: rgba(118,118,128,.24); --fill-strong: rgba(118,118,128,.36);
+    --separator: rgba(84,84,88,.6); --text: #fff; --text-2: rgba(235,235,245,.6); --blue: #0a84ff; --green: #30d158; --red: #ff453a;
+    --glass: rgba(28,28,30,.72); --glass-border: rgba(255,255,255,.08); --shadow: 0 8px 28px rgba(0,0,0,.5), 0 1px 3px rgba(0,0,0,.4); }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body { font: 15px/1.4 var(--font); color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased;
+  display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px 16px; }
+body::before { content: ""; position: fixed; inset: -20%; z-index: -1; pointer-events: none;
+  background: radial-gradient(40% 35% at 20% 20%, color-mix(in srgb, var(--blue) 18%, transparent), transparent 70%),
+              radial-gradient(35% 30% at 85% 80%, color-mix(in srgb, #af52de 14%, transparent), transparent 70%); }
+main { width: 100%; max-width: 420px; background: var(--glass); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
+  border: 1px solid var(--glass-border); border-radius: var(--r-panel); box-shadow: var(--shadow); padding: 28px 24px 22px; animation: rise .5s var(--ease-out); }
+@keyframes rise { from { opacity: 0; transform: translateY(12px) scale(.98); } }
+@keyframes pop { from { opacity: 0; transform: scale(.6); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+.brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.brand .mark { width: 30px; height: 30px; border-radius: 30%; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 5px; background: var(--fill); }
+.brand .mark i { border-radius: 2.5px; }
+.brand b { font: 600 17px var(--font-display); letter-spacing: -.01em; }
+.brand span { margin-left: auto; font-size: 12px; color: var(--text-2); }
+h1 { font: 700 24px/1.15 var(--font-display); letter-spacing: -.02em; margin: 0 0 6px; }
+p.lead { margin: 0 0 20px; color: var(--text-2); }
+.list { background: var(--group); border-radius: var(--r-card); overflow: hidden; }
+.row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 14px; border: 0; background: none; color: inherit; font: inherit;
+  text-align: left; cursor: pointer; transition: background .15s; }
+.row + .row { border-top: .5px solid var(--separator); }
+.row:hover { background: var(--fill); }
+.row:active { background: var(--fill-strong); }
+.row .t { flex: 1; min-width: 0; }
+.row .t b { display: block; font-weight: 500; }
+.row .t small { display: block; color: var(--text-2); font-size: 13px; }
+.row .chev { color: var(--text-2); font-size: 18px; }
+.tag { font-size: 11px; font-weight: 600; color: var(--blue); background: color-mix(in srgb, var(--blue) 14%, transparent); padding: 2px 7px; border-radius: 99px; margin-left: 6px; }
+.glyph { width: 34px; height: 34px; border-radius: 30%; display: inline-flex; align-items: center; justify-content: center; flex: none; overflow: hidden; }
+.glyph.big { width: 56px; height: 56px; margin-bottom: 14px; }
+label { display: block; font-size: 13px; color: var(--text-2); margin: 14px 0 6px 2px; }
+input { width: 100%; font: 17px var(--font); color: var(--text); background: var(--fill); border: 1px solid transparent; border-radius: var(--r-control);
+  padding: 11px 13px; outline: none; transition: border-color .15s, box-shadow .15s; }
+input:focus { border-color: var(--blue); box-shadow: 0 0 0 4px color-mix(in srgb, var(--blue) 22%, transparent); }
+button.primary { width: 100%; margin-top: 20px; padding: 13px; font: 600 16px var(--font); color: #fff; background: var(--blue); border: 0;
+  border-radius: 12px; cursor: pointer; transition: transform .15s var(--ease-spring), opacity .15s; }
+button.primary:active { transform: scale(.98); }
+button.primary:disabled { opacity: .5; cursor: default; }
+button.link { background: none; border: 0; color: var(--blue); font: inherit; cursor: pointer; padding: 10px 0 0; display: block; margin: 0 auto; }
+.qr { background: #fff; border-radius: 16px; padding: 14px; width: 248px; height: 248px; margin: 6px auto 16px; display: flex; align-items: center;
+  justify-content: center; box-shadow: var(--shadow); animation: pop .35s var(--ease-spring); }
+.qr img { width: 220px; height: 220px; image-rendering: pixelated; }
+.code { font: 600 30px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .12em; text-align: center; padding: 18px; margin: 6px 0 16px;
+  background: var(--group); border-radius: var(--r-card); user-select: all; animation: pop .35s var(--ease-spring); }
+.steps { margin: 0 0 6px; padding-left: 20px; color: var(--text-2); }
+.steps li { margin: 4px 0; }
+.wait { display: flex; align-items: center; gap: 10px; justify-content: center; color: var(--text-2); font-size: 14px; margin-top: 8px; }
+.spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--fill-strong); border-top-color: var(--blue); animation: spin .8s linear infinite; }
+.err { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); border-radius: var(--r-control); padding: 10px 12px; margin-top: 14px; font-size: 14px; }
+.done { text-align: center; padding: 10px 0 4px; }
+.done .check { width: 64px; height: 64px; border-radius: 50%; background: var(--green); display: inline-flex; align-items: center; justify-content: center;
+  margin-bottom: 14px; animation: pop .45s var(--ease-spring); }
+footer { margin-top: 20px; font-size: 12px; color: var(--text-2); text-align: center; }
+.back { display: block; background: none; border: 0; color: var(--blue); font: inherit; cursor: pointer; padding: 0; margin-bottom: 14px; }
+.acc { color: var(--green); font-size: 13px; }
+.phoneqr { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 16px; padding: 10px 12px; border: 0; border-radius: var(--r-card);
+  background: var(--group); color: inherit; font: inherit; text-align: left; cursor: zoom-in; }
+.phoneqr img { width: 64px; height: 64px; background: #fff; padding: 4px; border-radius: 8px; image-rendering: pixelated; flex: none; transition: width .25s var(--ease-out), height .25s var(--ease-out); }
+.phoneqr small { display: block; color: var(--text-2); font-size: 12px; }
+.phoneicon { font-size: 28px; width: 64px; text-align: center; flex: none; }
+.hint { display: block; color: var(--text-2); font-size: 12px; margin: -4px 0 6px; }
+.phoneqr.big { flex-direction: column; cursor: zoom-out; text-align: center; }
+.phoneqr.big img { width: 240px; height: 240px; padding: 10px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite">
+  <div class="brand"><div class="mark"><i style="background:#25D366"></i><i style="background:#E1306C"></i><i style="background:#2AABEE"></i><i style="background:#5865F2"></i></div><b>Mosaik</b><span id="expires"></span></div>
+  <div id="view"><div class="wait"><div class="spinner"></div></div></div>
+  <footer id="foot"></footer>
+</main>
+<script nonce="__NONCE__">
+"use strict";
+const LOGOS = __LOGOS__;
+const LANG = "__LANG__";
+const COLORS = { whatsapp: "#25D366", messenger: "#0084FF", instagram: "linear-gradient(45deg,#FEDA75,#FA7E1E,#D62976,#962FBF,#4F5BD5)", telegram: "#2AABEE",
+  discord: "#5865F2", snapchat: "#F7D300", tiktok: "#010101", signal: "#3A76F0" };
+const T = {
+  en: { optional: "optional", pasteCookies: "Sign in at {} in your usual browser, then open the developer tools (F12) → Application → Cookies and copy each value below. Those marked optional can stay empty.", phoneAsk: "Shows a QR code to scan. The page is then reachable on your Wi-Fi for 30 minutes.", phoneFail: "The phone page could not be opened (is this computer on Wi-Fi?).", yours: "Your accounts", yoursLead: "Click a network to connect an account. ✓ shows the accounts already connected.", another: "Connect another account", onPhone: "Open this page on your phone", phoneHint: "Same Wi-Fi: scan it with the camera. Click to enlarge.", backTerm: "When you are done, go back to the terminal and press Enter.", pick: "Connect an account", pickLead: "Choose the network to connect. Your session stays on the computer running Mosaik.", how: "How to sign in", recommended: "Recommended",
+    go: "Continue", scan: "Scan this code", code: "Type this code", waiting: "Waiting for your phone…", done: "Connected", doneLead: "You can close this page.",
+    again: "Try again", back: "Back", expired: "This link has expired", expiredLead: "Ask for a new connection link.", used: "This link was already used",
+    browser: "A window opened on the computer running Mosaik: sign in there, then come back here.", webOnly: "This sign-in needs a browser on the computer running Mosaik. Sign in there with: mosaik-mcp login", left: "Link valid for {} min",
+    foot: "Mosaik never sees your password: it is sent to the network only.", working: "Working…", connectTo: "Connect {}" },
+  fr: { optional: "facultatif", pasteCookies: "Connectez-vous sur {} dans votre navigateur habituel, puis ouvrez les outils de développement (F12) → Application → Cookies et copiez chaque valeur ci-dessous. Celles marquées facultatives peuvent rester vides.", phoneAsk: "Affiche un QR code à scanner. La page est alors accessible sur votre Wi-Fi pendant 30 minutes.", phoneFail: "La page pour le téléphone n'a pas pu s'ouvrir (cet ordinateur est-il sur le Wi-Fi ?).", yours: "Vos comptes", yoursLead: "Cliquez sur un réseau pour connecter un compte. ✓ montre les comptes déjà connectés.", another: "Connecter un autre compte", onPhone: "Ouvrir cette page sur votre téléphone", phoneHint: "Même Wi-Fi : scannez avec l'appareil photo. Cliquez pour agrandir.", backTerm: "Quand vous avez fini, revenez au terminal et appuyez sur Entrée.", pick: "Connecter un compte", pickLead: "Choisissez le réseau à connecter. Votre session reste sur l'ordinateur où tourne Mosaik.", how: "Comment se connecter", recommended: "Conseillé",
+    go: "Continuer", scan: "Scannez ce code", code: "Saisissez ce code", waiting: "En attente de votre téléphone…", done: "Connecté", doneLead: "Vous pouvez fermer cette page.",
+    again: "Réessayer", back: "Retour", expired: "Ce lien a expiré", expiredLead: "Demandez un nouveau lien de connexion.", used: "Ce lien a déjà servi",
+    browser: "Une fenêtre s'est ouverte sur l'ordinateur où tourne Mosaik : connectez-vous là, puis revenez ici.", webOnly: "Cette connexion demande un navigateur sur l'ordinateur où tourne Mosaik. Connectez-vous là avec : mosaik-mcp login", left: "Lien valable {} min",
+    foot: "Mosaik ne voit jamais votre mot de passe : il est envoyé au réseau seulement.", working: "Un instant…", connectTo: "Connecter {}" },
+  de: { optional: "optional", pasteCookies: "Melde dich auf {} in deinem gewohnten Browser an, öffne dann die Entwicklertools (F12) → Anwendung → Cookies und kopiere jeden Wert unten. Optionale dürfen leer bleiben.", phoneAsk: "Zeigt einen QR-Code zum Scannen. Die Seite ist dann 30 Minuten in deinem WLAN erreichbar.", phoneFail: "Die Telefonseite konnte nicht geöffnet werden (ist dieser Computer im WLAN?).", yours: "Deine Konten", yoursLead: "Klicke auf ein Netzwerk, um ein Konto zu verbinden. ✓ zeigt bereits verbundene Konten.", another: "Weiteres Konto verbinden", onPhone: "Diese Seite auf dem Telefon öffnen", phoneHint: "Gleiches WLAN: mit der Kamera scannen. Zum Vergrößern klicken.", backTerm: "Wenn du fertig bist, geh zurück ins Terminal und drücke Enter.", pick: "Konto verbinden", pickLead: "Wähle das Netzwerk. Deine Sitzung bleibt auf dem Computer, auf dem Mosaik läuft.", how: "Anmeldeart", recommended: "Empfohlen",
+    go: "Weiter", scan: "Scanne diesen Code", code: "Gib diesen Code ein", waiting: "Warte auf dein Telefon…", done: "Verbunden", doneLead: "Du kannst diese Seite schließen.",
+    again: "Erneut versuchen", back: "Zurück", expired: "Dieser Link ist abgelaufen", expiredLead: "Bitte um einen neuen Verbindungslink.", used: "Dieser Link wurde schon benutzt",
+    browser: "Auf dem Computer mit Mosaik hat sich ein Fenster geöffnet: melde dich dort an und komm dann zurück.", webOnly: "Diese Anmeldung braucht einen Browser auf dem Computer mit Mosaik: mosaik-mcp login", left: "Link gültig für {} Min.",
+    foot: "Mosaik sieht dein Passwort nie: es geht nur an das Netzwerk.", working: "Einen Moment…", connectTo: "{} verbinden" },
+  es: { optional: "opcional", pasteCookies: "Inicia sesión en {} en tu navegador habitual, abre las herramientas de desarrollo (F12) → Aplicación → Cookies y copia cada valor de abajo. Las opcionales pueden quedar vacías.", phoneAsk: "Muestra un código QR para escanear. La página queda accesible en tu Wi-Fi durante 30 minutos.", phoneFail: "No se pudo abrir la página del teléfono (¿está este ordenador en el Wi-Fi?).", yours: "Tus cuentas", yoursLead: "Haz clic en una red para conectar una cuenta. ✓ muestra las cuentas ya conectadas.", another: "Conectar otra cuenta", onPhone: "Abrir esta página en tu teléfono", phoneHint: "Misma Wi-Fi: escanéalo con la cámara. Haz clic para ampliar.", backTerm: "Cuando termines, vuelve al terminal y pulsa Intro.", pick: "Conectar una cuenta", pickLead: "Elige la red. Tu sesión se queda en el ordenador donde funciona Mosaik.", how: "Cómo iniciar sesión", recommended: "Recomendado",
+    go: "Continuar", scan: "Escanea este código", code: "Escribe este código", waiting: "Esperando a tu teléfono…", done: "Conectado", doneLead: "Puedes cerrar esta página.",
+    again: "Reintentar", back: "Atrás", expired: "Este enlace ha caducado", expiredLead: "Pide un nuevo enlace de conexión.", used: "Este enlace ya se usó",
+    browser: "Se abrió una ventana en el ordenador donde funciona Mosaik: inicia sesión allí y vuelve aquí.", webOnly: "Este inicio de sesión necesita un navegador en el ordenador de Mosaik: mosaik-mcp login", left: "Enlace válido {} min",
+    foot: "Mosaik nunca ve tu contraseña: solo se envía a la red.", working: "Un momento…", connectTo: "Conectar {}" },
+  it: { optional: "facoltativo", pasteCookies: "Accedi su {} nel tuo browser abituale, poi apri gli strumenti per sviluppatori (F12) → Applicazione → Cookie e copia ogni valore qui sotto. Quelli facoltativi possono restare vuoti.", phoneAsk: "Mostra un codice QR da scansionare. La pagina è poi raggiungibile sul tuo Wi-Fi per 30 minuti.", phoneFail: "Non è stato possibile aprire la pagina per il telefono (questo computer è sul Wi-Fi?).", yours: "I tuoi account", yoursLead: "Clicca su una rete per collegare un account. ✓ indica gli account già collegati.", another: "Collega un altro account", onPhone: "Apri questa pagina sul telefono", phoneHint: "Stessa Wi-Fi: inquadralo con la fotocamera. Clicca per ingrandire.", backTerm: "Quando hai finito, torna al terminale e premi Invio.", pick: "Collega un account", pickLead: "Scegli la rete. La sessione resta sul computer dove gira Mosaik.", how: "Come accedere", recommended: "Consigliato",
+    go: "Continua", scan: "Scansiona questo codice", code: "Digita questo codice", waiting: "In attesa del telefono…", done: "Collegato", doneLead: "Puoi chiudere questa pagina.",
+    again: "Riprova", back: "Indietro", expired: "Questo link è scaduto", expiredLead: "Chiedi un nuovo link di collegamento.", used: "Questo link è già stato usato",
+    browser: "Si è aperta una finestra sul computer dove gira Mosaik: accedi lì, poi torna qui.", webOnly: "Questo accesso richiede un browser sul computer di Mosaik: mosaik-mcp login", left: "Link valido {} min",
+    foot: "Mosaik non vede mai la tua password: va solo alla rete.", working: "Un attimo…", connectTo: "Collega {}" },
+  pt: { optional: "opcional", pasteCookies: "Inicie sessão em {} no seu navegador habitual, abra as ferramentas de programador (F12) → Aplicação → Cookies e copie cada valor abaixo. Os opcionais podem ficar vazios.", phoneAsk: "Mostra um código QR para ler. A página fica acessível no seu Wi-Fi durante 30 minutos.", phoneFail: "Não foi possível abrir a página do telemóvel (este computador está no Wi-Fi?).", yours: "As suas contas", yoursLead: "Clique numa rede para conectar uma conta. ✓ mostra as contas já conectadas.", another: "Conectar outra conta", onPhone: "Abrir esta página no telefone", phoneHint: "Mesma Wi-Fi: leia com a câmera. Clique para ampliar.", backTerm: "Quando terminar, volte ao terminal e pressione Enter.", pick: "Conectar uma conta", pickLead: "Escolha a rede. Sua sessão fica no computador onde o Mosaik roda.", how: "Como entrar", recommended: "Recomendado",
+    go: "Continuar", scan: "Escaneie este código", code: "Digite este código", waiting: "Aguardando seu telefone…", done: "Conectado", doneLead: "Você pode fechar esta página.",
+    again: "Tentar de novo", back: "Voltar", expired: "Este link expirou", expiredLead: "Peça um novo link de conexão.", used: "Este link já foi usado",
+    browser: "Uma janela abriu no computador onde o Mosaik roda: entre lá e volte aqui.", webOnly: "Este acesso precisa de um navegador no computador do Mosaik: mosaik-mcp login", left: "Link válido por {} min",
+    foot: "O Mosaik nunca vê sua senha: ela vai só para a rede.", working: "Um momento…", connectTo: "Conectar {}" },
+};
+const t = (k, v) => ((T[LANG] || T.en)[k] || T.en[k]).replace("{}", v ?? "");
+const base = location.pathname.replace(/\/+$/, "");
+const view = document.getElementById("view");
+let info = null, session = null, version = 0, alive = true;
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f);
+    else if (k === "style") e.style.cssText = v;
+    else if (v !== undefined && v !== null && v !== false) e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(Infinity)) if (k !== null && k !== undefined && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+const NS = "http://www.w3.org/2000/svg";
+function svg(size, box, paths) {
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("width", size); s.setAttribute("height", size); s.setAttribute("viewBox", box);
+  for (const [d, fill, extra] of paths) { const p = document.createElementNS(NS, "path"); p.setAttribute("d", d); p.setAttribute("fill", fill);
+    for (const [k, v] of Object.entries(extra || {})) p.setAttribute(k, v); s.append(p); }
+  return s;
+}
+function glyph(net, big) {
+  const g = el("span", { class: big ? "glyph big" : "glyph", style: `background:${COLORS[net] || "#8e8e93"}`, "aria-hidden": "true" });
+  const size = big ? 56 : 34;
+  if (net === "snapchat") g.append(svg(size * .94, "0 0 512 512", [[LOGOS._ghost, "#fff", { stroke: "#000", "stroke-width": Math.max(14, 512 / (size * .94)), "stroke-linejoin": "round", "paint-order": "fill" }]]));
+  else if (net === "tiktok") g.append(svg(size * .62, "-1 -1 26 26", [[LOGOS.tiktok, "#25F4EE", { transform: "translate(-1.1 -1.1)" }], [LOGOS.tiktok, "#FE2C55", { transform: "translate(1.1 1.1)" }], [LOGOS.tiktok, "#fff"]]));
+  else if (LOGOS[net]) g.append(svg(size * .62, "0 0 24 24", [[LOGOS[net], "#fff"]]));
+  return g;
+}
+function show(...nodes) { view.replaceChildren(...nodes.filter((x) => x !== null && x !== undefined && x !== false)); const f = view.querySelector("input"); if (f) f.focus(); }
+function errorBox(msg) { return el("div", { class: "err", role: "alert" }, msg); }
+async function api(path, body) {
+  const r = await fetch(base + path, body === undefined ? { cache: "no-store" } : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 410) { gone(j.reason); throw new Error("gone"); }
+  if (!r.ok) throw new Error((j.error && j.error.message) || `HTTP ${r.status}`);
+  return j;
+}
+function gone(reason) {
+  alive = false;
+  show(el("h1", {}, reason === "used" ? t("used") : t("expired")), el("p", { class: "lead" }, t("expiredLead")));
+  document.getElementById("expires").textContent = "";
+}
+
+function pickNetwork() {
+  session = null;
+  const nets = info.networks;
+  if (nets.length === 1) return pickMethod(nets[0], false);
+  // The user's own page: the accounts already connected under each network.
+  const accounts = (n) => (n.accounts || []).length ? el("small", { class: "acc" }, "✓ " + n.accounts.map((a) => a.name).join(", ")) : null;
+  show(el("h1", {}, info.owner ? t("yours") : t("pick")), el("p", { class: "lead" }, info.owner ? t("yoursLead") : t("pickLead")),
+    el("div", { class: "list" }, nets.map((n) => el("button", { class: "row", on: { click: () => pickMethod(n, true) } }, glyph(n.network), el("span", { class: "t" }, el("b", {}, n.name), accounts(n)), el("span", { class: "chev" }, "›")))),
+    info.owner ? el("p", { class: "lead", style: "margin:16px 0 0;font-size:13px" }, t("backTerm")) : null, phoneBox);
+}
+// The same page on the phone (same Wi-Fi): asked for with a click (only then is the page served
+// on the local network), then a small QR code, bigger on a click.
+let phoneBox = null;
+function phone() {
+  if (!info.phone) return;
+  const ask = async () => {
+    phoneBox.disabled = true;
+    try {
+      const p = await api("/phone", {});
+      if (!p.qr) throw new Error(t("phoneFail"));
+      const qr = el("button", { class: "phoneqr", on: { click: () => qr.classList.toggle("big") } },
+        el("img", { src: "data:image/png;base64," + p.qr, alt: t("onPhone") }), el("span", {}, el("b", {}, t("onPhone")), el("small", {}, t("phoneHint"))));
+      phoneBox.replaceWith(qr);
+      phoneBox = qr;
+    } catch (e) {
+      phoneBox.disabled = false;
+      phoneBox.querySelector("small").textContent = e.message === "gone" ? "" : t("phoneFail");
+    }
+  };
+  phoneBox = el("button", { class: "phoneqr", on: { click: ask } }, el("span", { class: "phoneicon" }, "📱"), el("span", {}, el("b", {}, t("onPhone")), el("small", {}, t("phoneAsk"))));
+}
+// The user's own list follows what is connected elsewhere (the phone, the terminal).
+setInterval(async () => {
+  if (!alive || session || !info.owner || !view.querySelector(".list")) return;
+  try {
+    const fresh = await api("/info");
+    if (JSON.stringify(fresh.networks) !== JSON.stringify(info.networks)) { info = fresh; pickNetwork(); }
+  } catch (e) {}
+}, 5000);
+// Back from a network: its methods, or the list when it has only one (else it would start again).
+function backFrom(n, canBack) { return canBack && (n.methods || []).length <= 1 ? pickNetwork() : pickMethod(n, canBack); }
+function pickMethod(n, canBack) {
+  const methods = (n.methods || []).slice().sort((a, b) => (b.recommended === true) - (a.recommended === true));
+  if (methods.length <= 1) return start(n, methods[0] && methods[0].method, canBack);
+  show(canBack ? el("button", { class: "back", on: { click: pickNetwork } }, "‹ " + t("back")) : null,
+    glyph(n.network, true), el("h1", {}, t("connectTo", n.name)), el("p", { class: "lead" }, t("how")),
+    el("div", { class: "list" }, methods.map((m) => el("button", { class: "row", on: { click: () => start(n, m.method, true) } },
+      el("span", { class: "t" }, el("b", {}, m.name, m.recommended ? el("span", { class: "tag" }, t("recommended")) : null), m.how ? el("small", {}, m.how) : null), el("span", { class: "chev" }, "›")))));
+}
+async function start(n, method, canBack) {
+  show(glyph(n.network, true), el("h1", {}, t("connectTo", n.name)), el("div", { class: "wait" }, el("div", { class: "spinner" }), t("working")));
+  try { render(await api("/start", { network: n.network, method }), n, canBack); }
+  catch (e) { if (e.message !== "gone") show(glyph(n.network, true), el("h1", {}, t("connectTo", n.name)), errorBox(e.message), el("button", { class: "primary", on: { click: () => backFrom(n, canBack) } }, t("again"))); }
+}
+
+function render(s, n, canBack) {
+  session = s.session_id; version = s.version || 0;
+  const head = [glyph(n.network, true), el("h1", {}, t("connectTo", n.name))];
+  const retry = el("button", { class: "link", on: { click: () => { cancel(); backFrom(n, canBack); } } }, t("back"));
+  if (s.done && !s.error) {
+    const check = el("div", { class: "check" }, svg(30, "0 0 24 24", [["M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z", "#fff"]]));
+    // The user's own page goes on: another account, the list updated.
+    if (info.owner) return show(el("div", { class: "done" }, check, el("h1", {}, t("done")), el("p", { class: "lead" }, n.name + (s.account ? " · " + s.account : ""))),
+      el("button", { class: "primary", on: { click: async () => { try { info = await api("/info"); } catch (e) {} pickNetwork(); } } }, t("another")));
+    alive = false;
+    document.getElementById("expires").textContent = "";
+    return show(el("div", { class: "done" }, check, el("h1", {}, t("done")), el("p", { class: "lead" }, t("doneLead"))));
+  }
+  if (s.error && s.step !== "user_input") return show(...head, errorBox(s.error), el("button", { class: "primary", on: { click: () => backFrom(n, canBack) } }, t("again")));
+  if (s.step === "user_input") {
+    const inputs = (s.fields || []).map((f) => {
+      const password = /password/i.test((f.type || "") + (f.id || ""));
+      const secret = f.secret || password || /token|secret|cookie/i.test(f.type || "");
+      // An email field that also takes a phone number (Discord) stays plain text.
+      const kind = /phone/i.test(f.type || "") ? "tel" : secret ? "password" : "text";
+      const email = /email/i.test(f.type || "");
+      const code = /otp|2fa|sms|^code$/i.test(f.type || "") || /^(code|otp|2fa)$/i.test(f.id || "");
+      return [el("label", { for: "f-" + f.id }, (f.name || f.id) + (f.required === false ? " (" + t("optional") + ")" : "")),
+        f.description ? el("small", { class: "hint" }, f.description) : null,
+        el("input", { id: "f-" + f.id, name: f.id, type: kind, autocomplete: password ? "current-password" : code ? "one-time-code" : kind === "tel" ? "tel" : email ? "username" : "off", inputmode: code ? "numeric" : email ? "email" : undefined, required: f.required !== false, spellcheck: "false", autocapitalize: "off" })];
+    });
+    const button = el("button", { class: "primary", type: "submit" }, t("go"));
+    const form = el("form", { on: { submit: async (e) => {
+      e.preventDefault(); button.disabled = true; button.textContent = t("working");
+      const values = Object.fromEntries([...form.querySelectorAll("input")].map((i) => [i.name, i.value]));
+      try { render(await api("/continue", { session_id: session, values }), n, canBack); }
+      catch (err) { if (err.message !== "gone") { button.disabled = false; button.textContent = t("go"); form.querySelector(".err")?.remove(); form.append(errorBox(err.message)); } }
+    } } }, s.instructions ? el("p", { class: "lead" }, s.instructions) : null, inputs, s.error ? errorBox(s.error) : null, button);
+    return show(...head, form, retry);
+  }
+  if (s.step === "display_and_wait") {
+    const d = s.display || {};
+    const body = s.qr ? [el("p", { class: "lead" }, s.instructions || t("scan")), el("div", { class: "qr" }, el("img", { src: "data:image/png;base64," + s.qr, alt: t("scan") }))]
+      : d.type === "code" ? [el("p", { class: "lead" }, s.instructions || t("code")), el("div", { class: "code" }, d.data || "")]
+      : [s.instructions ? el("p", { class: "lead" }, s.instructions) : null];
+    show(...head, ...body, el("div", { class: "wait" }, el("div", { class: "spinner" }), t("waiting")), retry);
+    return follow(n, canBack);
+  }
+  if (s.step === "cookies") {
+    // No window could open on the computer: nothing here can move it on, so no waiting.
+    // No window here: the session copied from the user's own browser, pasted in this form.
+    if (!s.browser_open) return render({ ...s, step: "user_input", instructions: t("pasteCookies", (s.web && s.web.url) || n.name),
+      fields: (s.fields || []).map((f) => ({ ...f, secret: true })) }, n, canBack);
+    show(...head, el("p", { class: "lead" }, t("browser")), el("div", { class: "wait" }, el("div", { class: "spinner" }), t("waiting")), retry);
+    return follow(n, canBack);
+  }
+  show(...head, el("p", { class: "lead" }, s.instructions || ""), el("div", { class: "wait" }, el("div", { class: "spinner" }), t("waiting")));
+  follow(n, canBack);
+}
+async function follow(n, canBack) {
+  const mine = session;
+  let failures = 0;
+  while (alive && session === mine) {
+    try {
+      const s = await api(`/status?session_id=${encodeURIComponent(mine)}&version=${version}&wait_seconds=25`);
+      failures = 0;
+      if (session !== mine) return;
+      if (s.version !== version || s.done) return render(s, n, canBack);
+    } catch (e) {
+      if (e.message === "gone") return;
+      // A few network hiccups are waited out; then the error is shown, with a way to start again.
+      if (++failures >= 5 || !/fetch|network|load/i.test(e.message)) {
+        if (session !== mine) return;
+        session = null;
+        return show(errorBox(e.message), el("button", { class: "link", on: { click: () => backFrom(n, canBack) } }, t("back")));
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+}
+function cancel() { if (session) { const s = session; session = null; api("/cancel", { session_id: s }).catch(() => {}); } }
+
+(async () => {
+  document.getElementById("foot").textContent = t("foot");
+  try { info = await api("/info"); } catch (e) { if (e.message !== "gone") show(errorBox(e.message)); return; }
+  const tick = () => { const m = Math.max(0, Math.ceil((info.expires_at - Date.now()) / 60000)); document.getElementById("expires").textContent = alive ? t("left", m) : ""; if (m === 0 && alive) gone("expired"); };
+  tick(); setInterval(tick, 15000);
+  phone();
+  if (alive) pickNetwork();
+})();
+</script>
+</body>
+</html>

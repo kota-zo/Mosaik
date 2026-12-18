@@ -86,6 +86,8 @@ struct Inner {
     /// Non-encrypted chats whose older page was asked, with the time it goes back from:
     /// messages before it are history (no notification), not new ones.
     older_anchor: HashMap<i64, i64>,
+    /// The backup's chats looked at in this run (at the first connection of the encrypted chats).
+    backfilled: bool,
 }
 
 #[derive(Clone)]
@@ -656,7 +658,14 @@ impl Msgr {
                 return false;
             }
             match ev {
-                e2ee::Event::Connected { wa_device_id } => log::info!("messenger e2ee: connected as device {wa_device_id}"),
+                e2ee::Event::Connected { wa_device_id } => {
+                    log::info!("messenger e2ee: connected as device {wa_device_id}");
+                    // In the backup already: the chats whose history wasn't read yet (one that
+                    // failed last time, a new one), once per run.
+                    if self.history_device().is_some() && !std::mem::replace(&mut self.lock().backfilled, true) {
+                        self.spawn_history_backfill();
+                    }
+                }
                 e2ee::Event::Message(m) => self.apply_e2ee_message(m),
                 e2ee::Event::Undecryptable { id, chat, sender_fbid, .. } => {
                     let room = self.room_of_chat(&chat);
@@ -955,7 +964,7 @@ impl Msgr {
         let my_id: i64 = me.parse().unwrap_or(0);
         let members = ls.participants(t.thread_key);
         let peer = members.iter().find(|p| p.contact_id != my_id && p.contact_id != 0).map(|p| p.contact_id.to_string()).unwrap_or_default();
-        let meta = json!({ "t": t.thread_type, "peer": peer }).to_string();
+        let meta = json!({ "t": t.thread_type, "peer": peer, "g": t.sync_group }).to_string();
         self.set(&format!("thread.{}", t.thread_key), &meta);
         let dm = !t.is_group();
         let name = ls.display_name(t.thread_key).unwrap_or_default();
@@ -997,6 +1006,9 @@ impl Msgr {
         if live {
             self.live_thread_read(&room, t);
         }
+        // Muted on another device, or no longer (its end, or -1 for good).
+        // (As a list: a thread row that says the same again changes nothing set here.)
+        self.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { muted_until: Some(t.mute_until_ms), ..Default::default() }, false);
         if t.unread() && !live {
             let _ = self.inbox.db().execute(
                 "UPDATE room SET unread=MAX(unread, 1) WHERE room_id=?1 AND read_upto_ts < ?2",
@@ -1694,6 +1706,25 @@ impl Msgr {
 
     /// Marks a chat read on Messenger: the encrypted messages received since the last time,
     /// and the thread's read mark.
+    /// Muted, archived or marked unread here: in Messenger too (its chat list's tasks).
+    pub async fn push_state(&self, portal: &str, s: crate::inbox::NetChatState) {
+        let Ok(key) = portal.parse::<i64>() else { return };
+        let Ok(ls) = self.ls() else { return };
+        if let Some(until) = s.muted_until
+            && let Err(e) = ls.mute_thread(key, until).await {
+                log::info!("messenger mute: {e}");
+            }
+        let known_group = self.get(&format!("thread.{key}")).and_then(|m| serde_json::from_str::<Value>(&m).ok()).and_then(|m| m["g"].as_i64());
+        if let Some(on) = s.archived
+            && let Err(e) = ls.archive_thread(key, on, known_group).await {
+                log::info!("messenger archive: {e}");
+            }
+        if s.unread_mark == Some(true)
+            && let Err(e) = ls.mark_unread(key).await {
+                log::info!("messenger unread mark: {e}");
+            }
+    }
+
     pub async fn mark_read(&self, room: &str, portal: &str) {
         let since: i64 = self.get(&format!("readts.{room}")).and_then(|s| s.parse().ok()).unwrap_or(0);
         let rows: Vec<(String, String, i64)> = {

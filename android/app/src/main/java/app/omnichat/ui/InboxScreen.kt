@@ -822,13 +822,13 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
             },
         ) { pad ->
             val shortcutKey = remember(all, showSnapsInAll, hiddenFromAll) {
-                all.orEmpty().filter { it.network !in hiddenFromAll && it.shownInAll(showSnapsInAll) && !it.archived && it.name.isNotBlank() }.take(4).joinToString("\n") { it.id + "\t" + it.name }
+                all.orEmpty().filter { it.network !in hiddenFromAll && it.shownInAll(showSnapsInAll) && !it.archived && it.name.isNotBlank() }.take(4).joinToString("\n") { it.id + "\t" + it.name + "\t" + it.avatar }
             }
             LaunchedEffect(shortcutKey) {
                 val list = all
                 if (shortcutKey.isEmpty() || list.isNullOrEmpty()) return@LaunchedEffect
                 delay(1500)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { DirectShare.publishShortcuts(context, list) }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { DirectShare.publishShortcuts(context, repo, list) }
             }
             // What is likely to be opened next is read ahead (messages, then media, within a budget).
             LaunchedEffect(all) { all?.let { list -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Preloader.plan(context, repo, list) } } }

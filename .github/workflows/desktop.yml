@@ -68,6 +68,13 @@ jobs:
           [ -e "$py/python3.exe" ] || cp "$py/python.exe" "$py/python3.exe"
           choco install -y --no-progress nasm
           echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+          # libsqlite3-sys's build stops on a Windows host without OpenSSL, even though SQLCipher
+          # uses the engine's own crypto (.cargo/config.toml): OpenSSL is only there for that
+          # check; nothing links against it.
+          choco install -y --no-progress openssl
+          for d in "C:\Program Files\OpenSSL-Win64" "C:\Program Files\OpenSSL"; do
+            if [ -d "$d/include" ]; then echo "OPENSSL_DIR=$d" >> "$GITHUB_ENV"; echo "found $d"; break; fi
+          done
 
       - name: Rust
         run: |

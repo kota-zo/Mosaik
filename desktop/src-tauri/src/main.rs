@@ -173,7 +173,27 @@ fn private_data_dir(app: &tauri::AppHandle) {
     let _ = app;
 }
 
+/// `mosaik mcp …` at the terminal: mosaik-mcp's commands (another program), never the app.
+/// Run when it is installed; else how to get it.
+fn mcp_command() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) != Some("mcp") {
+        return;
+    }
+    let rest = &args[1..];
+    let run = |cmd: &str, pre: &[&str]| std::process::Command::new(cmd).args(pre).args(rest).status();
+    let status = run("mosaik-mcp", &[]).or_else(|_| run(if cfg!(windows) { "npx.cmd" } else { "npx" }, &["-y", "mosaik-mcp"]));
+    match status {
+        Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+        Err(_) => {
+            eprintln!("mosaik mcp: the commands for AI agents are in mosaik-mcp (npx mosaik-mcp setup, with Node.js): https://github.com/kota-zo/Mosaik");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn main() {
+    mcp_command();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,omnicore=info")).init();
 
     tauri::Builder::default()

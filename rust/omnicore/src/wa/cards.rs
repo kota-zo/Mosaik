@@ -197,6 +197,22 @@ fn ms(t: i64) -> i64 {
     if t > 0 && t < 100_000_000_000 { t * 1000 } else { t }
 }
 
+/// An event as the app shows it, from what is sent (name, description, times in ms, place).
+pub(crate) fn event_content(name: &str, description: &str, start_ms: i64, end_ms: i64, place: &str, call: bool) -> Value {
+    let mut e = wa::message::EventMessage::default();
+    e.name = Some(name.trim().to_string());
+    e.description = (!description.trim().is_empty()).then(|| description.trim().to_string());
+    e.start_time = (start_ms > 0).then_some(start_ms / 1000);
+    e.end_time = (end_ms > 0).then_some(end_ms / 1000);
+    if !place.trim().is_empty() {
+        let mut l = wa::message::LocationMessage::default();
+        l.name = Some(place.trim().to_string());
+        e.location = l.into();
+    }
+    e.is_schedule_call = Some(call);
+    event(&e)
+}
+
 fn event(e: &wa::message::EventMessage) -> Value {
     let name = e.name.clone().unwrap_or_default();
     let description = e.description.clone().unwrap_or_default();
@@ -291,7 +307,7 @@ fn business(base: &wa::Message) -> Option<Value> {
     } else if let Some(i) = base.interactive_message.as_option() {
         interactive(i)
     } else if let Some(r) = base.buttons_response_message.as_option() {
-        use wa::__buffa::oneof::message::buttons_response_message::Response;
+        use wa::message::buttons_response_message::Response;
         match &r.response {
             Some(Response::SelectedDisplayText(t)) => Some(t.clone()),
             _ => r.selected_button_id.clone(),
@@ -309,13 +325,21 @@ fn business(base: &wa::Message) -> Option<Value> {
         return None;
     };
     Some(match text.filter(|t| !t.trim().is_empty()) {
-        Some(t) => json!({ "msgtype": "m.text", "body": t, "com.omnichat.wa_business": true }),
+        Some(t) => {
+            let mut c = json!({ "msgtype": "m.text", "body": t, "com.omnichat.wa_business": true });
+            // What can be answered from here (answers.rs).
+            let answers = super::answers::answers(base);
+            if !answers.is_empty() {
+                c["com.omnichat.wa_answers"] = json!(answers);
+            }
+            c
+        }
         None => json!({ "msgtype": "m.notice", "body": "Message not supported here yet: open WhatsApp to see it.", "com.omnichat.unsupported": true }),
     })
 }
 
 fn buttons(b: &wa::message::ButtonsMessage) -> Option<String> {
-    use wa::__buffa::oneof::message::buttons_message::Header;
+    use wa::message::buttons_message::Header;
     let mut l = Lines::default();
     match &b.header {
         Some(Header::Text(t)) => l.add(Some(t)),
@@ -355,7 +379,7 @@ fn list(m: &wa::message::ListMessage) -> Option<String> {
 }
 
 fn template(t: &wa::message::TemplateMessage) -> Option<String> {
-    use wa::__buffa::oneof::message::template_message::Format;
+    use wa::message::template_message::Format;
     match &t.format {
         Some(Format::HydratedFourRowTemplate(h)) => hydrated(h),
         Some(Format::InteractiveMessageTemplate(i)) => interactive(i),
@@ -364,7 +388,7 @@ fn template(t: &wa::message::TemplateMessage) -> Option<String> {
             l.add(f.content.as_option().and_then(hsm_text).as_deref());
             l.add(f.footer.as_option().and_then(hsm_text).as_deref());
             for b in &f.buttons {
-                use wa::__buffa::oneof::template_button::Button;
+                use wa::template_button::Button;
                 let (label, target) = match &b.button {
                     Some(Button::QuickReplyButton(q)) => (q.display_text.as_option().and_then(hsm_text), None),
                     Some(Button::UrlButton(u)) => (u.display_text.as_option().and_then(hsm_text), u.url.as_option().and_then(hsm_text)),
@@ -390,8 +414,8 @@ fn hsm_text(h: &wa::message::HighlyStructuredMessage) -> Option<String> {
 }
 
 fn hydrated(h: &wa::message::template_message::HydratedFourRowTemplate) -> Option<String> {
-    use wa::__buffa::oneof::hydrated_template_button::HydratedButton;
-    use wa::__buffa::oneof::message::template_message::hydrated_four_row_template::Title;
+    use wa::hydrated_template_button::HydratedButton;
+    use wa::message::template_message::hydrated_four_row_template::Title;
     let mut l = Lines::default();
     match &h.title {
         Some(Title::HydratedTitleText(t)) => l.add(Some(t)),
@@ -415,7 +439,7 @@ fn hydrated(h: &wa::message::template_message::HydratedFourRowTemplate) -> Optio
 }
 
 fn interactive(i: &wa::message::InteractiveMessage) -> Option<String> {
-    use wa::__buffa::oneof::message::interactive_message::InteractiveMessage as Kind;
+    use wa::message::interactive_message::InteractiveMessage as Kind;
     let mut l = Lines::default();
     if let Some(h) = i.header.as_option() {
         l.add(h.title.as_deref());
@@ -600,7 +624,7 @@ mod tests {
     fn buttons_and_lists_read_as_text() {
         use wa::message::buttons_message::{Button, button::ButtonText, button::NativeFlowInfo};
         let mut b = wa::message::ButtonsMessage::default();
-        b.header = Some(wa::__buffa::oneof::message::buttons_message::Header::Text("Order #12".into()));
+        b.header = Some(wa::message::buttons_message::Header::Text("Order #12".into()));
         b.content_text = Some("Your order is ready".into());
         b.footer_text = Some("Shop".into());
         let mut yes = Button::default();
@@ -645,10 +669,10 @@ mod tests {
 
     #[test]
     fn templates_and_interactive_read_as_text() {
-        use wa::__buffa::oneof::hydrated_template_button::HydratedButton;
+        use wa::hydrated_template_button::HydratedButton;
         use wa::hydrated_template_button::{HydratedCallButton, HydratedURLButton};
         let mut h = wa::message::template_message::HydratedFourRowTemplate::default();
-        h.title = Some(wa::__buffa::oneof::message::template_message::hydrated_four_row_template::Title::HydratedTitleText("Hello".into()));
+        h.title = Some(wa::message::template_message::hydrated_four_row_template::Title::HydratedTitleText("Hello".into()));
         h.hydrated_content_text = Some("Your code is 1234".into());
         let mut url = HydratedURLButton::default();
         url.display_text = Some("Open".into());
@@ -662,7 +686,7 @@ mod tests {
         b2.hydrated_button = Some(HydratedButton::CallButton(Box::new(call)));
         h.hydrated_buttons = vec![b1, b2];
         let mut t = wa::message::TemplateMessage::default();
-        t.format = Some(wa::__buffa::oneof::message::template_message::Format::HydratedFourRowTemplate(Box::new(h)));
+        t.format = Some(wa::message::template_message::Format::HydratedFourRowTemplate(Box::new(h)));
         let mut m = wa::Message::default();
         m.template_message = t.into();
         assert_eq!(content(&m, &no_save).unwrap()["body"], "Hello\nYour code is 1234\n▸ Open: https://example.org\n▸ Call us: +41000000000");
@@ -677,7 +701,7 @@ mod tests {
         nb.button_params_json = Some(r#"{"display_text":"Copy code","copy_code":"XY12"}"#.into());
         let mut nf = NativeFlowMessage::default();
         nf.buttons = vec![nb];
-        i.interactive_message = Some(wa::__buffa::oneof::message::interactive_message::InteractiveMessage::NativeFlowMessage(Box::new(nf)));
+        i.interactive_message = Some(wa::message::interactive_message::InteractiveMessage::NativeFlowMessage(Box::new(nf)));
         let mut m = wa::Message::default();
         m.interactive_message = i.into();
         assert_eq!(content(&m, &no_save).unwrap()["body"], "Pay your bill\n▸ Copy code: XY12");

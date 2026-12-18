@@ -256,6 +256,11 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// The chat a message is in ("" when it isn't kept here).
+    pub fn event_room(&self, event_id: String) -> String {
+        self.inbox.db().query_row("SELECT room_id FROM event WHERE event_id = ?", [&event_id], |r| r.get(0)).optional().ok().flatten().unwrap_or_default()
+    }
+
     /// Forgets every transcript.
     pub fn forget_transcripts(&self) -> R<()> {
         self.inbox.db().execute("DELETE FROM transcript", [])?;

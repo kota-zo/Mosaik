@@ -347,6 +347,8 @@ impl Engine {
             // -1: not said, so the app shows the Reels tab anyway.
             "reels": u.get("total_clips_count").and_then(Value::as_i64).unwrap_or(-1),
         });
+        // Whether the user can write to them (the profile's "Message" button).
+        out["can_message"] = json!(ig::can_message(&u).unwrap_or(true));
         if !external.is_empty() {
             out["external_url"] = json!(external);
         }
@@ -955,8 +957,15 @@ impl Engine {
 
     // ---- Pinned messages ----
 
+    /// Pins or unpins a message for everyone (Instagram, and WhatsApp for 7 days).
     pub fn instagram_pin_message(&self, room_id: String, event_id: String, pin: bool) -> R<()> {
         let (network, _, portal) = self.portal(&room_id)?;
+        if network == "whatsapp" {
+            let (_, remote, sender) = self.inbox.remote_of(&event_id).ok_or_else(|| EngineError::msg("message not found"))?;
+            let mine: bool = self.inbox.db().query_row("SELECT sender=? FROM event WHERE event_id=?", rusqlite::params![crate::inbox::ME, event_id], |r| r.get(0)).unwrap_or(false);
+            let wa = self.wa_of(&room_id);
+            return self.rt.block_on(async move { wa.pin_message(&room_id, &portal, &remote, &sender, mine, pin, 7).await });
+        }
         if network != "instagram" {
             return Err(EngineError::msg("not an Instagram chat"));
         }
@@ -968,6 +977,11 @@ impl Engine {
     /// Event IDs of the chat's pinned messages, newest pin first (those the app has).
     pub fn instagram_pinned(&self, room_id: String) -> R<String> {
         let (network, _, portal) = self.portal(&room_id)?;
+        if network == "whatsapp" {
+            let ids = self.wa_of(&room_id).pinned(&room_id);
+            let out: Vec<String> = ids.iter().filter_map(|id| self.inbox.event_of(&room_id, id)).collect();
+            return Ok(json!(out).to_string());
+        }
         if network != "instagram" {
             return Err(EngineError::msg("not an Instagram chat"));
         }

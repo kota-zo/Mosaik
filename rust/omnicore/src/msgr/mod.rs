@@ -960,6 +960,37 @@ impl Messenger {
         self.tasks(vec![("146", thread_key.to_string(), p)]).await
     }
 
+    /// Mutes a chat (task 144, as messenger.com sends it): `until_ms` 0 unmutes, -1 mutes for
+    /// good, else when the mute ends.
+    pub async fn mute_thread(&self, thread_key: i64, until_ms: i64) -> R<()> {
+        let p = json!({ "thread_key": thread_key, "mailbox_type": 0, "mute_expire_time_ms": until_ms, "sync_group": self.sync_group(thread_key) });
+        self.tasks(vec![("144", thread_key.to_string(), p)]).await
+    }
+
+    /// Archives a chat (task 146, remove type 1) or brings it back (task 242, queue
+    /// `unarchive_thread`), as messenger.com does (captured 9 Dec. 2026).
+    pub async fn archive_thread(&self, thread_key: i64, on: bool, known_group: Option<i64>) -> R<()> {
+        // An archived chat leaves the list loaded here: its sync group as it was kept.
+        let group = self.thread(thread_key).and_then(|t| t.sync_group).filter(|g| *g > 0).or(known_group).unwrap_or(1);
+        if on {
+            let p = json!({ "thread_key": thread_key, "remove_type": 1, "sync_group": group, "offline_threading_id": "" });
+            self.tasks(vec![("146", thread_key.to_string(), p)]).await
+        } else {
+            let p = json!({ "thread_id": thread_key, "sync_group": group });
+            self.tasks(vec![("242", "unarchive_thread".into(), p)]).await
+        }
+    }
+
+    /// "Mark as unread" (task 49): the chat's read mark moved just before its last message.
+    pub async fn mark_unread(&self, thread_key: i64) -> R<()> {
+        let last = self.thread(thread_key).map(|t| t.last_activity_ms).unwrap_or(0);
+        if last <= 0 {
+            return Err("unknown chat".into());
+        }
+        let p = json!({ "thread_key": thread_key, "last_read_watermark_timestamp_ms": last - 1, "sync_group": self.sync_group(thread_key), "offline_threading_id": null });
+        self.tasks(vec![("49", thread_key.to_string(), p)]).await
+    }
+
     /// Blocks or unblocks someone on Messenger (task 334; action 1 blocks, 0 unblocks).
     pub async fn set_blocked(&self, contact_id: i64, block: bool) -> R<()> {
         let p = json!({ "blockee_id": contact_id, "request_id": uuid4(), "is_messenger_note_block": false, "user_block_action": i64::from(block) });

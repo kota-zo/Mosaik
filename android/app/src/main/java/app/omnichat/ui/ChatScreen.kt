@@ -106,6 +106,10 @@ import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Poll
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.LocationOff
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -148,6 +152,7 @@ import app.omnichat.Prefs
 import app.omnichat.Notifier
 import app.omnichat.OmniApp
 import app.omnichat.Repo
+import app.omnichat.LiveShare
 import app.omnichat.Room
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -324,6 +329,8 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
     var dcStickers by remember { mutableStateOf(false) }
     val dcCommands = remember(roomId) { DiscordCommands() }
     var pollDialog by remember { mutableStateOf(false) }
+    var eventDialog by remember { mutableStateOf(false) }
+    var inviteDialog by remember { mutableStateOf(false) }
     // Instagram pinned messages (event IDs, newest pin first).
     var pinned by remember { mutableStateOf(shown?.pinned.orEmpty()) }
     // Instagram story opened from a story reply or share: (account, story item, preview image).
@@ -544,7 +551,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
             jumping = false
         }
         placed = true
-        if (room?.network == "instagram") launch { pinned = runCatching { repo.igPinned(roomId) }.getOrDefault(emptyList()) }
+        if (room?.network == "instagram" || room?.network == "whatsapp") launch { pinned = runCatching { repo.igPinned(roomId) }.getOrDefault(emptyList()) }
         // Pulled in by a swipe and not let go yet: only read once it is really open.
         navSeek?.let { seek -> androidx.compose.runtime.snapshotFlow { seek.peeking }.first { it != app.omnichat.Screen.Chat(roomId) } }
         Notifier.clear(context, roomId)
@@ -697,6 +704,16 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchCamera() else error = tr("Allow the camera to take photos.")
     }
+    // Telegram: a live location for the time chosen, its position following the phone's.
+    var liveDialog by remember { mutableStateOf(false) }
+    fun shareLive(minutes: Int) = scope.launch {
+        val here = currentLocation(context)
+        if (here == null) { error = tr("Your position is not available (is location on?)."); return@launch }
+        try {
+            val ev = repo.sendLiveLocation(roomId, here.latitude, here.longitude, minutes)
+            LiveShare.start(context.applicationContext, repo, roomId, ev, System.currentTimeMillis() + minutes * 60_000L)
+        } catch (e: Exception) { error = e.shown }
+    }
     fun shareLocation() = scope.launch {
         val here = currentLocation(context)
         if (here == null) { error = tr("Your position is not available (is location on?)."); return@launch }
@@ -810,7 +827,10 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                 }
             }
         }
-        if (room?.network == "instagram" && caps?.pin == true && live) {
+        if (msg.mine && LiveShare.active(msg.id)) {
+            out += MsgAction(tr("Stop sharing"), Icons.Outlined.LocationOff) { LiveShare.stop(context.applicationContext, repo, msg.id) }
+        }
+        if ((room?.network == "instagram" || room?.network == "whatsapp") && caps?.pin == true && live) {
             val isPinned = msg.id in pinned
             out += MsgAction(if (isPinned) tr("Unpin") else tr("Pin"), Icons.Outlined.PushPin) {
                 scope.launch {
@@ -1502,6 +1522,14 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                             else askLocation.launch(perms)
                         })
                     }
+                    if (caps?.location == true && net == "telegram") {
+                        add(AttachOption(tr("Live location"), Icons.Outlined.MyLocation, AppleColors.iosGreen(skin.dark)) {
+                            attachMenu = false
+                            val perms = arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                            if (perms.any { androidx.core.content.ContextCompat.checkSelfPermission(context, it) == android.content.pm.PackageManager.PERMISSION_GRANTED }) liveDialog = true
+                            else askLocation.launch(perms)
+                        })
+                    }
                     if (caps?.contact == true) {
                         add(AttachOption(tr("Contact"), Icons.Outlined.Person, AppleColors.iosBlue(skin.dark)) {
                             attachMenu = false
@@ -1529,6 +1557,17 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     if (caps?.polls == true && caps?.poll?.create != false) {
                         add(AttachOption(tr("Create a poll"), Icons.Outlined.Poll, AppleColors.iosIndigo(skin.dark)) {
                             attachMenu = false; pollDialog = true
+                        })
+                    }
+                    // WhatsApp: an event, and an invite to one of the user's groups.
+                    if (caps?.events == true) {
+                        add(AttachOption(tr("Event"), Icons.Outlined.Event, AppleColors.iosRed(skin.dark)) {
+                            attachMenu = false; eventDialog = true
+                        })
+                    }
+                    if (caps?.groupInvite == true) {
+                        add(AttachOption(tr("Invite to a group"), Icons.Outlined.GroupAdd, AppleColors.iosGreen(skin.dark)) {
+                            attachMenu = false; inviteDialog = true
                         })
                     }
                 }
@@ -1833,8 +1872,8 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     }
                 }
             }
-            // Text selected: bold, italic, strike, code, quote, spoiler as markers.
-            if (!sms && !recording) FormatBar(draftState, skin)
+            // Text selected: the formatting this network has, as markers.
+            if (!sms && !recording) FormatBar(draftState, skin, network)
             if (network == "discord" && editing == null && !recording) DiscordCommandBar(repo, roomId, draft, dcCommands, skin) { setDraft(it) }
             // Discord: its own composer ("+", a pill field, the send button), after the
             // mention suggestions it shares with the other apps.
@@ -2096,6 +2135,20 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
     }
     if (pollDialog) PollDialog(caps?.poll ?: app.omnichat.PollLimits(), close = { pollDialog = false }) { spec ->
         scope.launch { runCatching { repo.createPoll(roomId, spec) }.onFailure { error = it.shown } }
+    }
+    if (liveDialog) MosaikSheet(title = tr("Live location"), onDismiss = { liveDialog = false }) { sheet ->
+        SheetText(tr("The chat sees where you are as you move, for the time you choose."))
+        Spacer(Modifier.height(12.dp))
+        for ((label, minutes) in listOf(tr("15 minutes") to 15, tr("1 hour") to 60, tr("8 hours") to 480)) {
+            SheetButton(label, primary = minutes == 60, onClick = { sheet.close { shareLive(minutes) } })
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+    if (eventDialog) EventDialog(close = { eventDialog = false }) { e ->
+        scope.launch { runCatching { repo.waSendEvent(roomId, e.name, e.description, e.startMs, e.endMs, e.place, e.call) }.onFailure { error = it.shown } }
+    }
+    if (inviteDialog) GroupInviteDialog(repo, room?.loginId.orEmpty(), close = { inviteDialog = false }) { g ->
+        scope.launch { runCatching { repo.waSendGroupInvite(roomId, g.id) }.onFailure { error = it.shown } }
     }
 
     // Long press on a message, as each app does it: WhatsApp selects it (actions in the top

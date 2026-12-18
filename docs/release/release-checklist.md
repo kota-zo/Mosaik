@@ -18,8 +18,9 @@ the engine (not `SKIP_RS=1`): the release engine only unlocks premium in the rel
 - Distribution: first as an APK on GitHub Releases (repository `mosaik`), payments by Stripe.
   Google Play / App Store later: they require their own billing (Play Billing, StoreKit) for
   digital goods, so Stripe checkout must be replaced there (see "Store builds" below).
-- Licence of Mosaik's own code: PolyForm Shield 1.0.0 (`LICENSE`, shown in About). Source
-  readable; any use and changes, except a product that competes with Mosaik (even free).
+- Licence of Mosaik's own code: PolyForm Strict 1.0.0 (`LICENSE`, shown in About). Source
+  readable; personal noncommercial use only; changes only for pull requests (CONTRIBUTING.md);
+  commercial use per COMMERCIAL.md.
 - Snapchat is in the app by default (`-Psnapchat=false` leaves it out).
 
 ## Keys (in `lab/secrets/`, never committed)
@@ -89,11 +90,12 @@ a dex patch; move their checks into the engine if that matters.
 
 ## Licence of Mosaik's own code
 
-PolyForm Shield 1.0.0 from 1.0.0-beta.4 (`LICENSE`, `android/app/src/rust/assets/LICENSE.txt`,
-About): anyone may read, use, change and share the code for any purpose except providing a
-product that competes with Mosaik, even free of charge (a republished or "everything free" copy,
-another unified messaging app). The `Licensor Line of Business:` line keeps that true even if
-Mosaik stops. Earlier versions stay under PolyForm Noncommercial 1.0.0, as published. Being the
+PolyForm Strict 1.0.0 since 17 December 2026 (`LICENSE`, `android/app/src/rust/assets/LICENSE.txt`,
+About, kept identical; the official text, untouched): read and use for personal, noncommercial
+purposes, no changes and no redistribution. CONTRIBUTING.md adds a narrow permission to fork,
+change and compile for a pull request; COMMERCIAL.md covers individual plans (professional use
+by the subscriber) and the commercial/OEM licence on quote. Versions from 1.0.0-beta.4 until then
+stay under PolyForm Shield 1.0.0, earlier ones under PolyForm Noncommercial 1.0.0, as published. Being the
 licensor, kotazo still sells Mosaik Plus/Premium.
 Shipped Rust crates are all MIT/Apache/BSD/ISC/Zlib/Unicode/MPL-2.0 (uniffi): compatible.
 JNA is used under Apache-2.0. `wacore-libsignal` (MIT AND BSD-3-Clause): releases up to 0.7.0

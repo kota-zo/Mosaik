@@ -97,6 +97,7 @@
       userAgent: c.user_agent ?? null,
       waitForUrlPattern: c.wait_for_url_pattern ?? null,
       fields: c.fields.map((f) => ({ id: f.id, required: !!f.required, domain: f.sources?.[0]?.cookie_domain ?? new URL(c.url).hostname })),
+      initialCookies: (c.initial_cookies ?? []).map((k) => ({ name: k.name, value: k.value, domain: k.domain })),
     }).catch((e) => {
       webOpen = false;
       error = errText(e);

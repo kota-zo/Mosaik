@@ -153,7 +153,7 @@ impl Wa {
         let target = MessageRef::new(&chat, id, sender.as_ref(), m.from_me).map_err(|e| err(format!("{e:?}")))?;
         let answer = client.media_reupload().request(&MediaReuploadRequest { target, media_key: &key }).await.map_err(err)?;
         match answer {
-            MediaRetryResult::Success { direct_path } => Ok(Some(direct_path)),
+            MediaRetryResult::Success { direct_path, .. } => Ok(Some(direct_path)),
             MediaRetryResult::NotFound => Ok(None),
             other => Err(err(format!("{other:?}"))),
         }

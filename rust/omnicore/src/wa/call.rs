@@ -291,6 +291,7 @@ impl Wa {
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
+            log::info!("call {id}: the media ended (hung up on the other side, or the connection was lost; connected: {connected})");
             wa.set_call_state(&id, "ended", "hangup");
         });
     }
@@ -620,7 +621,11 @@ pub fn call_audio(id: &str, mic: &[u8]) -> Option<Vec<u8>> {
     }
     let samples: Vec<i16> = mic.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
     let wanted = if samples.is_empty() { 320 } else { samples.len() };
-    if let Some(tx) = &s.mic {
+    // Before the media is up (relay, keys), frames would wait in the queue and be played late,
+    // or be dropped further on: none is kept, the sound starts with the media.
+    if s.state != "connected" {
+        s.pending_mic.clear();
+    } else if let Some(tx) = &s.mic {
         if s.muted {
             s.pending_mic.extend(std::iter::repeat_n(0, samples.len()));
         } else {

@@ -19,6 +19,16 @@ pub struct CookieField {
     pub domain: String,
 }
 
+/// A cookie the page starts with (the engine's `initial_cookies`): Instagram's browser
+/// device of the account's last login, or the cookies of a login the engine began itself.
+#[derive(Debug, Deserialize)]
+pub struct InitialCookie {
+    pub name: String,
+    pub value: String,
+    /// ".instagram.com"
+    pub domain: String,
+}
+
 fn label(session: &str) -> String {
     format!("login-{}", session.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>())
 }
@@ -45,6 +55,7 @@ pub async fn login_web_open(
     user_agent: Option<String>,
     wait_for_url_pattern: Option<String>,
     fields: Vec<CookieField>,
+    initial_cookies: Option<Vec<InitialCookie>>,
 ) -> Result<(), String> {
     let start = url::Url::parse(&url).map_err(|e| e.to_string())?;
     // A network's own login page, on the web: nothing local (file:, the app's own scheme).
@@ -62,7 +73,24 @@ pub async fn login_web_open(
     }
     let dir = profile_dir(&app, &session_id);
     let _ = std::fs::remove_dir_all(&dir);
-    let mut b = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(start))
+    // Only cookies of the page's own site (its host or a parent domain of it, never a bare
+    // top-level one), as plain values.
+    let host = start.host_str().unwrap_or_default().to_string();
+    let initial: Vec<InitialCookie> = initial_cookies
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| {
+            let d = c.domain.trim_start_matches('.');
+            d.contains('.') && (host == d || host.ends_with(&format!(".{d}")))
+                && !c.name.is_empty()
+                && !c.name.contains([';', '=', ' ', '\r', '\n'])
+                && !c.value.contains([';', '\r', '\n'])
+        })
+        .collect();
+    // With cookies to set first, the window opens on an empty page and goes to the network's
+    // once they are in.
+    let first = if initial.is_empty() { WebviewUrl::External(start.clone()) } else { WebviewUrl::External("about:blank".parse().map_err(|e: url::ParseError| e.to_string())?) };
+    let mut b = WebviewWindowBuilder::new(&app, &label, first)
         .title(title)
         .inner_size(480.0, 760.0)
         .min_inner_size(360.0, 520.0)
@@ -75,6 +103,15 @@ pub async fn login_web_open(
         b = b.user_agent(&ua);
     }
     let window = b.build().map_err(|e| e.to_string())?;
+    if !initial.is_empty() {
+        for c in initial {
+            let cookie = tauri::webview::Cookie::build((c.name, c.value)).domain(c.domain).path("/").secure(true).build();
+            if let Err(e) = window.set_cookie(cookie) {
+                log::warn!("login page cookie: {e}");
+            }
+        }
+        window.navigate(start).map_err(|e| e.to_string())?;
+    }
     drop(window);
 
     // Watches the page from a thread of its own (reading cookies from a command or an event

@@ -4,7 +4,7 @@ version = "0.2.1"
 edition = "2024"
 publish = false
 description = "Mosaik for Linux and Windows: the Tauri shell around the omnicore engine"
-# Licence: PolyForm Shield 1.0.0 (LICENSE at the repository root). Same rule as the
+# Licence: PolyForm Strict 1.0.0 (LICENSE at the repository root). Same rule as the
 # engine: shipped dependencies stay permissive or MPL-2.0.
 
 [[bin]]

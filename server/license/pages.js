@@ -29,6 +29,8 @@ export function stripeLocale(lang) {
 export const TEXT = {
   en: {
     cancelTitle: "Payment cancelled", cancel: "Nothing was charged. You can go back to Mosaik.",
+    backMcp: "Done. You can close this tab: mosaik-mcp account shows the change within a minute.",
+    paidMcp: "Your payment went through. The plan turns on by itself on the computer that opened this page, within a few seconds: you can close this tab. The licence key (for the Mosaik app) is shown there by mosaik-mcp account.",
     back: "Done. Go back to Mosaik: your plan updates there.", open: "Open Mosaik",
     badLink: "This link is not valid.", pendingTitle: "Payment pending", pending: "The payment is not confirmed yet. Reload this page in a moment.",
     thanks: "Thank you!", paid: "Your payment went through. Go back to Mosaik: it unlocks by itself.",
@@ -41,6 +43,8 @@ export const TEXT = {
   },
   fr: {
     cancelTitle: "Paiement annulé", cancel: "Rien n’a été débité. Vous pouvez retourner dans Mosaik.",
+    backMcp: "C’est noté. Vous pouvez fermer cet onglet : mosaik-mcp account affiche le changement d’ici une minute.",
+    paidMcp: "Votre paiement est passé. L’offre s’active d’elle-même sur l’ordinateur qui a ouvert cette page, en quelques secondes : vous pouvez fermer cet onglet. La clé de licence (pour l’application Mosaik) s’affiche sur cet ordinateur avec mosaik-mcp account.",
     back: "C’est noté. Retournez dans Mosaik : votre offre s’y met à jour.", open: "Ouvrir Mosaik",
     badLink: "Ce lien n’est pas valide.", pendingTitle: "Paiement en cours", pending: "Le paiement n’est pas encore confirmé. Rechargez cette page dans un instant.",
     thanks: "Merci !", paid: "Votre paiement est validé. Retournez dans Mosaik : il se débloque tout seul.",
@@ -53,6 +57,8 @@ export const TEXT = {
   },
   de: {
     cancelTitle: "Zahlung abgebrochen", cancel: "Es wurde nichts berechnet. Du kannst zu Mosaik zurückkehren.",
+    backMcp: "Erledigt. Du kannst diesen Tab schließen: mosaik-mcp account zeigt die Änderung innerhalb einer Minute.",
+    paidMcp: "Deine Zahlung ist durchgegangen. Der Plan schaltet sich auf dem Computer, der diese Seite geöffnet hat, innerhalb weniger Sekunden von selbst ein: Du kannst diesen Tab schließen. Den Lizenzschlüssel (für die Mosaik-App) zeigt dort mosaik-mcp account.",
     back: "Erledigt. Kehre zu Mosaik zurück: Dein Tarif wird dort aktualisiert.", open: "Mosaik öffnen",
     badLink: "Dieser Link ist ungültig.", pendingTitle: "Zahlung ausstehend", pending: "Die Zahlung ist noch nicht bestätigt. Lade diese Seite gleich neu.",
     thanks: "Danke!", paid: "Deine Zahlung ist eingegangen. Kehre zu Mosaik zurück: Es wird von selbst freigeschaltet.",
@@ -65,6 +71,8 @@ export const TEXT = {
   },
   es: {
     cancelTitle: "Pago cancelado", cancel: "No se ha cobrado nada. Puedes volver a Mosaik.",
+    backMcp: "Listo. Puedes cerrar esta pestaña: mosaik-mcp account muestra el cambio en menos de un minuto.",
+    paidMcp: "Tu pago se ha realizado. El plan se activa solo en el ordenador que abrió esta página, en unos segundos: puedes cerrar esta pestaña. La clave de licencia (para la app Mosaik) la muestra allí mosaik-mcp account.",
     back: "Listo. Vuelve a Mosaik: tu plan se actualiza allí.", open: "Abrir Mosaik",
     badLink: "Este enlace no es válido.", pendingTitle: "Pago pendiente", pending: "El pago aún no está confirmado. Vuelve a cargar esta página en un momento.",
     thanks: "¡Gracias!", paid: "Tu pago se ha completado. Vuelve a Mosaik: se desbloquea solo.",
@@ -77,6 +85,8 @@ export const TEXT = {
   },
   it: {
     cancelTitle: "Pagamento annullato", cancel: "Non è stato addebitato nulla. Puoi tornare a Mosaik.",
+    backMcp: "Fatto. Puoi chiudere questa scheda: mosaik-mcp account mostra la modifica entro un minuto.",
+    paidMcp: "Il pagamento è andato a buon fine. Il piano si attiva da solo sul computer che ha aperto questa pagina, in pochi secondi: puoi chiudere questa scheda. La chiave di licenza (per l’app Mosaik) la mostra lì mosaik-mcp account.",
     back: "Fatto. Torna a Mosaik: il tuo piano si aggiorna lì.", open: "Apri Mosaik",
     badLink: "Questo link non è valido.", pendingTitle: "Pagamento in corso", pending: "Il pagamento non è ancora confermato. Ricarica questa pagina tra un momento.",
     thanks: "Grazie!", paid: "Il tuo pagamento è andato a buon fine. Torna a Mosaik: si sblocca da solo.",
@@ -89,6 +99,8 @@ export const TEXT = {
   },
   pt: {
     cancelTitle: "Pagamento cancelado", cancel: "Nada foi cobrado. Você pode voltar ao Mosaik.",
+    backMcp: "Pronto. Pode fechar esta aba: mosaik-mcp account mostra a mudança em menos de um minuto.",
+    paidMcp: "Seu pagamento foi concluído. O plano é ativado sozinho no computador que abriu esta página, em poucos segundos: pode fechar esta aba. A chave de licença (para o app Mosaik) aparece lá com mosaik-mcp account.",
     back: "Pronto. Volte ao Mosaik: seu plano é atualizado lá.", open: "Abrir o Mosaik",
     badLink: "Este link não é válido.", pendingTitle: "Pagamento pendente", pending: "O pagamento ainda não foi confirmado. Recarregue esta página daqui a pouco.",
     thanks: "Obrigado!", paid: "Seu pagamento foi aprovado. Volte ao Mosaik: ele é desbloqueado sozinho.",

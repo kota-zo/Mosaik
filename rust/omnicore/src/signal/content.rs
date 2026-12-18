@@ -689,6 +689,46 @@ pub struct Outgoing<'a> {
     pub profile_key: &'a [u8],
 }
 
+/// Signal's longest message body: a longer text goes whole as a file (`LONG_TEXT`), the body
+/// keeping its start.
+pub const MAX_BODY: usize = 2000;
+
+/// The start of a long text that stays the body (at most [MAX_BODY] bytes, cut between
+/// characters), and the ranges that fit in it (cut at its end).
+pub fn short_body(body: &str, ranges: &[Range]) -> (String, Vec<Range>) {
+    if body.len() <= MAX_BODY {
+        return (body.to_string(), ranges.to_vec());
+    }
+    let mut end = MAX_BODY;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    let short = body[..end].to_string();
+    let units = short.encode_utf16().count() as u32;
+    let kept = ranges
+        .iter()
+        .filter(|r| r.start < units)
+        .map(|r| Range { length: r.length.min(units - r.start), ..r.clone() })
+        .collect();
+    (short, kept)
+}
+
+/// Adds a link preview (url, title, description, picture) to an encoded DataMessage.
+pub fn add_preview(d: &mut Vec<u8>, url: &str, title: &str, description: &str, image: Option<&Attachment>) {
+    let mut p = Vec::new();
+    pb::bytes(&mut p, 1, url.as_bytes());
+    if !title.is_empty() {
+        pb::bytes(&mut p, 2, title.as_bytes());
+    }
+    if let Some(a) = image {
+        pb::bytes(&mut p, 3, &a.encode());
+    }
+    if !description.is_empty() {
+        pb::bytes(&mut p, 4, description.as_bytes());
+    }
+    pb::bytes(d, 10, &p);
+}
+
 /// Adds the chat's disappearing-messages timer (seconds, version) to an encoded DataMessage:
 /// a message without it would read as "timer off" to apps that follow the message's timer.
 pub fn add_timer(d: &mut Vec<u8>, (secs, version): (u32, u32)) {
@@ -984,50 +1024,53 @@ pub fn render(body: &str, ranges: &[Range], name_of: &dyn Fn(&str) -> String) ->
     (plain, styled.then_some(html))
 }
 
-/// WhatsApp-style markers (*b* _i_ ~s~ `c` ```pre``` ||spoiler||) taken out of a text we send,
-/// as Signal's style ranges over what remains.
+/// The app's markers (*b* _i_ ~s~ `c` ```pre``` ||spoiler||, richtext.rs) taken out of a text
+/// we send, as Signal's style ranges over what remains. Signal has no quotes, lists or hidden
+/// links: quotes keep their "> ", items their "- " or number, links read "label (address)".
 pub fn markers_to_ranges(text: &str) -> (String, Vec<Range>) {
-    let marks: [(&str, u32); 6] = [("```", 5), ("||", 3), ("*", 1), ("_", 2), ("~", 4), ("`", 5)];
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::new();
-    let mut ranges = Vec::new();
-    let mut i = 0;
-    let at = |i: usize, m: &str| -> bool { m.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c)) };
-    'outer: while i < chars.len() {
-        for (m, style) in marks {
-            let ml = m.chars().count();
-            if !at(i, m) {
-                continue;
-            }
-            // A marker opens before a non-space and closes on the same line after a non-space.
-            if chars.get(i + ml).is_none_or(|c| c.is_whitespace()) {
-                continue;
-            }
-            let mut j = i + ml;
-            while j < chars.len() {
-                if chars[j] == '\n' && ml == 1 {
-                    break;
-                }
-                if at(j, m) && !chars[j - 1].is_whitespace() && j > i + ml {
-                    let inner: String = chars[i + ml..j].iter().collect();
-                    let start = out.encode_utf16().count() as u32;
-                    out.push_str(&inner);
-                    ranges.push(Range { start, length: inner.encode_utf16().count() as u32, mention: String::new(), style });
-                    i = j + ml;
-                    continue 'outer;
-                }
-                j += 1;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
+    use crate::richtext::Style;
+    let (out, spans) = crate::richtext::markers_to_rich(text).wire(false, false);
+    let ranges = spans
+        .into_iter()
+        .filter_map(|(start, length, style)| {
+            let style = match style {
+                Style::Bold => 1,
+                Style::Italic => 2,
+                Style::Spoiler => 3,
+                Style::Strike => 4,
+                Style::Code | Style::Pre(_) => 5,
+                _ => return None,
+            };
+            Some(Range { start: start as u32, length: length as u32, mention: String::new(), style })
+        })
+        .collect();
     (out, ranges)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_texts_keep_their_start_and_previews_go_with_the_text() {
+        // Two-byte characters across the limit: cut between characters.
+        let body = "é".repeat(1500);
+        let ranges = vec![Range { start: 990, length: 50, mention: String::new(), style: 1 }, Range { start: 1200, length: 5, mention: String::new(), style: 2 }];
+        let (short, kept) = short_body(&body, &ranges);
+        assert_eq!(short.len(), 2000);
+        assert_eq!(short.chars().count(), 1000);
+        // The bold one cut at the body's end, the italic one past it left out.
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].start, kept[0].length), (990, 10));
+        let (s2, k2) = short_body("short", &[]);
+        assert_eq!((s2.as_str(), k2.len()), ("short", 0));
+
+        let o = Outgoing { timestamp: 5, text: "see https://x.y", quote: None, attachments: &[], group: None, profile_key: &[] };
+        let mut d = encode_data_ranges(&o, "see https://x.y", &[]);
+        add_preview(&mut d, "https://x.y", "A page", "About it", None);
+        let p = &parse_data(&d).previews[0];
+        assert_eq!((p.url.as_str(), p.title.as_str(), p.description.as_str()), ("https://x.y", "A page", "About it"));
+    }
 
     #[test]
     fn photo_message_round_trip() {

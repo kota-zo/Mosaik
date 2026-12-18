@@ -62,17 +62,24 @@ impl Engine {
 
     /// Sends what is due (the app's alarm calls it at nextScheduled).
     pub fn send_due_now(&self) {
+        self.send_due(20);
+    }
+
+    /// Sends at most `max` of the scheduled messages that are due (the oldest first): mosaik-mcp
+    /// sends them one at a time, at a person's pace. Returns how many it took.
+    pub fn send_due(&self, max: u32) -> u32 {
         let due: Vec<(i64, String, String, String, String, String)> = {
             let db = self.inbox.db();
             let Ok(mut st) = db.prepare(
-                "SELECT id, room_id, kind, body, path, reply_to FROM scheduled WHERE state='waiting' AND send_at <= ? ORDER BY send_at LIMIT 20",
+                "SELECT id, room_id, kind, body, path, reply_to FROM scheduled WHERE state='waiting' AND send_at <= ? ORDER BY send_at LIMIT ?",
             ) else {
-                return;
+                return 0;
             };
-            st.query_map([now_ms()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            st.query_map(params![now_ms(), max], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
                 .map(|rows| rows.flatten().collect())
                 .unwrap_or_default()
         };
+        let mut taken = 0;
         for (id, room, kind, body, path, reply) in due {
             // Claim it first, so a second call cannot send it twice.
             let claimed = self.inbox.db().execute("UPDATE scheduled SET state='sending' WHERE id=? AND state='waiting'", [id]).unwrap_or(0);
@@ -86,7 +93,9 @@ impl Engine {
             };
             let _ = self.inbox.db().execute("UPDATE scheduled SET state=?, error=?, event_id=? WHERE id=?", params![state, msg, ev, id]);
             self.schedule_changed(&room);
+            taken += 1;
         }
+        taken
     }
 
     // ---- Saving media (Premium) ----
@@ -254,6 +263,13 @@ impl Engine {
                 self.inbox.set_request(&room_id, false);
             }
         }
+        self.hide_chat_here(room_id)
+    }
+
+    /// Empties a chat on this device only and archives it: nothing is sent to the network, the
+    /// conversation stays on the account and the other devices (unlike delete_chat, which
+    /// deletes it on Instagram, Signal, Telegram… too).
+    pub fn hide_chat_here(&self, room_id: String) -> R<()> {
         {
             let db = self.inbox.db();
             db.execute("INSERT OR IGNORE INTO hidden (event_id) SELECT event_id FROM event WHERE room_id=? AND state_key IS NULL", [&room_id])?;

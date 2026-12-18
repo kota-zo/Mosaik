@@ -63,6 +63,14 @@ export class LicenceSeats extends DurableObject {
     })
   }
 
+  /** How many phones or computers the licence is on. */
+  async count(seed) {
+    return this.ctx.storage.transactionSync(() => {
+      this.seed(seed)
+      return this.one("SELECT COUNT(*) AS n FROM seat")?.n || 0
+    })
+  }
+
   /** Whether `dev` is one of the licence's phones. */
   async has(dev, seed) {
     return this.ctx.storage.transactionSync(() => {
@@ -81,4 +89,10 @@ export function seatsOf(env, key) {
 export async function onLicence(env, key, lic, dev) {
   if (!env.SEATS_DO) return !!lic?.devices?.some(d => d.id === dev)
   return await seatsOf(env, key).has(dev, { devices: lic?.devices, joins: lic?.joins })
+}
+
+/** How many devices are on the licence `key` (its KV record `lic`). */
+export async function seatCount(env, key, lic) {
+  if (!env.SEATS_DO) return Array.isArray(lic?.devices) ? lic.devices.length : 0
+  return await seatsOf(env, key).count({ devices: lic?.devices, joins: lic?.joins })
 }

@@ -45,7 +45,7 @@ const LABS: &[&str] = &["messenger_backup"];
 pub(crate) const TAG_ARCHIVED: &str = "fi.omnichat.archived";
 
 /// The networks this engine runs, in the order the app lists them.
-const NETWORKS: &[(&str, &str)] = &[("whatsapp", "WhatsApp"), ("instagram", "Instagram"), ("messenger", "Messenger"), ("telegram", "Telegram"), ("discord", "Discord"), ("snapchat", "Snapchat"), ("tiktok", "TikTok"), ("linkedin", "LinkedIn"), ("signal", "Signal"), ("sms", "SMS")];
+const NETWORKS: &[(&str, &str)] = &[("whatsapp", "WhatsApp"), ("instagram", "Instagram"), ("messenger", "Messenger"), ("telegram", "Telegram"), ("discord", "Discord"), ("snapchat", "Snapchat"), ("tiktok", "TikTok"), ("linkedin", "LinkedIn"), ("signal", "Signal"), ("sms", "SMS"), ("rcs", "RCS")];
 
 /// A login whose account slot is gone (logged out, or the same account found twice): it is
 /// never continued on another account (the first one's, say), it starts again.
@@ -76,6 +76,8 @@ pub struct Engine {
     pub(crate) msgr: Slots<crate::messenger::Msgr>,
     // Signal (linked device): see signal.rs.
     pub(crate) sg: Slots<crate::signal::Signal>,
+    /// RCS through a pairing with Google Messages on the phone (gm.rs).
+    pub(crate) gm: crate::gm::Gm,
     /// The paired phone or computers (link/).
     pub(crate) link: Arc<crate::link::Link>,
     sessions: Mutex<HashMap<String, LoginSession>>,
@@ -184,7 +186,8 @@ impl Engine {
             move |n| crate::signal::Signal::new(i.clone(), &d, n)
         });
         let link = crate::link::Link::new(inbox.clone(), rt.handle().clone());
-        let engine = Arc::new(Self { inbox, rt, dir, wa, ig, tg, dc, snap, tt, li, msgr, sg, link, sessions: Mutex::new(HashMap::new()), ig_logins: Mutex::new(HashMap::new()) });
+        let gm = crate::gm::Gm::new(inbox.clone());
+        let engine = Arc::new(Self { inbox, rt, dir, wa, ig, tg, dc, snap, tt, li, msgr, sg, gm, link, sessions: Mutex::new(HashMap::new()), ig_logins: Mutex::new(HashMap::new()) });
         engine.link.attach(&engine);
         crate::engine_chat::migrate(&engine.inbox);
         // A scheduled message being sent when the app stopped: failed, to be sent again or
@@ -255,6 +258,10 @@ impl Engine {
                 });
             }
         }
+        if !self.paused(crate::gm::NET) && self.gm.paired() {
+            let gm = self.gm.clone();
+            self.rt.spawn(async move { gm.connect().await });
+        }
         if !self.paused(crate::linkedin::NET) {
             for li in self.li.paired() {
                 self.rt.spawn(async move {
@@ -290,6 +297,7 @@ impl Engine {
         self.li.all().iter().for_each(|a| a.disconnect());
         self.msgr.all().iter().for_each(|a| a.disconnect());
         self.sg.all().iter().for_each(|a| a.disconnect());
+        self.gm.disconnect();
     }
 
     pub fn reset_connections(&self) {
@@ -476,6 +484,19 @@ impl Engine {
                     json!([{ "id": "qr", "name": "QR code", "kind": "other_device", "recommended": true,
                              "description": "Scan the code with Signal on your phone: Settings → Linked devices → Link a new device." }])
                 }
+                "rcs" => {
+                    if self.gm.paired() {
+                        logins.push(json!({ "id": crate::gm::LOGIN, "name": "Google Messages", "state": self.gm.bridge_state() }));
+                    }
+                    // Recent Google Messages pair through the Google account (an emoji to pick on
+                    // the phone) and may not offer the QR code scanner at all.
+                    json!([
+                        { "id": "google", "name": "Google account", "kind": "same_device", "recommended": true,
+                          "description": "Sign in to the Google account of Google Messages on your phone, then pick on the phone the emoji Mosaik shows." },
+                        { "id": "qr", "name": "QR code", "kind": "other_device",
+                          "description": "Scan the code with Google Messages on your phone: profile picture → Device pairing → QR code scanner." }
+                    ])
+                }
                 "sms" => {
                     if self.sms_enabled() {
                         logins.push(json!({ "id": crate::sms::LOGIN, "name": "This phone", "state": "CONNECTED" }));
@@ -609,11 +630,17 @@ impl Engine {
                 let id = session_id();
                 self.new_session(id.clone(), LoginSession { network: network.clone(), flow: "cookies".into(), slot });
                 let field = |name: &str, required: bool| json!({ "id": name, "required": required, "sources": [{ "type": "cookie", "name": name, "cookie_domain": "instagram.com" }] });
+                // The page starts as the browser device of this slot's last login (ig/device.rs).
+                let initial: Vec<Value> = crate::ig::device::for_login(&self.inbox, slot, None)
+                    .into_iter()
+                    .map(|(k, v)| json!({ "domain": ".instagram.com", "name": k, "value": v }))
+                    .collect();
                 Ok(json!({ "session_id": id, "network": network, "step": {
                     "type": "cookies", "step_id": "cookies",
                     "instructions": "Log in to Instagram.",
                     "cookies": {
                         "url": "https://www.instagram.com/accounts/login/",
+                        "initial_cookies": initial,
                         // The session is made by the browser the account then speaks as.
                         "user_agent": self.ig.slot(slot).map(|a| a.browser().user_agent()).unwrap_or_else(|| crate::client_id::web_user_agent("instagram")),
                         "fields": [field("sessionid", true), field("csrftoken", true), field("ds_user_id", true),
@@ -692,6 +719,36 @@ impl Engine {
                 };
                 Ok(json!({ "session_id": id, "network": network, "step": step }).to_string())
             }
+            "rcs" if flow_id == "google" => {
+                // The phone's Google account, signed in on Google's own page in the app's web
+                // view; its session's cookies come back here, then the emoji to pick (gm/gaia.rs).
+                let id = session_id();
+                self.new_session(id.clone(), LoginSession { network: network.clone(), flow: "cookies".into(), slot });
+                let field = |name: &str, domain: &str, required: bool| json!({ "id": name, "required": required, "sources": [{ "type": "cookie", "name": name, "cookie_domain": domain }] });
+                Ok(json!({ "session_id": id, "network": network, "step": {
+                    "type": "cookies", "step_id": "cookies",
+                    "instructions": "Sign in to the Google account of Google Messages on your phone.",
+                    "cookies": {
+                        "url": "https://accounts.google.com/AccountChooser?continue=https://messages.google.com/web/config",
+                        // Google refuses sign-ins from embedded web views: a computer's browser.
+                        "user_agent": crate::client_id::Browser::current(crate::client_id::Platform::Windows).user_agent(),
+                        "wait_for_url_pattern": "^https://messages\\.google\\.com/",
+                        "fields": [field("SID", "google.com", true), field("HSID", "google.com", true), field("SSID", "google.com", true),
+                                   field("APISID", "google.com", true), field("SAPISID", "google.com", true), field("OSID", "messages.google.com", true),
+                                   field("__Secure-1PSIDTS", "google.com", false)],
+                    }
+                }})
+                .to_string())
+            }
+            "rcs" => {
+                // Google Messages on the phone scans a QR code; Mosaik becomes one of its paired
+                // computers (gm.rs).
+                let id = session_id();
+                self.new_session(id.clone(), LoginSession { network: network.clone(), flow: "qr".into(), slot });
+                self.gm.start_pair(self.rt.handle());
+                let step = self.gm_step(&id)?;
+                Ok(json!({ "session_id": id, "network": network, "step": step }).to_string())
+            }
             "signal" => {
                 // The phone scans a QR code; Mosaik becomes one of the account's linked devices.
                 let id = session_id();
@@ -719,6 +776,13 @@ impl Engine {
         let slot = self.session_slot(&session_id);
         let input: HashMap<String, String> = serde_json::from_str(&input_json).map_err(|e| EngineError::msg(e.to_string()))?;
         match network.as_str() {
+            // The Google session's cookies: the pairing with the phone starts, its emoji next.
+            "rcs" => {
+                let cookies = input.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+                self.gm.start_google_pair(self.rt.handle(), cookies);
+                let step = self.gm_step(&session_id)?;
+                Ok(json!({ "session_id": session_id, "network": network, "step": step }).to_string())
+            }
             "whatsapp" => {
                 let phone = input.get("phone_number").cloned().unwrap_or_default();
                 let digits: String = international_phone(&phone).chars().filter(|c| c.is_ascii_digit()).collect();
@@ -746,6 +810,8 @@ impl Engine {
                     self.rt.block_on(async move { l.two_factor(&code).await })
                 } else {
                     let (user, pw) = (get("username"), get("password"));
+                    // The same browser device as this account's (or this slot's) last login.
+                    l.seed(&crate::ig::device::for_login(&self.inbox, slot, Some(&user)));
                     self.rt.block_on(async move { l.start(&user, &pw).await })
                 }
                 .map_err(EngineError::msg)?;
@@ -962,6 +1028,10 @@ impl Engine {
             let step = self.dc_step(&session_id, s)?;
             return Ok(json!({ "session_id": session_id, "network": "discord", "step": step }).to_string());
         }
+        if self.session(&session_id)? == crate::gm::NET {
+            let step = self.gm_step(&session_id)?;
+            return Ok(json!({ "session_id": session_id, "network": crate::gm::NET, "step": step }).to_string());
+        }
         if self.session(&session_id)? == crate::signal::NET {
             let step = self.sg_step(&session_id)?;
             return Ok(json!({ "session_id": session_id, "network": crate::signal::NET, "step": step }).to_string());
@@ -988,6 +1058,11 @@ impl Engine {
             "messenger" => self.msgr.drop_unpaired(s.slot),
             "tiktok" => self.tt.drop_unpaired(s.slot),
             "linkedin" => self.li.drop_unpaired(s.slot),
+            "rcs" => {
+                if !self.gm.paired() {
+                    self.gm.disconnect();
+                }
+            }
             "signal" => {
                 if let Some(sg) = self.sg.slot(s.slot) {
                     sg.cancel_link();
@@ -1026,6 +1101,13 @@ impl Engine {
             }
             "sms" => {
                 self.sms_enable(false);
+                Ok(())
+            }
+            "rcs" => {
+                let gm = self.gm.clone();
+                self.rt.block_on(async move { gm.logout().await });
+                self.inbox.delete_account_rooms(crate::gm::NET, crate::gm::LOGIN, true);
+                self.inbox.emit("accounts", "", "", crate::gm::NET, None);
                 Ok(())
             }
             "snapchat" => {
@@ -1541,6 +1623,33 @@ impl Engine {
 
 #[uniffi::export]
 impl Engine {
+    /// Asks the network for the messages before the oldest one kept here (a page, in the
+    /// background: they arrive as the chat's changes). Whether this network can.
+    pub fn request_history(&self, room_id: String) -> R<String> {
+        self.private_guard(&room_id)?;
+        let (network, _, _) = self.inbox.portal(&room_id).ok_or_else(|| EngineError::msg("unknown chat"))?;
+        let asked = self.ask_older(&room_id);
+        Ok(json!({ "network": network, "asked": asked, "note": if asked { "Older messages arrive in the background (WhatsApp asks the phone, which must be online): read the chat again in a few seconds." } else { "This network keeps no older messages to ask for." } }).to_string())
+    }
+
+    /// The network's "load older" for a chat; false when it has none.
+    pub(crate) fn ask_older(&self, room_id: &str) -> bool {
+        let Some((network, _, portal)) = self.inbox.portal(room_id) else { return false };
+        let _rt = self.rt.enter();
+        match network.as_str() {
+            "instagram" => self.ig_of(room_id).want_older(room_id),
+            "telegram" => self.tg_of(room_id).want_older(room_id),
+            "discord" => self.dc_of(room_id).want_older(room_id),
+            "whatsapp" => self.wa_of(room_id).want_older(room_id),
+            "snapchat" => self.snap_of(room_id).want_older(room_id, &portal),
+            "messenger" => self.msgr_of(room_id).want_older(room_id, &portal),
+            "tiktok" => self.tt_of(room_id).want_older(room_id, &portal),
+            "linkedin" => self.li_of(room_id).want_older(room_id, &portal),
+            _ => return false,
+        }
+        true
+    }
+
     pub fn timeline(&self, room_id: String, before_ts: i64, limit: i64) -> R<String> {
         self.private_guard(&room_id)?;
         let limit = if limit <= 0 { 50 } else { limit };
@@ -1594,21 +1703,9 @@ impl Engine {
                     let _rt = self.rt.enter();
                     self.dc_of(&room_id).want_fresh(&room_id);
                 }
-        if (out.len() as i64) < limit && limit >= 20
-            && let Some((network, _, portal)) = self.inbox.portal(&room_id) {
-                let _rt = self.rt.enter();
-                match network.as_str() {
-                    "instagram" => self.ig_of(&room_id).want_older(&room_id),
-                    "telegram" => self.tg_of(&room_id).want_older(&room_id),
-                    "discord" => self.dc_of(&room_id).want_older(&room_id),
-                    "whatsapp" => self.wa_of(&room_id).want_older(&room_id),
-                    "snapchat" => self.snap_of(&room_id).want_older(&room_id, &portal),
-                    "messenger" => self.msgr_of(&room_id).want_older(&room_id, &portal),
-                    "tiktok" => self.tt_of(&room_id).want_older(&room_id, &portal),
-                    "linkedin" => self.li_of(&room_id).want_older(&room_id, &portal),
-                    _ => {}
-                }
-            }
+        if (out.len() as i64) < limit && limit >= 20 {
+            self.ask_older(&room_id);
+        }
         let read_upto = self.read_upto(&room_id);
         for o in out.iter_mut() {
             let id = o["id"].as_str().unwrap_or_default().to_string();
@@ -2326,6 +2423,20 @@ impl Engine {
             });
         } else if network == crate::sms::NET {
             crate::sms::mark_read(&portal);
+        } else if network == crate::gm::NET {
+            let last: Option<String> = self
+                .inbox
+                .db()
+                .query_row(
+                    "SELECT m.remote_id FROM rs_message m JOIN event e ON e.event_id = m.event_id WHERE m.room_id=? AND e.sender<>? ORDER BY e.ts DESC LIMIT 1",
+                    params![room_id, ME],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(last) = last {
+                let gm = self.gm.clone();
+                self.rt.spawn(async move { gm.mark_read(&portal, &last).await });
+            }
         } else if network == crate::tt::NET {
             let tt = self.tt_of(&room_id);
             self.rt.spawn(async move { tt.mark_read(&portal).await });
@@ -2546,6 +2657,17 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether link previews are made for what the user sends (privacy setting).
+    pub fn link_previews(&self) -> bool {
+        crate::inbox::link_previews_on(&self.inbox)
+    }
+
+    /// Link previews on or off for every network: off, none is made from this device and
+    /// Telegram and Discord are asked not to make one either.
+    pub fn set_link_previews(&self, on: bool) {
+        self.inbox.set_setting("link_previews", if on { "1" } else { "0" });
+    }
+
     pub fn set_ghost(&self, settings_json: String) -> R<()> {
         let v: Value = serde_json::from_str(&settings_json).map_err(|e| EngineError::msg(e.to_string()))?;
         if !v.is_object() {
@@ -2580,6 +2702,7 @@ impl Engine {
         self.set_tag(&room_id, TAG_FAVOURITE, pinned)?;
         self.wa_push(&room_id, crate::wa::ChatSetting::Pin(pinned)); // WhatsApp: there too
         self.sg_push(&room_id, crate::engine_sg::SgSetting::Pin(pinned)); // Signal: there too
+        self.push_chat_state(&room_id, crate::inbox::NetChatState { pinned: Some(pinned), ..Default::default() });
         Ok(())
     }
 
@@ -2587,6 +2710,7 @@ impl Engine {
         self.set_tag(&room_id, TAG_ARCHIVED, archived)?;
         self.wa_push(&room_id, crate::wa::ChatSetting::Archive(archived)); // WhatsApp: there too
         self.sg_push(&room_id, crate::engine_sg::SgSetting::Archive(archived)); // Signal: there too
+        self.push_chat_state(&room_id, crate::inbox::NetChatState { archived: Some(archived), ..Default::default() });
         Ok(())
     }
 
@@ -2596,6 +2720,7 @@ impl Engine {
         self.wa_push(&room_id, crate::wa::ChatSetting::Mute(until)); // WhatsApp: there too
         self.sg_push(&room_id, crate::engine_sg::SgSetting::Mute(until)); // Signal: there too
         self.li_push_mute(&room_id, until); // LinkedIn: there too
+        self.push_chat_state(&room_id, crate::inbox::NetChatState { muted_until: Some(until), ..Default::default() });
         Ok(())
     }
 
@@ -2605,6 +2730,9 @@ impl Engine {
         self.wa_push(&room_id, crate::wa::ChatSetting::Unread(unread)); // WhatsApp: there too
         self.sg_push(&room_id, crate::engine_sg::SgSetting::Unread(unread)); // Signal: there too
         self.tg_push_unread_mark(&room_id, unread); // read-sync: Telegram too
+        if self.inbox.portal(&room_id).is_some_and(|(n, ..)| n == crate::ig::NET || n == crate::messenger::NET || n == crate::dc::NET) {
+            self.push_chat_state(&room_id, crate::inbox::NetChatState { unread_mark: Some(unread), ..Default::default() });
+        }
         self.li_push_unread(&room_id, unread); // LinkedIn's read flag too
         Ok(())
     }
@@ -2677,6 +2805,13 @@ impl Engine {
     }
 
     // ---- Premium ----
+
+    /// Whether this install has the Premium features (Premium or Extra Privacy, given days
+    /// included): for paid features run outside the engine, such as voice to text through the
+    /// user's own speech API.
+    pub fn has_premium(&self) -> bool {
+        crate::premium::premium(&self.dir)
+    }
 
     pub fn premium_status(&self) -> R<String> {
         self.renew_premium();
@@ -2765,11 +2900,16 @@ impl Engine {
     }
 
     /// A call to the licence server for the app's Premium and referral pages: `path` one of
-    /// /plans (the plans and prices offered to this phone), /portal (the buyer's Stripe page)
-    /// and /leaderboard, /leaderboard/me; `body_json` an object. The install ID is added to the
-    /// body here. Returns the server's answer (JSON), or its error.
+    /// /plans (the plans and prices offered to this phone), /portal (the buyer's Stripe page),
+    /// /leaderboard, /leaderboard/me and /checkout/expire (a payment page given up);
+    /// `body_json` an object. The install ID is added to the body here. Returns the server's
+    /// answer (JSON), or its error.
     pub fn premium_request(&self, path: String, body_json: String) -> R<String> {
-        const PATHS: [&str; 4] = ["/plans", "/portal", "/leaderboard", "/leaderboard/me"];
+        // Also /account (mosaik-mcp's "my subscription": the licence's subscription as Stripe has
+        // it). For /portal and /account, this install's licence key is added when the body has
+        // none. (Kept out of the doc comment above: uniffi's checksum of the method includes it,
+        // and the apps' generated bindings would have to be made again.)
+        const PATHS: [&str; 6] = ["/plans", "/portal", "/account", "/leaderboard", "/leaderboard/me", "/checkout/expire"];
         if !PATHS.contains(&path.as_str()) {
             return Err(EngineError::msg("not a licence server call"));
         }
@@ -2778,6 +2918,13 @@ impl Engine {
             return Err(EngineError::msg("the request must be an object"));
         }
         body["install"] = json!(crate::premium::install_id(&self.dir));
+        if matches!(path.as_str(), "/portal" | "/account") && body["key"].as_str().is_none_or(str::is_empty) {
+            let key = crate::premium::own_key(&self.dir);
+            if key.is_empty() {
+                return Err(EngineError::msg("no licence key on this install"));
+            }
+            body["key"] = json!(key);
+        }
         let v = self.rt.block_on(crate::premium::post(&path, body)).map_err(|e| EngineError::Failed(e.trim_start_matches(crate::premium::ENDED).to_string()))?;
         Ok(v.to_string())
     }
@@ -2854,6 +3001,12 @@ impl Engine {
     /// Contact activity (Premium) follows every chat; without it only the chat on screen.
     fn allow_activity(&self) {
         crate::inbox::ACTIVITY_ALLOWED.store(crate::premium::premium(&self.dir), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Reads the licence again now (a plan changed on Stripe's page): the token follows it.
+    pub fn premium_renew_now(&self) -> R<String> {
+        crate::premium::refresh_soon();
+        self.premium_status()
     }
 
     pub(crate) fn renew_premium(&self) {
@@ -3104,6 +3257,28 @@ impl Engine {
         Ok(step)
     }
 
+    /// The Google Messages pairing's next step: its QR code to show, or done.
+    fn gm_step(&self, session_id: &str) -> R<Value> {
+        let gm = self.gm.clone();
+        match self.rt.block_on(async move { gm.next_pair_event().await }) {
+            crate::gm::PairEvent::Qr(url) => Ok(json!({ "type": "display_and_wait", "step_id": "qr",
+                "instructions": "In Google Messages on your phone: your profile picture → Device pairing → QR code scanner, then scan this code.",
+                "display_and_wait": { "type": "qr", "data": url } })),
+            crate::gm::PairEvent::Emoji(e) => Ok(json!({ "type": "display_and_wait", "step_id": "emoji",
+                "instructions": "Google Messages on your phone asks which emoji Mosaik shows: pick this one.",
+                "display_and_wait": { "type": "emoji", "data": e } })),
+            crate::gm::PairEvent::Done => {
+                self.sessions.lock().unwrap().remove(session_id);
+                self.inbox.emit("accounts", "", "", crate::gm::NET, None);
+                Ok(json!({ "type": "complete", "step_id": "done", "complete": { "user_login_id": crate::gm::LOGIN } }))
+            }
+            crate::gm::PairEvent::Failed(e) => {
+                self.sessions.lock().unwrap().remove(session_id);
+                Err(EngineError::msg(e))
+            }
+        }
+    }
+
     /// The Signal link's next step: a QR code to show (a new one when the last expired), or done.
     fn sg_step(&self, session_id: &str) -> R<Value> {
         let slot = self.session_slot(session_id);
@@ -3341,7 +3516,8 @@ fn shares_due(room: &str) -> bool {
 /// Sending: `send_text`, `send_media` (photos and videos, GIFs), `send_file` (any file),
 /// `send_voice` (voice notes), `send_sticker`, `location`, `contact`, `view_once`, `polls`.
 /// Messages: `reply`, `edit`, `edit_caption`, `react`, `unsend` (one's own, for everyone),
-/// `msg_info` (who read it), `pin`. Calls: `call` (voice), `video_call`. The chat: `mute`,
+/// `msg_info` (who read it), `pin`; WhatsApp's `events`, `group_invite`, `answers` (business
+/// buttons). Calls: `call` (voice), `video_call`. The chat: `mute`,
 /// `mark_unread`, `delete` (hidden here), `block`, `disappear`, `rename`, `topic`, `avatar`,
 /// `members`, `leave`.
 pub(crate) fn room_caps(network: &str, is_dm: bool) -> Value {
@@ -3354,7 +3530,9 @@ pub(crate) fn room_caps(network: &str, is_dm: bool) -> Value {
             "rename": !is_dm, "topic": !is_dm, "avatar": !is_dm, "members": !is_dm, "edit_caption": true,
             "send_text": true, "send_media": true, "send_file": true, "send_voice": true, "send_sticker": true,
             "location": true, "contact": true, "view_once": true,
-            "reply": true, "edit": true, "react": true, "unsend": true, "msg_info": true,
+            "reply": true, "edit": true, "react": true, "unsend": true, "msg_info": true, "pin": true,
+            // Events (made and answered), invites to the user's groups, business answers.
+            "events": true, "group_invite": true, "answers": true,
             "call": true, "video_call": true,
         }),
         // "delete" hides the chat here (every network); "leave" leaves a group on the network.
@@ -3410,6 +3588,8 @@ pub(crate) fn room_caps(network: &str, is_dm: bool) -> Value {
         }),
         // SMS: text only, sent by the phone.
         "sms" => json!({ "mute": true, "mark_unread": true, "delete": true, "send_text": true }),
+        // RCS through Google Messages: texts and replies, sent by the phone.
+        "rcs" => json!({ "mute": true, "mark_unread": true, "delete": true, "send_text": true, "reply": true }),
         _ => json!({ "mute": true, "mark_unread": true, "delete": true }),
     }
 }
@@ -3575,14 +3755,14 @@ mod tests {
     #[test]
     fn phone_numbers_lose_the_trunk_zero_after_their_country_code() {
         use super::international_phone as p;
-        assert_eq!(p("+41 078 421 45 67"), "+41784214567");
+        assert_eq!(p("+41 078 000 45 67"), "+41780004567");
         assert_eq!(p("0033 06 12 34 56 78"), "+33612345678");
         assert_eq!(p("+33 6 12 34 56 78"), "+33612345678");
         assert_eq!(p("+39 06 1234 5678"), "+390612345678");
         assert_eq!(p("+1 (212) 555-1234"), "+12125551234");
         assert_eq!(p("+225 07 12 34 56 78"), "+2250712345678");
         // Not international: left as typed (WhatsApp then asks for the country code).
-        assert_eq!(p(" 0784214567 "), "0784214567");
+        assert_eq!(p(" 0780004567 "), "0780004567");
     }
 
     use super::*;
@@ -4138,6 +4318,16 @@ impl Engine {
         if network == crate::sms::NET {
             return crate::sms::dispatch(self, room, &ev, &text);
         }
+        if network == crate::gm::NET {
+            let (gm, inbox) = (self.gm.clone(), self.inbox.clone());
+            let reply_to = reply.as_ref().map(|r| r.1.clone());
+            self.rt.spawn(async move {
+                if let Err(e) = gm.send_text(&ev, &portal, &text, reply_to).await {
+                    inbox.sent(&ev, None, Some(&e.to_string()));
+                }
+            });
+            return;
+        }
         if network == crate::messenger::NET {
             let msgr = self.msgr_of(room);
             let reply = reply.map(|r| (r.1, r.2));
@@ -4286,7 +4476,17 @@ impl Engine {
 fn wire_text(network: &str, text: String, content: &Value) -> String {
     match content.get("com.omnichat.mentions").and_then(Value::as_object) {
         Some(map) if network == "discord" => crate::dc_guild::to_wire(&text, map),
-        _ => text,
+        _ => crate::engine::text_for_network(network, text),
+    }
+}
+
+/// A text as typed (with the app's markers) as `network` takes it: Telegram, Discord and
+/// Signal turn the markers into their own formatting when sending; the others get
+/// `[label](address)` links written out ("label (address)"), their only marker they lack.
+pub(crate) fn text_for_network(network: &str, text: String) -> String {
+    match network {
+        "telegram" | "discord" | crate::signal::NET => text,
+        _ => crate::richtext::links_as_text(&text),
     }
 }
 

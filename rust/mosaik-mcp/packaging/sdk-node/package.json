@@ -1,0 +1,13 @@
+{
+  "name": "@mosaik/sdk",
+  "version": "0.1.0",
+  "description": "Node client for mosaik-mcp's REST API: WhatsApp, Instagram, Telegram, Signal, Messenger and Discord accounts, chats, messages, calls, events and signed webhooks, from your own computer.",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" } },
+  "files": ["index.js", "index.d.ts", "README.md"],
+  "engines": { "node": ">=18" },
+  "license": "SEE LICENSE IN ../../LICENSE.md",
+  "private": true
+}

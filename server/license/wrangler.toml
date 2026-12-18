@@ -40,6 +40,15 @@ class_name = "LicenceSeats"
 tag = "licence-seats-v1"
 new_sqlite_classes = ["LicenceSeats"]
 
+# mosaik-mcp Free's trials, counted per messaging account connected (trials.js): one object.
+[[durable_objects.bindings]]
+name = "MCP_TRIALS"
+class_name = "McpTrials"
+
+[[migrations]]
+tag = "mcp-trials-v1"
+new_sqlite_classes = ["McpTrials"]
+
 [[kv_namespaces]]
 binding = "LICENSES"
 id = "REPLACE_WITH_KV_NAMESPACE_ID"
