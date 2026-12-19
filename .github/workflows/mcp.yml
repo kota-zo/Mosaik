@@ -86,7 +86,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust/mosaik-mcp
-          shared-key: mcp-${{ matrix.platform }}
+          shared-key: mcp-portable-${{ matrix.platform }}
           cache-on-failure: true
 
       - name: whatsapp-rust

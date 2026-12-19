@@ -74,6 +74,11 @@ impl Logins {
         // No method given: the network's recommended one, as the engine lists it (an empty one
         // would reach a way in the engine keeps but no longer offers, Instagram's direct login).
         let flow = if flow.is_empty() { recommended(engine, network).unwrap_or_default() } else { flow.to_string() };
+        // One login at a time on a network: one left unfinished (Ctrl+C, a closed chat) would
+        // share this one's place in the engine and take its code.
+        for old in self.unfinished(network) {
+            self.cancel(engine, &old);
+        }
         let answer = engine.start_login(network.to_string(), flow).map_err(|e| e.to_string())?;
         let (id, net, step) = parse(&answer)?;
         let session = Arc::new(Session {
@@ -148,6 +153,17 @@ impl Logins {
             s = session.changed.wait_timeout(s, deadline - now).unwrap().0;
         }
         Ok(s.clone())
+    }
+
+    fn unfinished(&self, network: &str) -> Vec<String> {
+        let all = self.sessions.lock().unwrap();
+        all.iter()
+            .filter(|(_, s)| {
+                let s = s.state.lock().unwrap();
+                s.network.eq_ignore_ascii_case(network) && s.step["type"] != "complete"
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     pub fn cancel(&self, engine: &Arc<Engine>, id: &str) {

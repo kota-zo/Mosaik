@@ -89,6 +89,23 @@ impl Engine {
         let msgr = self.msgr_of(room_id);
         self.rt.block_on(async move { msgr.vote_poll(&portal, poll_id, &answers).await })
     }
+
+    /// A text whose "@Name" parts mention people of the chat (`[{user_id, name}]`): shown with
+    /// the names here (`com.omnichat.mentions`), sent with Messenger's mentions.
+    pub(crate) fn msgr_send_text_mentions(&self, room_id: String, text: String, reply_to: String, list: &[Value]) -> R<String> {
+        let mut map = serde_json::Map::new();
+        let mut picks = vec![];
+        for m in list {
+            let (Some(uid), Some(name)) = (m["user_id"].as_str(), m["name"].as_str()) else { continue };
+            if name.is_empty() || !text.contains(&format!("@{name}")) || !uid.starts_with("@messenger_") || fbid_of(uid).is_none() {
+                continue;
+            }
+            map.insert(name.to_string(), Value::from(uid));
+            picks.push(format!("{name}\t{uid}"));
+        }
+        let map = if map.is_empty() { Value::Null } else { Value::Object(map) };
+        self.send_text_with(room_id, text, reply_to, picks, map)
+    }
 }
 
 /// The fbid of an app user ID (`@messenger_<fbid>:…`), or of a bare fbid.

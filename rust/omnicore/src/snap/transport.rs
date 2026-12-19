@@ -91,6 +91,16 @@ pub(crate) fn is_cdn(url: &str) -> bool {
     )
 }
 
+/// Where a sticker's picture may come from: Snapchat's own hosts, and GIPHY's.
+pub(super) fn is_media_host(url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|r| r.split('/').next()).unwrap_or("").to_ascii_lowercase();
+    is_cdn(url)
+        || matches!(
+            host.as_str(),
+            "i.giphy.com" | "media.giphy.com" | "media0.giphy.com" | "media1.giphy.com" | "media2.giphy.com" | "media3.giphy.com" | "media4.giphy.com"
+        )
+}
+
 pub(super) async fn fetch_cdn(http: &Client, url: &str) -> Result<Vec<u8>, Error> {
     fetch_media(http, url, false).await
 }
@@ -102,7 +112,7 @@ pub(super) async fn fetch_bolt(http: &Client, url: &str) -> Result<Vec<u8>, Erro
 }
 
 async fn fetch_media(http: &Client, url: &str, script: bool) -> Result<Vec<u8>, Error> {
-    if !is_cdn(url) {
+    if !is_media_host(url) {
         return Err(Error::Protocol("Snapchat media host not allowed."));
     }
     // As the page's <img> (or <video>) loads it, or its script.
@@ -199,6 +209,17 @@ pub(super) struct Access {
     /// The web client's name with the account's browser. The messaging service refuses
     /// requests ("invalid user agent") without a web client's name.
     client_ua: String,
+}
+
+impl Access {
+    /// What the duplex socket's upgrade carries: the bearer's token alone (the page passes it
+    /// as a subprotocol, which cannot hold "Bearer ") and the session's nonce cookie (a
+    /// snapchat.com cookie the browser also sends to the socket's host).
+    pub(super) fn duplex_credentials(&self) -> Option<(String, String)> {
+        let token = self.bearer.to_str().ok()?.strip_prefix("Bearer ")?.to_string();
+        let nonce = self.nonce.to_str().ok()?.to_string();
+        Some((token, nonce))
+    }
 }
 
 /// An HTTP client for one account: `browser` is the one web.snapchat.com runs in for it, and

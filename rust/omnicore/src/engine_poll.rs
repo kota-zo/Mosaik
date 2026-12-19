@@ -77,7 +77,11 @@ impl Engine {
     /// can: {vote, change, retract, close, voters}, limits: the network's poll caps}`.
     pub fn poll_state(&self, poll_event_id: String) -> R<String> {
         let (s, network, mut v) = self.poll_view(&poll_event_id)?;
-        let caps = polls::caps(&network);
+        let mut caps = polls::caps(&network);
+        // An Instagram account logged in as the app has its own calls (ig/native/polls.rs).
+        if network == crate::ig::NET {
+            self.ig_of(&s.room).poll_caps(&mut caps);
+        }
         // Names of the people who voted, as the chat knows them.
         if let Some(list) = v["answers"].as_array_mut() {
             for a in list {
@@ -154,7 +158,7 @@ impl Engine {
     }
 
     /// Asks the network for a poll's latest results, when it is shown (Telegram, Discord,
-    /// Messenger); the poll changes by itself when they come. Other networks: nothing.
+    /// Messenger, Instagram logged in as the app); the poll changes by itself when they come. Other networks: nothing.
     pub fn refresh_poll(&self, room_id: String, poll_event_id: String) -> R<()> {
         let (s, network, _) = self.poll_view(&poll_event_id)?;
         match network.as_str() {
@@ -180,6 +184,13 @@ impl Engine {
                         log::info!("messenger poll: {e}");
                     }
                 });
+                Ok(())
+            }
+            // Read as the app's voting screen reads it: every voter, with their names.
+            "instagram" => {
+                let remote = self.remote_message(&poll_event_id)?;
+                // A poll shown: at most once a minute (scrolling shows it again and again).
+                self.ig_of(&room_id).native_poll_refresh(&room_id, &remote, 60_000);
                 Ok(())
             }
             _ => Ok(()),

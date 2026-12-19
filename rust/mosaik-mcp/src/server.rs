@@ -1003,7 +1003,11 @@ pub struct CallArgs {
     pub goal: Option<String>,
     /// agent: the first sentence to say (otherwise the model makes it).
     pub first_words: Option<String>,
-    /// agent: who it answers for, said as such on the call ("Jules Martin"); default "the person I'm answering for".
+    /// agent: how it presents itself, in the user's words; default: as the assistant of the person it speaks for.
+    pub presents_itself: Option<String>,
+    /// agent: when it hangs up, in the user's words ("once the appointment is confirmed"), or "never"; default: once they say goodbye or need nothing more.
+    pub ends_when: Option<String>,
+    /// agent: who it speaks for, said as such on the call ("Jules Martin"); default "the person I speak for".
     pub speaking_for: Option<String>,
     /// agent: at most this many exchanges (default 30).
     pub max_turns: Option<usize>,
@@ -1038,7 +1042,7 @@ pub struct CallArgs {
     pub greeting_text: Option<String>,
     /// start, answer, agent: added to the agent's rules (who it speaks for, tone, what to do in each case).
     pub instructions: Option<String>,
-    /// start, answer, agent: the agent's whole prompt instead of the built-in one ({goal} and {language} filled in; safety lines kept).
+    /// start, answer, agent: the agent's whole prompt instead of the built-in one ({goal} and {language} filled in).
     pub system_prompt: Option<String>,
     /// start, answer, agent: hung up after this many minutes (default 15, at most 120).
     pub max_minutes: Option<u64>,
@@ -1056,6 +1060,8 @@ impl CallArgs {
             greeting_on_calls_placed: self.greeting_audio.as_ref().map(|_| true),
             greeting_text: self.greeting_text.clone(),
             instructions: self.instructions.clone(),
+            presents_itself: self.presents_itself.clone().filter(|f| !f.trim().is_empty()),
+            ends_when: self.ends_when.clone().filter(|f| !f.trim().is_empty()),
             speaking_for: self.speaking_for.clone().filter(|f| !f.trim().is_empty()),
             system_prompt: self.system_prompt.clone(),
             first_words: self.first_words.clone().filter(|f| !f.trim().is_empty()),
@@ -2839,7 +2845,10 @@ fn skill_entry() -> Skill {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_skills().build())
+        let mut caps = ServerCapabilities::builder().enable_tools().enable_resources().enable_skills().build();
+        // Claude Code's channels: a call that rings is pushed into the session (channel.rs).
+        caps.experimental = Some([(crate::channel::CAPABILITY.to_string(), Default::default())].into_iter().collect());
+        ServerConfig::new(caps)
             .with_server_info(Implementation::new("mosaik", env!("CARGO_PKG_VERSION")).with_title("Mosaik: WhatsApp, Telegram, Signal, Instagram, Messenger, Discord… for AI agents"))
             .with_instructions(skill::INSTRUCTIONS)
     }

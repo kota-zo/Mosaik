@@ -275,6 +275,9 @@ impl Engine {
     /// whose login is shared ("clone").
     pub fn link_export_session(&self, network: String, login_id: String) -> R<String> {
         self.link_phone_only()?;
+        if login_id.is_empty() || self.hidden_account(&network, &login_id) {
+            return Err(err("no such account"));
+        }
         let snap_clone = crate::link::snap_clone(&self.inbox);
         // Snapchat goes through the phone unless the computer asks for the phone's own login
         // ("Log in here", `link_snap_here`): a login of the computer's own would hold another
@@ -328,6 +331,9 @@ impl Engine {
     /// nothing; the new login is ended when the computer is removed.
     pub fn link_accept_telegram(&self, login_id: String, token_b64: String, device_id: String) -> R<()> {
         self.link_phone_only()?;
+        if login_id.is_empty() || self.hidden_account("telegram", &login_id) {
+            return Err(err("no such account"));
+        }
         // Kept under the computer's own ID, to end that login when it is removed.
         if !self.link.devices().iter().any(|d| d.id == device_id) {
             return Err(err("no such computer"));
@@ -380,6 +386,9 @@ impl Engine {
     /// Phone: lets the paired computer into Discord (the fingerprint of its discord.com/ra/ code).
     pub fn link_accept_discord(&self, login_id: String, fingerprint: String) -> R<()> {
         self.link_phone_only()?;
+        if login_id.is_empty() || self.hidden_account("discord", &login_id) {
+            return Err(err("no such account"));
+        }
         let dc = self.dc.of(&login_id);
         self.rt.block_on(async move { dc.approve_remote_auth(&fingerprint).await })
     }

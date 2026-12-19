@@ -161,6 +161,7 @@ pub fn start(core: Arc<Core>, journal: Arc<Journal>, rx: std::sync::mpsc::Receiv
             let mut trimmed = std::time::Instant::now();
             while let Ok(change) = rx.recv() {
                 for (kind, data) in event_of(&core, &change, &mut accounts, &mut calls) {
+                    crate::wake::on_event(&core.dir, kind, &data);
                     j.append(kind, data);
                 }
                 if trimmed.elapsed() > Duration::from_secs(3600) {

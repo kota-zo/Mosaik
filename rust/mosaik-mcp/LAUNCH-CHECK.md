@@ -16,8 +16,9 @@ npx -y mosaik-mcp setup
 - [ ] WhatsApp par code d'association : le code s'affiche. Une fois tapé sur le téléphone, la page
       et le terminal disent « ✓ Connecté à WhatsApp (votre nom) ».
 - [ ] « Connecter un autre compte » ramène la liste, avec ✓ à côté de WhatsApp.
-- [ ] Instagram : une fenêtre Chrome s'ouvre sur instagram.com ; connectez-vous normalement, elle se
-      ferme seule et la page affiche « ✓ Connecté à Instagram (votre nom) ».
+- [ ] Instagram : identifiant et mot de passe dans la page, puis le code demandé par Instagram ; la
+      page affiche « ✓ Connecté à Instagram (votre nom) ». (Une fenêtre instagram.com ne s'ouvre que
+      si Instagram demande une autre vérification.)
 - [ ] Entrée dans le terminal : le bilan liste les comptes par nom, les applis où c'est ajouté et
       la commande `mosaik-mcp`.
 

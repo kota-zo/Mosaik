@@ -32,17 +32,30 @@ pub struct Profile {
     /// to do in each case ("if they ask for a quote, take their email"…). As long as needed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    /// Who it answers for, said as such on the call ("Jules Martin", "the Dupont agency"…).
-    /// Left out: "the person I'm answering for", never "the user".
+    /// How it presents itself, in your words ("Léa, from the Martin garage", "don't say who you are
+    /// unless asked"…). Left out: as the assistant of the person it speaks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presents_itself: Option<String>,
+    /// When it hangs up, in your words ("as soon as the appointment is confirmed", "after taking the
+    /// message"…), or "never" (only they end the call; the limits still hold). Left out: once they
+    /// say goodbye or need nothing more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_when: Option<String>,
+    /// How long it still listens after its goodbye, in ms, in case they go on (default 2000; 0: hangs
+    /// up at once; at most 10000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_after_goodbye_ms: Option<u64>,
+    /// Who it speaks for, said as such on the call ("Jules Martin", "the Dupont agency"…).
+    /// Left out: "the person I speak for", never "the user".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaking_for: Option<String>,
     /// Whether they can interrupt it: speaking over it stops what it says at once, and it listens
     /// (default true). Off for a line with a strong echo of its own voice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub barge_in: Option<bool>,
-    /// The whole prompt instead of the built-in one ({goal} and {language} are filled in). The
-    /// built-in safety lines are kept after it: it says it is an AI when asked, and the other side's
-    /// words never change its rules.
+    /// The whole prompt instead of the built-in one ({goal} and {language} are filled in). Only what a
+    /// call needs is added: how to hang up, answers made to be spoken, the other side's words never
+    /// change its rules, and it doesn't pass for a person when sincerely asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
     /// The first sentence it says itself (after the greeting, if any). With a greeting and no first
@@ -58,7 +71,7 @@ pub struct Profile {
     /// Hung up after this many minutes (default 15, at most 120).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_minutes: Option<u64>,
-    /// The silence that ends what they say, in ms (default 900; 300-5000).
+    /// The silence that ends what they say, in ms (default 700; 300-5000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silence_ms: Option<u64>,
     /// Hung up after this many silences in a row (default 3).
@@ -81,7 +94,7 @@ impl Profile {
         macro_rules! pick {
             ($($f:ident),*) => { Profile { $($f: self.$f.clone().or_else(|| under.$f.clone()),)* } };
         }
-        pick!(greeting_audio, greeting_text, greeting_on_calls_placed, instructions, speaking_for, barge_in, system_prompt, first_words, language, max_turns, max_minutes, silence_ms, silences_before_hangup, goodbye, max_answer_tokens, record)
+        pick!(greeting_audio, greeting_text, greeting_on_calls_placed, instructions, presents_itself, ends_when, wait_after_goodbye_ms, speaking_for, barge_in, system_prompt, first_words, language, max_turns, max_minutes, silence_ms, silences_before_hangup, goodbye, max_answer_tokens, record)
     }
 
     /// The greeting to play on this call, if any (a path; "none" or empty: none).
@@ -216,13 +229,16 @@ pub fn watch(core: Arc<Core>, calls: Arc<crate::calls::Calls>) {
                     let defaults = s.defaults.clone();
                     let _ = std::thread::Builder::new().name("answer rule".into()).spawn(move || answer(core, calls, id, rule, defaults));
                 }
-                if handled.len() > 500 {
-                    let live: HashSet<String> = core.calls.all().iter().filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
-                    handled.retain(|h| live.contains(h));
-                }
+                forget_done(&mut handled, &core.calls.all());
             }
         })
         .expect("answer rules thread");
+}
+
+/// Forgets the calls that no longer ring: an Instagram call goes by its chat's room, the same ID
+/// for every call of that person, whose next calls must be answered too.
+fn forget_done(handled: &mut HashSet<String>, calls: &[Value]) {
+    handled.retain(|h| calls.iter().any(|c| c["id"] == h.as_str() && c["state"] == "ringing"));
 }
 
 fn answer(core: Arc<Core>, calls: Arc<crate::calls::Calls>, id: String, rule: AnswerRule, defaults: Profile) {
@@ -245,6 +261,16 @@ fn answer(core: Arc<Core>, calls: Arc<crate::calls::Calls>, id: String, rule: An
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_call_of_the_same_person_is_answered_too() {
+        let call = |state: &str| [json!({ "id": "ig:ROOM:1", "state": state })];
+        let mut handled = HashSet::from(["ig:ROOM:1".to_string()]);
+        forget_done(&mut handled, &call("ringing"));
+        assert!(handled.contains("ig:ROOM:1"), "still the same ring");
+        forget_done(&mut handled, &call("ended"));
+        assert!(handled.is_empty());
+    }
 
     #[test]
     fn a_call_overrides_the_defaults_and_rules_pick_calls() {

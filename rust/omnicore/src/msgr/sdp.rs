@@ -9,13 +9,72 @@ use super::thrift::{Struct, Value};
 
 const MAX_DELTA_SECTIONS: i64 = 64;
 
-/// A `SessionDescription` struct's plain SDP (field 1). Compressed SDPs (field 4, zstd with a
-/// dictionary of Meta's native apps) aren't read: web sessions get plain ones.
+/// A `SessionDescription` struct's SDP: plain (field 1), or compressed (field 4, its
+/// compression version in field 3), as the call server sends to the app's sessions. One that
+/// can't be read stays empty, and `MOSAIK_CALL_DUMP` (a directory) keeps its fields' shapes
+/// and bytes there to study.
 pub fn plain(sd: Option<&Struct>) -> String {
-    sd.map(|s| s.string(1)).unwrap_or_default()
+    let Some(s) = sd else { return String::new() };
+    let text = s.string(1);
+    if !text.is_empty() {
+        return text;
+    }
+    let data = s.bytes(4);
+    if data.is_empty() {
+        return String::new();
+    }
+    let out = decompress(s.int(3), data).and_then(|b| String::from_utf8(b).ok()).filter(|t| t.starts_with("v=0"));
+    if out.is_none() {
+        log::warn!("call SDP: compressed ({} bytes, shape {}) not read", data.len(), shape(s));
+        if let Some(dir) = std::env::var_os("MOSAIK_CALL_DUMP") {
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let base = std::path::Path::new(&dir).join(format!("sdp-{at}"));
+            let _ = std::fs::write(base.with_extension("bin"), data);
+            let _ = std::fs::write(base.with_extension("txt"), shape(s));
+        }
+    }
+    out.unwrap_or_default()
 }
 
-/// Whether the SDP came compressed (unreadable here).
+/// The call server's compression versions, for SDPs and message bodies alike, as the Android
+/// app's call engine reads them: 0 is plain zstd, 102 is zstd with a dictionary of SDP pieces
+/// (ID 0x5f6bec22) built into the app; any other is unknown.
+pub fn decompress(version: i64, data: &[u8]) -> Option<Vec<u8>> {
+    const MAX: usize = 1 << 20;
+    match version {
+        0 => zstd::bulk::decompress(data, MAX).ok(),
+        DICT_VERSION => zstd::bulk::Decompressor::with_dictionary(DICT_102).ok()?.decompress(data, MAX).ok(),
+        _ => None,
+    }
+}
+
+/// The dictionary of version 102: the Android app's (librtc.so), kept as it is for its
+/// compressed SDPs and bodies to be read.
+const DICT_102: &[u8] = include_bytes!("zstd-dict-102.bin");
+const DICT_VERSION: i64 = 102;
+
+/// A struct's fields as `id:type(len)`, values of numbers included (no text, no bytes).
+pub fn shape(s: &Struct) -> String {
+    use super::thrift::Value as V;
+    s.fields
+        .iter()
+        .map(|(id, v)| match v {
+            V::Bin(b) => format!("{id}:bin({})", b.len()),
+            V::Bool(x) => format!("{id}:bool={x}"),
+            V::Byte(x) => format!("{id}:i8={x}"),
+            V::I16(x) => format!("{id}:i16={x}"),
+            V::I32(x) => format!("{id}:i32={x}"),
+            V::I64(x) => format!("{id}:i64={x}"),
+            V::Double(_) => format!("{id}:f64"),
+            V::List { items, .. } => format!("{id}:list({})", items.len()),
+            V::Map { entries, .. } => format!("{id}:map({})", entries.len()),
+            V::Struct(st) => format!("{id}:{{{}}}", shape(st)),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether the SDP came compressed.
 pub fn compressed(sd: Option<&Struct>) -> bool {
     sd.is_some_and(|s| s.string(1).is_empty() && !s.bytes(4).is_empty())
 }
@@ -105,6 +164,22 @@ pub fn offer_from_delta(remote: &str, update: &Struct) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compressed_sdps_of_the_apps_sessions_are_read() {
+        // An SDP compressed by version 102 (the dictionary), and by version 0 (plain zstd).
+        let sdp = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtcp-mux\r\n";
+        let with_dict = zstd::bulk::Compressor::with_dictionary(2, DICT_102).unwrap().compress(sdp.as_bytes()).unwrap();
+        assert_eq!(&with_dict[5..9], &[0x22, 0xec, 0x6b, 0x5f], "names the dictionary");
+        let sd = Struct::new().set(3, super::super::thrift::Value::I64(102)).set(4, super::super::thrift::Value::Bin(with_dict));
+        assert_eq!(plain(Some(&sd)), sdp);
+        let bare = zstd::bulk::compress(sdp.as_bytes(), 2).unwrap();
+        let sd = Struct::new().set(3, super::super::thrift::Value::I64(0)).set(4, super::super::thrift::Value::Bin(bare.clone()));
+        assert_eq!(plain(Some(&sd)), sdp);
+        let sd = Struct::new().set(3, super::super::thrift::Value::I64(7)).set(4, super::super::thrift::Value::Bin(bare));
+        assert_eq!(plain(Some(&sd)), "", "an unknown version");
+        assert_eq!(plain(Some(&Struct::new().set(1, super::super::thrift::Value::str(sdp)))), sdp);
+    }
     use crate::msgr::thrift::T_I32;
     use crate::msgr::thrift::T_STRUCT;
 

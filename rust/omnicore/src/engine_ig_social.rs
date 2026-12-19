@@ -1,7 +1,9 @@
 // What one does with an Instagram post or reel besides looking at it: the Reels feed to
 // scroll, likes, comments (read, replies, likes, written, deleted) and reposts. Each call is
 // the one instagram.com makes (captured 29 Nov 2026 on the lab account), with the same
-// variables, so it reads to Instagram as the website.
+// variables, so it reads to Instagram as the website. An account logged in as the Android app
+// has no web session: it makes the app's own calls instead (ig/native/social.rs), whose
+// answers are read into the same JSON.
 
 use serde_json::{Value, json};
 
@@ -133,6 +135,15 @@ impl Engine {
             // A page that was only ads (left out) is followed by the next one, at most twice:
             // the app would otherwise take the empty page for the end.
             for _ in 0..3 {
+                if asker.native_api().is_some() {
+                    let page = media_page(&asker.native_reels(&after).await?);
+                    after = page["next"].as_str().unwrap_or("").to_string();
+                    if page["posts"].as_array().is_some_and(|p| !p.is_empty()) || after.is_empty() {
+                        return Ok::<_, EngineError>(page);
+                    }
+                    tokio::time::sleep(crate::client_id::jitter(std::time::Duration::from_millis(600), 0.3)).await;
+                    continue;
+                }
                 let vars = json!({
                     "after": if after.is_empty() { Value::Null } else { json!(after) },
                     "before": null,
@@ -177,6 +188,9 @@ impl Engine {
     pub fn instagram_like_media(&self, login_id: String, media_id: String, like: bool) -> R<()> {
         let ig = self.ig.of_room(&login_id);
         let pk = pk_of(&media_id)?;
+        if let Some(n) = ig.native_api() {
+            return self.rt.block_on(async move { n.like_media(&pk, like).await });
+        }
         let actor = self.ig_own_fbid(&ig)?;
         let doc = if like { ig::DOC_MEDIA_LIKE } else { ig::DOC_MEDIA_UNLIKE };
         let vars = json!({ "input": { "actor_id": actor, "client_mutation_id": "1", "container_module": "single_post", "media_id": pk } });
@@ -190,6 +204,10 @@ impl Engine {
         let ig = self.ig.of(&login_id);
         let pk = pk_of(&media_id)?;
         let me = ig.me().unwrap_or_default();
+        if let Some(n) = ig.native_api() {
+            let conn = self.rt.block_on(async move { n.comments(&pk, &next).await })?;
+            return Ok(comment_page(&conn, &me).to_string());
+        }
         let (doc, mut vars) = if next.is_empty() {
             (ig::DOC_COMMENTS, json!({ "media_id": pk }))
         } else {
@@ -208,6 +226,10 @@ impl Engine {
         let ig = self.ig.of(&login_id);
         let id = self::comment_id(&comment_id)?;
         let me = ig.me().unwrap_or_default();
+        if let Some(n) = ig.native_api() {
+            let conn = self.rt.block_on(async move { n.comment_replies(&id, &next).await })?;
+            return Ok(comment_page(&conn, &me).to_string());
+        }
         let mut vars = json!({
             "after": if next.is_empty() { Value::Null } else { json!(next) },
             "before": null, "parent_comment_id": id, "first": null, "last": null,
@@ -228,19 +250,26 @@ impl Engine {
         let ig = self.ig.of_room(&login_id);
         let pk = pk_of(&media_id)?;
         let me = ig.me().unwrap_or_default();
-        let mut data = json!({ "comment_text": text, "media_id": pk });
-        if !reply_to.trim().is_empty() {
-            // A number, as the website sends it.
-            let parent: u64 = comment_id(&reply_to)?.parse().map_err(|_| EngineError::msg("no comment"))?;
-            data["replied_to_comment_id"] = json!(parent);
-        }
-        let vars = json!({ "data": data, "root_connections": [] });
-        let v = self.rt.block_on(async move { ig.graphql(ig::DOC_COMMENT_SUBMIT, vars).await })?;
-        let c = v.pointer("/xig_comment_create/comment").filter(|c| c.is_object()).ok_or_else(|| {
-            let why = v.pointer("/xig_comment_create/message").and_then(Value::as_str).unwrap_or("Instagram did not take the comment");
-            EngineError::msg(why)
-        })?;
-        let mut out = comment_out(c, &me);
+        // A number, as the website and the app send it.
+        let parent: Option<u64> = match reply_to.trim() {
+            "" => None,
+            r => Some(comment_id(r)?.parse().map_err(|_| EngineError::msg("no comment"))?),
+        };
+        let c = if let Some(n) = ig.native_api() {
+            self.rt.block_on(async move { n.comment(&pk, &text, parent).await })?
+        } else {
+            let mut data = json!({ "comment_text": text, "media_id": pk });
+            if let Some(parent) = parent {
+                data["replied_to_comment_id"] = json!(parent);
+            }
+            let vars = json!({ "data": data, "root_connections": [] });
+            let v = self.rt.block_on(async move { ig.graphql(ig::DOC_COMMENT_SUBMIT, vars).await })?;
+            v.pointer("/xig_comment_create/comment").filter(|c| c.is_object()).cloned().ok_or_else(|| {
+                let why = v.pointer("/xig_comment_create/message").and_then(Value::as_str).unwrap_or("Instagram did not take the comment");
+                EngineError::msg(why)
+            })?
+        };
+        let mut out = comment_out(&c, &me);
         out["mine"] = json!(true);
         if !reply_to.trim().is_empty() {
             out["parent"] = json!(reply_to.trim());
@@ -253,6 +282,9 @@ impl Engine {
         let ig = self.ig.of_room(&login_id);
         let pk = pk_of(&media_id)?;
         let id = self::comment_id(&comment_id)?;
+        if let Some(n) = ig.native_api() {
+            return self.rt.block_on(async move { n.delete_comment(&pk, &id).await });
+        }
         let actor = self.ig_own_fbid(&ig)?;
         let vars = json!({ "input": { "actor_id": actor, "client_mutation_id": "1", "comment_id": id, "media_id": pk } });
         self.rt.block_on(async move { ig.graphql(ig::DOC_COMMENT_DELETE, vars).await }).map(|_| ())
@@ -262,6 +294,9 @@ impl Engine {
     pub fn instagram_like_comment(&self, login_id: String, comment_id: String, like: bool) -> R<()> {
         let ig = self.ig.of_room(&login_id);
         let id = self::comment_id(&comment_id)?;
+        if let Some(n) = ig.native_api() {
+            return self.rt.block_on(async move { n.like_comment(&id, like).await });
+        }
         let actor = self.ig_own_fbid(&ig)?;
         let doc = if like { ig::DOC_COMMENT_LIKE } else { ig::DOC_COMMENT_UNLIKE };
         let vars = json!({ "input": { "actor_id": actor, "client_mutation_id": "1", "comment_id": id } });
@@ -273,11 +308,17 @@ impl Engine {
     pub fn instagram_repost(&self, login_id: String, media_id: String) -> R<String> {
         let ig = self.ig.of_room(&login_id);
         let pk = pk_of(&media_id)?;
-        let actor = self.ig_own_fbid(&ig)?;
-        let vars = json!({ "input": { "actor_id": actor, "client_mutation_id": "1", "audience": 7, "media_id": pk, "note_style": 13, "text": "" } });
         let key = repost_key(&ig, &pk);
-        let v = self.rt.block_on(async move { ig.graphql(ig::DOC_REPOST, vars).await })?;
-        let id = v.pointer("/xdt_create_media_note_v2/id").map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).unwrap_or_default();
+        let id = if let Some(n) = ig.native_api() {
+            // The app's call takes the media's full ID ("<pk>_<owner>"): as given, else looked up.
+            let media = media_id.trim().to_string();
+            self.rt.block_on(async move { n.repost(&media).await })?
+        } else {
+            let actor = self.ig_own_fbid(&ig)?;
+            let vars = json!({ "input": { "actor_id": actor, "client_mutation_id": "1", "audience": 7, "media_id": pk, "note_style": 13, "text": "" } });
+            let v = self.rt.block_on(async move { ig.graphql(ig::DOC_REPOST, vars).await })?;
+            v.pointer("/xdt_create_media_note_v2/id").map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).unwrap_or_default()
+        };
         if id.is_empty() || id == "null" {
             return Err(EngineError::msg("Instagram did not take the repost"));
         }
@@ -293,9 +334,13 @@ impl Engine {
             .filter(|s| !s.is_empty())
             .or_else(|| key.as_ref().and_then(|k| self.inbox.setting(k)).filter(|s| !s.is_empty()))
             .ok_or_else(|| EngineError::msg("no repost"))?;
-        let actor = self.ig_own_fbid(&ig)?;
-        let vars = json!({ "input": { "actor_id": actor, "client_mutation_id": "1", "note_id": id } });
-        self.rt.block_on(async move { ig.graphql(ig::DOC_UNREPOST, vars).await })?;
+        if let Some(n) = ig.native_api() {
+            self.rt.block_on(async move { n.unrepost(&id).await })?;
+        } else {
+            let actor = self.ig_own_fbid(&ig)?;
+            let vars = json!({ "input": { "actor_id": actor, "client_mutation_id": "1", "note_id": id } });
+            self.rt.block_on(async move { ig.graphql(ig::DOC_UNREPOST, vars).await })?;
+        }
         if let Some(k) = key {
             self.inbox.set_setting(&k, "");
         }
@@ -371,6 +416,10 @@ impl Engine {
     pub fn instagram_likers(&self, login_id: String, media_id: String) -> R<String> {
         let ig = self.ig.of(&login_id);
         let pk = pk_of(&media_id)?;
+        if let Some(n) = ig.native_api() {
+            let people = self.rt.block_on(async move { n.likers(&pk).await })?;
+            return Ok(Value::Array(people).to_string());
+        }
         let v = self.rt.block_on(async move { ig.graphql(ig::DOC_LIKERS, json!({ "media_id": pk, "show_story_rings": false })).await })?;
         let out: Vec<Value> = v
             .pointer("/fetch__XDTMediaDict/likers_connection/edges")
@@ -454,6 +503,9 @@ impl Engine {
         let id = media_id.trim().to_string();
         if id.is_empty() {
             return Err(EngineError::msg("no media"));
+        }
+        if let Some(n) = ig.native_api() {
+            return self.rt.block_on(async move { n.delete_media(&id).await });
         }
         self.rt.block_on(async move { ig.delete_media(&id).await })
     }

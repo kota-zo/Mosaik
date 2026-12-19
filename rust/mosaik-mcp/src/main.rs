@@ -12,6 +12,7 @@ mod auto;
 mod browser;
 mod billing;
 mod calls;
+mod channel;
 mod catalog;
 mod control;
 mod access;
@@ -45,6 +46,7 @@ mod providers;
 mod voice;
 mod live;
 mod tips;
+mod wake;
 
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
@@ -54,7 +56,21 @@ use std::time::{Duration, Instant};
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
 
+/// `mosaik-mcp … | head`: the reader has closed the output, the command ends quietly. Only for the
+/// main thread: a thread of a running server never ends it.
+fn quiet_when_the_reader_leaves() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let gone = info.payload_as_str().is_some_and(|m| m.starts_with("failed printing to std") && (m.contains("os error 32") || m.contains("os error 232") || m.contains("os error 109")));
+        if gone && std::thread::current().name() == Some("main") {
+            std::process::exit(0);
+        }
+        usual(info);
+    }));
+}
+
 fn main() {
+    quiet_when_the_reader_leaves();
     // The TLS provider for every client that doesn't bring its own (WhatsApp's version check).
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -168,6 +184,7 @@ fn main() {
         "whisper" => whisper_cmd(&dir, &rest),
         "voice" => voice_cmd(&dir, &rest),
         "webhook" | "webhooks" => webhook_cmd(&dir, &rest),
+        "wake" => wake_cmd(&dir, &rest),
         "connect" => connect_cmd(&dir, &rest),
         // The REST API's OpenAPI 3.1 document, for a client generator (also GET /v1/openapi.json).
         "openapi" => {
@@ -323,12 +340,15 @@ fn serve(dir: PathBuf, tools: Option<Vec<String>>) -> i32 {
         Some(t) => server.with_grant(access::Grant::full("stdio").narrowed(Some(t))),
         None => server,
     };
+    let watched = dir.clone();
     let r = rt.block_on(async move {
         let running = match out {
             Some(out) => server.serve((tokio::io::stdin(), tokio::fs::File::from_std(out))).await,
             None => server.serve(rmcp::transport::stdio()).await,
         }
         .map_err(|e| e.to_string())?;
+        // A call that rings, pushed into the session of the clients that take it (channel.rs).
+        channel::spawn(watched, running.peer().clone());
         running.waiting().await.map_err(|e| e.to_string())?;
         Ok::<(), String>(())
     });
@@ -844,6 +864,33 @@ fn connect_cmd(dir: &std::path::Path, rest: &[String]) -> i32 {
             }
         }
     }
+}
+
+/// The command run when a call rings (wake.rs): set, shown, tried with a made-up call, removed.
+fn wake_cmd(dir: &std::path::Path, rest: &[String]) -> i32 {
+    match rest.first().map(String::as_str) {
+        None | Some("show") => println!("{}", wake::load(dir).map_or_else(|| i18n::t("No command runs when a call rings.").to_string(), |w| w.command)),
+        Some("set") => match wake::set(dir, &rest[1..].join(" ")) {
+            Ok(()) => println!("{}", i18n::t("This command will run each time a call rings, while mosaik-mcp runs. Try it: mosaik-mcp wake test")),
+            Err(e) => fatal(&e),
+        },
+        Some("test") => {
+            let Some(w) = wake::load(dir) else { fatal(i18n::t("No command runs when a call rings.")) };
+            let r = wake::run(dir, &w, &json!({ "call_id": "test", "network": "whatsapp", "who": "Test", "outgoing": false, "video": false }));
+            print!("{}", std::fs::read_to_string(dir.join("logs").join("wake.log")).unwrap_or_default());
+            match r {
+                Ok(end) => println!("{end}"),
+                Err(e) => fatal(&e),
+            }
+        }
+        Some("off") => match wake::off(dir) {
+            Ok(true) => println!("{}", i18n::t("Removed.")),
+            Ok(false) => println!("{}", i18n::t("No command runs when a call rings.")),
+            Err(e) => fatal(&e.to_string()),
+        },
+        _ => fatal("wake set '<command>' | wake show | wake test | wake off"),
+    }
+    0
 }
 
 /// Webhooks, at the terminal: add <url> [types…] (its secret shown once), list, remove <id>.

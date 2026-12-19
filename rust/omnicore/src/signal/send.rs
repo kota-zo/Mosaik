@@ -396,15 +396,29 @@ impl Signal {
         self.send_data(portal, &d, now).await.map(|_| ())
     }
 
-    /// Deletes one of our messages for everyone.
+    /// Deletes a message for everyone: one of ours (Delete), or, in a group where we are an
+    /// admin, someone else's (AdminDelete { targetAuthorAciBinary 1, targetSentTimestamp 2 }).
     pub async fn delete(&self, portal: &str, target_remote: &str) -> Res<()> {
         let group = self.group_ctx(portal)?;
-        let ts = self.own_message(target_remote)?;
-        let mut del = Vec::new();
-        crate::tt::pb::num(&mut del, 1, ts);
         let now = now();
-        let d = content::encode_data_with(17, &del, now, group.as_ref().map(|(m, r)| (m.as_slice(), *r)));
+        let d = self.delete_data(portal, target_remote, group.as_ref().map(|(m, r)| (m.as_slice(), *r)), now)?;
         self.send_data(portal, &d, now).await.map(|_| ())
+    }
+
+    /// The DataMessage that deletes `target_remote` for everyone, sent at `now`.
+    pub(super) fn delete_data(&self, portal: &str, target_remote: &str, group: Option<(&[u8], u32)>, now: u64) -> Res<Vec<u8>> {
+        let (author, ts) = split_id(target_remote).ok_or("unknown message")?;
+        let mut del = Vec::new();
+        if Some(&author) == self.me().as_ref() {
+            crate::tt::pb::num(&mut del, 1, ts);
+            return Ok(content::encode_data_with(17, &del, now, group));
+        }
+        let me = self.me().unwrap_or_default();
+        let admin = group.is_some() && self.group_state(portal).is_some_and(|s| s.is_admin(&me));
+        let aci = super::zkgroup::uuid_bytes(&author).filter(|_| admin).ok_or("Only your own messages can be changed.")?;
+        crate::tt::pb::bytes(&mut del, 1, &aci);
+        crate::tt::pb::num(&mut del, 2, ts);
+        Ok(content::encode_data_with(29, &del, now, group))
     }
 
     /// The sent time of one of our own messages (others' can't be deleted or edited for all).

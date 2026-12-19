@@ -24,6 +24,27 @@ impl Engine {
         if self.inbox.private.open_now() { Ok(()) } else { Err(closed()) }
     }
 
+    pub(crate) fn hidden_account(&self, network: &str, login: &str) -> bool {
+        self.inbox.private.account_hidden(network, login)
+    }
+
+    pub(crate) fn route_login(&self, network: &str, private: bool) -> R<()> {
+        if private {
+            self.private_session()?;
+            self.paid_allowed("private")?;
+        } else if !self.hidden_account(network, "") {
+            return Ok(());
+        }
+        let current = self.network_list(!private)?;
+        let existing: Vec<String> = current.as_array().into_iter().flatten().filter(|n| n["id"] == network)
+            .flat_map(|n| n["logins"].as_array().into_iter().flatten())
+            .filter_map(|a| a["id"].as_str().map(str::to_owned)).collect();
+        let db = self.inbox.db();
+        crate::private_space::route_login(&db, network, &existing, private)?;
+        self.inbox.private.load_accounts(&db)?;
+        Ok(())
+    }
+
     fn gesture(&self) -> Option<String> {
         conf(&self.inbox.db(), "gesture")
     }
@@ -73,13 +94,16 @@ impl Engine {
     /// The private chats, as `list_rooms` gives chats. Open session only.
     pub fn private_rooms(&self) -> R<String> {
         self.private_session()?;
-        self.rooms_json_in("", 0, None, "", true)
+        self.rooms_json_in("", i64::MAX, None, "", true)
     }
 
     /// Moves a chat into the private space or back to the inbox. Open session only.
     pub fn private_move(&self, room_id: String, private: bool) -> R<()> {
         self.private_session()?;
         self.paid_allowed("private")?;
+        if !private && self.inbox.portal(&room_id).is_some_and(|(n, id, _)| self.hidden_account(&n, &id)) {
+            return Err(closed());
+        }
         {
             let db = self.inbox.db();
             if private {
@@ -106,6 +130,7 @@ impl Engine {
         self.private_session()?;
         Ok(json!({
             "gesture": self.gesture().unwrap_or_default(),
+            "networks": self.network_list(true)?,
             "notify": self.inbox.private.notify(),
             "idle_secs": self.inbox.private.idle_secs(),
             "idle_choices": IDLE_CHOICES,
@@ -146,9 +171,11 @@ impl Engine {
         let rooms = self.inbox.private.rooms();
         {
             let db = self.inbox.db();
-            db.execute_batch("DELETE FROM private_room; DELETE FROM private_conf;")?;
+            let tx = db.unchecked_transaction()?;
+            tx.execute_batch("DELETE FROM private_room; DELETE FROM private_conf; DELETE FROM private_account;")?;
+            tx.commit()?;
+            self.inbox.private.load(&db)?;
         }
-        self.inbox.private.load(&self.inbox.db());
         self.inbox.private.end();
         for r in rooms {
             self.inbox.emit("room", &r, "", "", None);
@@ -186,6 +213,78 @@ mod tests {
 
     fn ids(list: &str) -> Vec<String> {
         serde_json::from_str::<Vec<Value>>(list).unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn every_android_entry_opens_only_with_the_selected_gesture() {
+        let (e, _, dir) = engine();
+        with_tier("privacy", || {
+            e.private_setup("title".into()).unwrap();
+            let mut current = "title";
+            for next in ["about", "row:notifications", "row:privacy", "row:chats", "row:messages",
+                         "row:storage", "row:devices", "row:help", "row:labs",
+                         "version:5", "version:6", "version:7", "version:8", "version:9", "title"] {
+                assert!(e.private_knock(current.into()));
+                e.private_open(current.into()).unwrap();
+                e.set_private_settings(json!({"gesture": next}).to_string()).unwrap();
+                e.private_close();
+                assert!(!e.private_knock(current.into()));
+                assert!(e.private_open(current.into()).is_err());
+                current = next;
+            }
+        });
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unreadable_account_rules_do_not_clear_privacy() {
+        let (e, _, dir) = engine();
+        {
+            let db = e.inbox.db();
+            crate::private_space::route_login(&db, "discord", &[], true).unwrap();
+            e.inbox.private.load(&db).unwrap();
+            db.execute_batch("DROP TABLE private_account").unwrap();
+            assert!(e.inbox.private.load(&db).is_err());
+            assert!(e.hidden_account("discord", "hidden"));
+        }
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn private_login_hides_the_first_sync_and_future_chats() {
+        let (e, _, dir) = engine();
+        assert!(e.route_login("discord", true).is_err());
+        with_tier("privacy", || {
+            e.private_setup("version:7".into()).unwrap();
+            e.private_open("version:7".into()).unwrap();
+            crate::private_space::route_login(&e.inbox.db(), "discord", &["public".into()], true).unwrap();
+            e.inbox.private.load_accounts(&e.inbox.db()).unwrap();
+            assert!(e.hidden_account("discord", "hidden"));
+            assert!(!e.hidden_account("discord", "public"));
+            assert!(!e.hidden_account("telegram", "hidden"));
+            let (room, _) = e.inbox.room_for("discord", "hidden", "one", true, "One");
+            e.inbox.add_message("discord", msg(&room, "a", "private"));
+            assert_eq!(ids(&e.private_rooms().unwrap()), [room.clone()]);
+            assert!(e.private_move(room.clone(), false).is_err());
+            let (channel, _) = e.inbox.room_for("discord", "hidden", "server-chat", false, "Channel");
+            e.inbox.db().execute("UPDATE room SET server='Community' WHERE room_id=?1", [&channel]).unwrap();
+            assert!(ids(&e.private_rooms().unwrap()).contains(&channel));
+            e.private_close();
+            e.inbox.private.load(&e.inbox.db()).unwrap();
+            assert!(e.inbox.private.hidden(&room));
+            assert!(ids(&e.list_rooms("discord".into(), 10, false).unwrap()).is_empty());
+            assert!(!e.inbox.private.has(&e.inbox.room_for("discord", "public", "two", true, "Two").0));
+            e.route_login("discord", false).unwrap();
+            assert!(e.hidden_account("discord", "hidden"));
+            assert!(!e.hidden_account("discord", "next"));
+            assert!(e.inbox.private.has(&e.inbox.room_for("discord", "hidden", "three", true, "Three").0));
+            assert!(!e.inbox.private.has(&e.inbox.room_for("discord", "next", "four", true, "Four").0));
+            assert!(e.inbox.private.has(&e.inbox.room_for("discord", "hidden", "five", true, "Five").0));
+        });
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

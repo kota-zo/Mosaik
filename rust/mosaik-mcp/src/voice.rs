@@ -309,8 +309,103 @@ pub fn speak(dir: &Path, words: &str, language: &str) -> Result<Vec<i16>, String
     let lang = if language.is_empty() { p.language.as_str() } else { language };
     match p.provider.as_str() {
         "system" | "" => calls::system_speak(dir, words, lang),
-        _ => crate::providers::speak(&p.call(&s.trusted_env, |x| x.tts_model), words, lang),
+        _ => {
+            let mut why = String::new();
+            for c in voices(p, &s.trusted_env) {
+                match crate::providers::speak(&c, words, lang) {
+                    Ok(v) => return Ok(v),
+                    Err(e) => {
+                        let next = used_up(&c, &e);
+                        why = e;
+                        if !next {
+                            break;
+                        }
+                    }
+                }
+            }
+            fallback(dir, words, lang, &why)
+        }
     }
+}
+
+/// Gemini's other voice models, tried in turn when the default one's quota is used up: a free key
+/// has about 10 sentences a day on each, counted apart.
+/// gemini-2.5-flash-preview-tts isn't one: its first sound takes 10 s.
+const GEMINI_VOICES: [&str; 2] = ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview"];
+
+/// How long a voice may take to its first sound in a call, then between two pieces of it. Past
+/// that the next voice speaks: a person left in silence hangs up.
+const FIRST_SOUND: std::time::Duration = std::time::Duration::from_secs(4);
+const NEXT_SOUND: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Runs `make` (which hands its sound over piece by piece) and passes the pieces to `on` as they
+/// come, for as long as they keep coming. A service that stays silent is left behind.
+fn in_time(first: std::time::Duration, next: std::time::Duration, make: impl FnOnce(&mut dyn FnMut(Vec<i16>)) -> Result<(), String> + Send + 'static, on: &mut dyn FnMut(Vec<i16>)) -> Result<(), String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<i16>, String>>();
+    std::thread::Builder::new()
+        .name("voice".into())
+        .spawn(move || {
+            if let Err(e) = make(&mut |x| {
+                let _ = tx.send(Ok(x));
+            }) {
+                let _ = tx.send(Err(e));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let mut wait = first;
+    loop {
+        match rx.recv_timeout(wait) {
+            Ok(piece) => on(piece?),
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => return Err(format!("{TOO_SLOW} ({} s)", wait.as_secs())),
+        }
+        wait = next;
+    }
+}
+
+const TOO_SLOW: &str = "no sound in time";
+
+/// The models used up, overloaded or too slow lately (not asked again for 10 minutes: a refusal costs time in a call).
+static USED_UP: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// The voice requests to try, in order: the one set, then, for Gemini with no model chosen by the
+/// user, its other models. Those used up lately are left out, unless all are.
+fn voices(p: &Provider, trusted: &[(String, String)]) -> Vec<crate::providers::Call<'static>> {
+    let first = p.call(trusted, |x| x.tts_model);
+    let mut all = vec![];
+    if first.service == "gemini" && p.model.is_empty() {
+        all.extend(GEMINI_VOICES.iter().filter(|m| **m != first.model).map(|m| {
+            let mut c = p.call(trusted, |x| x.tts_model);
+            c.model = m.to_string();
+            c
+        }));
+    }
+    all.insert(0, first);
+    let mut out = USED_UP.lock().unwrap();
+    out.retain(|(_, t)| t.elapsed() < std::time::Duration::from_secs(600));
+    if all.iter().any(|c| !out.iter().any(|(m, _)| *m == c.model)) {
+        all.retain(|c| !out.iter().any(|(m, _)| *m == c.model));
+    }
+    all
+}
+
+/// Whether another model is worth a try after this error (Gemini's quota, an overload, no sound
+/// in time); it is noted.
+fn used_up(c: &crate::providers::Call<'static>, e: &str) -> bool {
+    let quota = c.service == "gemini" && (e.contains("429") || e.contains("503") || e.starts_with(TOO_SLOW));
+    if quota {
+        log::info!("text to speech: {} set aside: {}", c.model, e.chars().take(120).collect::<String>());
+        USED_UP.lock().unwrap().push((c.model.clone(), std::time::Instant::now()));
+    }
+    quota
+}
+
+/// The computer's own voice when the service chosen refuses (a quota, a rate limit, a network
+/// error): in a call, a voice that changes is better than a person hung up on mid-sentence.
+fn fallback(dir: &Path, words: &str, lang: &str, why: &str) -> Result<Vec<i16>, String> {
+    log::warn!("text to speech: {why}; the computer's voice instead");
+    calls::system_speak(dir, words, lang).map_err(|e| format!("{why} (and the computer's voice: {e})"))
 }
 
 /// `speak`, handed as it comes where the service streams it (the call agent plays it meanwhile).
@@ -323,7 +418,35 @@ pub fn speak_stream(dir: &Path, words: &str, language: &str, on: &mut dyn FnMut(
             on(calls::system_speak(dir, words, lang)?);
             Ok(())
         }
-        _ => crate::providers::speak_stream(&p.call(&s.trusted_env, |x| x.tts_model), words, lang, on),
+        _ => {
+            // Falls back only if nothing was played yet: half a sentence twice would be worse.
+            let mut played = false;
+            let mut why = String::new();
+            for c in voices(p, &s.trusted_env) {
+                let (call, text, language) = (c.clone(), words.to_string(), lang.to_string());
+                let r = in_time(FIRST_SOUND, NEXT_SOUND, move |out| crate::providers::speak_stream(&call, &text, &language, out), &mut |x| {
+                    played = true;
+                    on(x)
+                });
+                match r {
+                    Err(e) if !played => {
+                        let next = used_up(&c, &e);
+                        why = e;
+                        if !next {
+                            break;
+                        }
+                    }
+                    // Cut in the middle: the conversation goes on, the call isn't hung up for it.
+                    Err(e) => {
+                        log::warn!("text to speech stopped in the middle: {e}");
+                        return Ok(());
+                    }
+                    Ok(()) => return Ok(()),
+                }
+            }
+            on(fallback(dir, words, lang, &why)?);
+            Ok(())
+        }
     }
 }
 
@@ -364,7 +487,7 @@ pub fn test(core: &Core, calls: &Calls) -> Value {
     } else {
         think(&core.dir, "Answer with the single word OK.", &[("user".into(), "Test".into())], 5).map(|t| json!({ "ok": true, "answer": t }))
     };
-    let shown = |r: Result<Value, String>| r.unwrap_or_else(|e| json!({ "ok": false, "error": if e.contains("premium feature") { "Transcription by an API needs MCP Pro.".to_string() } else { e } }));
+    let shown = |r: Result<Value, String>| r.unwrap_or_else(|e| json!({ "ok": false, "error": if e.contains("premium feature") { "Transcription of voice messages by an API needs MCP Pro (in calls it works on every plan).".to_string() } else { e } }));
     json!({
         "text_to_speech": { "provider": s.text_to_speech.provider, "result": shown(tts) },
         "speech_to_text": { "provider": s.speech_to_text.provider, "result": shown(stt) },
@@ -409,7 +532,8 @@ pub fn think_stream(dir: &Path, system: &str, turns: &[(String, String)], max_to
 pub fn live(core: &Core, language: &str, endpointing_ms: u64) -> Option<Result<crate::live::Live, String>> {
     let s = Settings::load(&core.dir);
     let p = &s.speech_to_text;
-    if p.provider != "deepgram" || core.engine.mcp_tier() < omnicore::McpTier::Pro {
+    // Every plan: on Free, calls are the discovery trial's (3 of 90 s), heard with the user's key.
+    if p.provider != "deepgram" {
         return None;
     }
     let call = p.call(&s.trusted_env, |x| x.stt_model);
@@ -419,6 +543,7 @@ pub fn live(core: &Core, language: &str, endpointing_ms: u64) -> Option<Result<c
 }
 
 pub enum Audio<'a> {
+    /// Speech heard in a call (the call agent, `call listen`, the voice test).
     Pcm(&'a [i16]),
     File(&'a Path),
 }
@@ -429,8 +554,11 @@ pub fn transcribe(core: &Core, calls: &Calls, audio: Audio, language: &str) -> R
     let p = &s.speech_to_text;
     let lang = if language.is_empty() { p.language.as_str() } else { language };
     if p.provider != "local" && !p.provider.is_empty() {
-        // Transcription by an API: MCP Pro and up (the local model is in every tier).
-        if core.engine.mcp_tier() < omnicore::McpTier::Pro {
+        // Transcription by an API: MCP Pro and up (the local model is in every tier), except the
+        // speech of a call: on Free, calls are the discovery trial's (3 of 90 s), and a local
+        // model too slow for a conversation would make them a poor first try. The user's own key
+        // either way.
+        if core.engine.mcp_tier() < omnicore::McpTier::Pro && !matches!(audio, Audio::Pcm(_)) {
             return Err("premium feature".into());
         }
         let (bytes, name) = match audio {
@@ -651,6 +779,35 @@ pub fn waveform(samples: &[i16]) -> Vec<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gemini's free quota is per model: the next one is tried, unless the user chose the model.
+    #[test]
+    fn a_voice_that_stays_silent_is_left_behind() {
+        let ms = std::time::Duration::from_millis;
+        let mut got = vec![];
+        let e = in_time(ms(100), ms(100), move |_| { std::thread::sleep(ms(2000)); Ok(()) }, &mut |x| got.extend(x)).unwrap_err();
+        assert!(e.starts_with(TOO_SLOW) && got.is_empty());
+        let c = Provider { provider: "gemini".into(), model: "slow-test".into(), ..Default::default() }.call(&[], |x| x.tts_model);
+        assert!(used_up(&c, &e), "the next voice is tried");
+        in_time(ms(2000), ms(2000), |out| { out(vec![1]); out(vec![2, 3]); Ok(()) }, &mut |x| got.extend(x)).unwrap();
+        assert_eq!(got, [1, 2, 3]);
+        assert_eq!(in_time(ms(2000), ms(2000), |_| Err("HTTP 429".into()), &mut |_| {}).unwrap_err(), "HTTP 429");
+    }
+
+    #[test]
+    fn geminis_next_voice_when_one_is_used_up() {
+        let p = Provider { provider: "gemini".into(), ..Default::default() };
+        let all = voices(&p, &[]);
+        assert_eq!(all.len(), 3);
+        assert!(!used_up(&all[0], "Gemini voice: the API answered 500"));
+        assert!(used_up(&all[0], "Gemini voice: the API answered 429 (quota)"));
+        assert_eq!(voices(&p, &[]).iter().map(|c| c.model.as_str()).collect::<Vec<_>>(), GEMINI_VOICES);
+        let own = Provider { provider: "gemini".into(), model: "my-tts".into(), ..Default::default() };
+        assert_eq!(voices(&own, &[]).len(), 1);
+        let other = Provider { provider: "openai".into(), ..Default::default() };
+        assert_eq!(voices(&other, &[]).len(), 1);
+        USED_UP.lock().unwrap().clear();
+    }
 
     #[test]
     fn ogg_opus_round_trip() {

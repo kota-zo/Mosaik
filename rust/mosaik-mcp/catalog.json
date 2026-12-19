@@ -613,6 +613,17 @@
    "doc": "Extra Privacy: has Mosaik's server delete the reports and suggestions sent from this phone.",
    "blocked": true
   },
+  "event_room": {
+   "topic": "messages",
+   "args": [
+    [
+     "event_id",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "The chat a message is in (\"\" when it isn't kept here)."
+  },
   "export_chat": {
    "topic": "chats",
    "args": [
@@ -678,6 +689,24 @@
    "returns": "JSON text",
    "doc": "The ghost-mode settings: {read, typing, online, stories, view_once} (Plus/Premium).",
    "plan": "Plus or Premium"
+  },
+  "has_premium": {
+   "topic": "app",
+   "args": [],
+   "returns": "boolean",
+   "doc": "Whether this install has the Premium features (Premium or Extra Privacy, given days included): for paid features run outside the engine, such as voice to text through the user's own speech API.",
+   "plan": "Premium"
+  },
+  "hide_chat_here": {
+   "topic": "chats",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Empties a chat on this device only and archives it: nothing is sent to the network, the conversation stays on the account and the other devices (unlike delete_chat, which deletes it on Instagram, Signal, Telegram… too)."
   },
   "hide_message": {
    "topic": "messages",
@@ -810,7 +839,7 @@
     ]
    ],
    "returns": "JSON text",
-   "doc": "Writes a comment on a post, or a reply to one of its comments ([reply_to] its ID); returns the new comment (same fields as `instagram_comments`). Posts a comment under a post or reel (reply_to: a comment's id, or \"\")."
+   "doc": "Writes a comment on a post, or a reply to one of its comments ([reply_to] its ID); returns the new comment (same fields as `instagram_comments`)."
   },
   "instagram_comment_likers": {
    "topic": "instagram/posts",
@@ -930,8 +959,19 @@
      "string"
     ]
    ],
-   "returns": "string",
-   "doc": "Changes your Instagram profile: changes_json with any of name, username, biography (150 characters), website; the rest stays."
+   "returns": "JSON text",
+   "doc": "Changes the Instagram profile: any of `name`, `username`, `biography`, `website` in [changes_json]; the rest stays. Returns the profile as Instagram now has it."
+  },
+  "instagram_end_web_session": {
+   "topic": "instagram/profiles",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "The Instagram account stops using its instagram.com session, to log in again as the Android app: as after an expired session, its chats stay and it is listed with `\"reconnect\": true` until logged in again (a new login fills its slot). Nothing for an account already logged in as the app."
   },
   "instagram_follow": {
    "topic": "instagram/profiles",
@@ -1340,7 +1380,7 @@
     ]
    ],
    "returns": "JSON text",
-   "doc": "A user's profile: name, bio, counts, whether you follow each other. can_message: whether you can write to them."
+   "doc": "A user's profile: name, bio, counts, whether you follow each other."
   },
   "instagram_profile_tab": {
    "topic": "instagram/profiles",
@@ -1662,7 +1702,7 @@
    "topic": "app",
    "args": [],
    "returns": "text",
-   "doc": "Labs: features not tested enough to be on by default, `{name: on}`. Today \"messenger_backup\": Messenger's older encrypted chats restored from Meta's backup with the user's PIN (never tried against Meta; wrong tries may lock the backup)."
+   "doc": "Labs: features not tested enough to be on by default, `{name: on}`. Today \"messenger_backup\": Messenger's older encrypted chats restored from Meta's backup with the user's PIN (never tried against Meta; wrong tries may lock the backup). (The Instagram login as the Android app, once \"instagram_native\" here, is every typed Instagram login now: `ig_native_login`.)"
   },
   "link_accept_discord": {
    "topic": "app",
@@ -2031,6 +2071,17 @@
    "doc": "Marks a status/story seen (`tell_sender` false: only here).",
    "plan": "Premium"
   },
+  "media_cached": {
+   "topic": "media",
+   "args": [
+    [
+     "uri",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "The file of a photo, video, voice note or file when it is already on the phone, \"\" when it is not: never downloads (the app decides from it whether to show the media or a tap-to-download place, per its automatic download settings)."
+  },
   "media_export": {
    "topic": "media",
    "args": [
@@ -2174,6 +2225,17 @@
    ],
    "returns": "JSON text",
    "doc": "A paid feature's data (`quick_replies`, `cards` by chat, `audience` by account), as `{key: value}`: refused without its plan."
+  },
+  "paid_items_kept": {
+   "topic": "app",
+   "args": [
+    [
+     "feature",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "A paid feature's items kept here, even after its plan ended: reading one's own items unlocks nothing (they don't run), and they can be seen before being removed."
   },
   "paid_verify": {
    "topic": "app",
@@ -2325,7 +2387,7 @@
     ]
    ],
    "returns": "JSON text",
-   "doc": "A call to the licence server for the app's Premium and referral pages: `path` one of /plans (the plans and prices offered to this phone), /portal (the buyer's Stripe page) and /leaderboard, /leaderboard/me; `body_json` an object. The install ID is added to the body here. Returns the server's answer (JSON), or its error."
+   "doc": "A call to the licence server for the app's Premium and referral pages: `path` one of /plans (the plans and prices offered to this phone), /portal (the buyer's Stripe page), /leaderboard, /leaderboard/me and /checkout/expire (a payment page given up); `body_json` an object. The install ID is added to the body here. Returns the server's answer (JSON), or its error."
   },
   "premium_status": {
    "topic": "app",
@@ -2456,6 +2518,21 @@
    "returns": "boolean",
    "doc": "The user is still in the space: the session goes on. False once it has ended."
   },
+  "profile_photo": {
+   "topic": "search",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "user_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Larger picture for the viewer only. An empty user selects the chat itself. Keep the thumbnail on screen when the network has no better picture."
+  },
   "purge_media": {
    "topic": "media",
    "args": [
@@ -2550,7 +2627,7 @@
     ]
    ],
    "returns": "nothing",
-   "doc": "Asks the network for a poll's latest results, when it is shown (Telegram, Discord, Messenger); the poll changes by itself when they come. Other networks: nothing."
+   "doc": "Asks the network for a poll's latest results, when it is shown (Telegram, Discord, Messenger, Instagram logged in as the app); the poll changes by itself when they come. Other networks: nothing."
   },
   "reminder_add": {
    "topic": "schedule",
@@ -2628,8 +2705,8 @@
      "string"
     ]
    ],
-   "returns": "string",
-   "doc": "Asks the network for the messages before the oldest one kept here (in the background; WhatsApp asks the phone, which must be online). Read the chat again after a few seconds."
+   "returns": "JSON text",
+   "doc": "Asks the network for the messages before the oldest one kept here (a page, in the background: they arrive as the chat's changes). Whether this network can."
   },
   "resend": {
    "topic": "messages",
@@ -2748,6 +2825,33 @@
    "returns": "JSON text",
    "doc": "Chats whose name matches, and messages containing the words."
   },
+  "search_inbox": {
+   "topic": "search",
+   "args": [
+    [
+     "query",
+     "string"
+    ],
+    [
+     "limit",
+     "integer"
+    ],
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "links",
+     "boolean"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": ""
+  },
   "search_messages": {
    "topic": "search",
    "args": [
@@ -2784,7 +2888,7 @@
     ]
    ],
    "returns": "JSON text",
-   "doc": "Known people matching the text; on WhatsApp a phone number is also looked up. On Instagram the first 5 say can_message (false: their profile has no Message button for you; start_chat refuses them)."
+   "doc": "Known people matching the text; on WhatsApp a phone number is also looked up."
   },
   "search_users_as": {
    "topic": "search",
@@ -2830,6 +2934,18 @@
    ],
    "returns": "JSON text",
    "doc": "Sends a contact card (`phones_json`: its numbers, [\"+33 6 …\", …]); WhatsApp only. Returns the message's event ID at once; it is sent in the background."
+  },
+  "send_due": {
+   "topic": "schedule",
+   "args": [
+    [
+     "max",
+     "integer"
+    ]
+   ],
+   "returns": "integer",
+   "doc": "Sends at most `max` of the scheduled messages that are due (the oldest first): mosaik-mcp sends them one at a time, at a person's pace. Returns how many it took.",
+   "blocked": true
   },
   "send_due_now": {
    "topic": "schedule",
@@ -3453,7 +3569,7 @@
     ]
    ],
    "returns": "nothing",
-   "doc": "Keeps (an empty `value`: forgets) one item of a paid feature: refused without its plan."
+   "doc": "Keeps one item of a paid feature (refused without its plan), or forgets it (an empty `value`, whatever the plan)."
   },
   "set_paid_items": {
    "topic": "app",
@@ -3788,7 +3904,7 @@
    "topic": "snapchat",
    "args": [],
    "returns": "text",
-   "doc": "What is saved in Snapchat chats by the app's setting (Plus): {on, text, photos, videos, audio, snaps, mine}.",
+   "doc": "What is saved in Snapchat chats by the app's setting (Plus): {on, text, photos, videos, audio, snaps, mine, older}.",
    "plan": "Plus"
   },
   "snap_save_message": {
@@ -4388,8 +4504,8 @@
      "string"
     ]
    ],
-   "returns": "string",
-   "doc": "Which phone numbers (with their country code) have WhatsApp, 50 at most a call: [{phone, on_whatsapp, jid}]. Nothing is sent to them."
+   "returns": "JSON text",
+   "doc": "Which phone numbers (with their country code, any spelling) have WhatsApp, 50 at most at a time: [{phone, on_whatsapp, jid}]. [phones_json] a JSON list. Nothing is sent to them."
   },
   "whatsapp_send_event": {
    "topic": "polls",

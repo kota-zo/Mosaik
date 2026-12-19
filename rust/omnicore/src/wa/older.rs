@@ -30,6 +30,13 @@ fn key(room: &str) -> String {
     format!("wa.older.{room}")
 }
 
+/// The chat's ID as the phone's history files it, when it isn't the room's: a person has a
+/// phone number ID and a LID, and the phone only finds the anchor of a request under the one
+/// its history uses (asked under the other, it answers with nothing).
+fn history_chat_key(room: &str) -> String {
+    format!("wa.histchat.{room}")
+}
+
 /// A message the phone looks for, to send the ones before it.
 #[derive(Debug, PartialEq)]
 struct Anchor {
@@ -96,7 +103,7 @@ impl Wa {
         let here = oldest_here(&self.inbox, room).map(|(id, me, ts)| Anchor { id, me, ts });
         let Some(a) = Anchor::oldest(saved, here) else { return Ok(()) };
         let client = self.client()?;
-        let jid = Self::jid(&chat)?;
+        let jid = Self::jid(&self.request_chat(room, &chat))?;
         // Known before sending: the answer can come before the send returns.
         let id = client.generate_message_id();
         let (tx, rx) = oneshot::channel();
@@ -111,6 +118,34 @@ impl Wa {
         }
         waiting().remove(id.as_str());
         Ok(())
+    }
+
+    /// The chat a request for older messages names: the one the phone's history uses.
+    fn request_chat(&self, room: &str, portal: &str) -> String {
+        self.inbox.setting(&history_chat_key(room)).filter(|c| !c.is_empty()).unwrap_or_else(|| portal.to_string())
+    }
+
+    /// A message of a one-to-one chat came under `chat`. The phone's history (`from_history`)
+    /// tells which ID it files the chat under; a live message only fills in when nothing is
+    /// known yet, and only for a phone number ID in a chat kept under the LID (the phone then
+    /// finds the oldest message under the number it came with).
+    pub(super) fn note_history_chat(&self, room: &str, chat: &str, from_history: bool) {
+        if chat.ends_with("@g.us") || chat.ends_with("@newsletter") || chat.ends_with("@broadcast") {
+            return;
+        }
+        let k = history_chat_key(room);
+        let known = self.inbox.setting(&k).filter(|c| !c.is_empty());
+        if !from_history && (known.is_some() || !chat.ends_with("@s.whatsapp.net")) {
+            return;
+        }
+        let Some((_, _, portal)) = self.inbox.portal(room) else { return };
+        if !from_history && !portal.ends_with("@lid") {
+            return;
+        }
+        let value = if chat == portal { "" } else { chat };
+        if known.as_deref().unwrap_or("") != value {
+            self.inbox.set_setting(&k, value);
+        }
     }
 
     /// A history sync came: when it answers one of these requests, where the next page starts
@@ -206,6 +241,39 @@ mod tests {
         assert_eq!(inbox.setting(&key(&room)).as_deref(), Some(""));
         // A history sync no request waits for changes nothing.
         wa.older_answer(Some("OTHER"), true, &[]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Requests name the chat as the phone's history does: its own ID first, else the phone
+    /// number a message came with in a chat kept under the LID.
+    #[test]
+    fn requests_name_the_chat_as_the_history_does() {
+        let dir = std::env::temp_dir().join(format!("omni-wa-histchat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = Arc::new(Sink(Mutex::new(vec![])));
+        let inbox = Arc::new(Inbox::open(&dir, sink).unwrap());
+        inbox.set_setting("wa.me", "33600000000@s.whatsapp.net");
+        let wa = Wa::new(inbox.clone(), dir.clone(), 0);
+        let (lid, pn) = ("123456789012345@lid", "41790000001@s.whatsapp.net");
+        let (room, _) = inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", lid, true, "Pseudo");
+        assert_eq!(wa.request_chat(&room, lid), lid);
+        // A live message under the phone number, in a chat kept under the LID.
+        wa.note_history_chat(&room, pn, false);
+        assert_eq!(wa.request_chat(&room, lid), pn);
+        // The phone's history files it under the LID: that wins, and a live message no longer changes it.
+        wa.note_history_chat(&room, lid, true);
+        assert_eq!(wa.request_chat(&room, lid), lid);
+        wa.note_history_chat(&room, pn, true);
+        assert_eq!(wa.request_chat(&room, lid), pn);
+        wa.note_history_chat(&room, "41790000002@s.whatsapp.net", false);
+        assert_eq!(wa.request_chat(&room, lid), pn);
+        // A chat kept under the phone number: live messages under the LID don't change it.
+        let (room2, _) = inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "41790000003@s.whatsapp.net", true, "Autre");
+        wa.note_history_chat(&room2, "999999999999999@lid", false);
+        assert_eq!(wa.request_chat(&room2, "41790000003@s.whatsapp.net"), "41790000003@s.whatsapp.net");
+        wa.note_history_chat(&room2, "999999999999999@lid", true);
+        assert_eq!(wa.request_chat(&room2, "41790000003@s.whatsapp.net"), "999999999999999@lid");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

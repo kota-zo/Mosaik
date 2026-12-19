@@ -262,8 +262,17 @@ impl Signal {
                 self.inbox.emit("typing", &room, "", NET, Some(json!({ "user_id": Inbox::user_id(NET, sender), "timeout_ms": timeout, "type": "text" })));
             }
         }
+        if let Some(note) = c.call_note.filter(|_| sender != me && !self.is_blocked(sender)) {
+            let body = match note {
+                content::CallNote::Ringing { video: false } => "Incoming call",
+                content::CallNote::Ringing { video: true } => "Incoming video call",
+                content::CallNote::Ended => "Call ended",
+            };
+            // A call rings on the phone (Mosaik can't answer it): said here, with a notification.
+            self.call_line(sender, false, ts, body, matches!(note, content::CallNote::Ringing { .. }));
+        }
         if let Some(s) = c.sync.filter(|_| sender == me) {
-            self.apply_sync(s).await;
+            self.apply_sync(s, ts).await;
         }
         if !c.decryption_error.is_empty() {
             self.peer_could_not_read(sender, device, &c.decryption_error);
@@ -381,12 +390,31 @@ impl Signal {
             self.inbox.redact(&room, &msg_id(sender, target));
             return;
         }
+        if let Some((author, target)) = &d.admin_delete {
+            // Someone else's message deleted for everyone: only a group's admins may (Signal's
+            // apps check it, the server doesn't), never in a one-to-one chat.
+            if !d.group_master_key.is_empty() && !author.is_empty()
+                && self.group_state(&group_portal(&zk::group_keys(&d.group_master_key).0)).is_some_and(|s| s.is_admin(sender)) {
+                self.inbox.redact(&room, &msg_id(author, *target));
+            }
+            return;
+        }
         if d.vote.is_some() {
             self.apply_vote(&room, sender, mine, d, ts);
             return;
         }
         if let Some(poll_ts) = d.poll_end {
             self.apply_poll_end(&room, sender, poll_ts);
+            return;
+        }
+        if let Some((on, author, target)) = &d.pin {
+            // A line in the chat that answers the message pinned or unpinned (when it is here).
+            let mut c = json!({ "msgtype": "m.notice", "body": if *on { "Pinned a message" } else { "Unpinned a message" } });
+            if let Some(ev) = self.inbox.event_of(&room, &msg_id(author, *target)) {
+                c["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": ev } });
+            }
+            let remote_sender = if mine { "" } else { sender };
+            self.inbox.add_message(NET, NewMessage { room: &room, remote_id: &msg_id(sender, ts), remote_sender, mine, ts: ts as i64, content: c, status: "sent", live: false });
             return;
         }
         let portal = if d.group_master_key.is_empty() { to.filter(|_| mine).unwrap_or(sender).to_string() } else { group_portal(&zk::group_keys(&d.group_master_key).0) };
@@ -616,6 +644,18 @@ impl Signal {
         self.inbox.edit(&room, &id, c, if d.timestamp > 0 { d.timestamp as i64 } else { crate::inbox::now_ms() });
     }
 
+    /// A line for a one-to-one call in the chat with `peer` (a call of ours when `mine`), once.
+    fn call_line(&self, peer: &str, mine: bool, ts: u64, body: &str, live: bool) {
+        let Some(room) = self.dm_room(peer) else { return };
+        let me = self.me().unwrap_or_default();
+        let id = msg_id(if mine { &me } else { peer }, ts);
+        if self.inbox.event_of(&room, &id).is_some() {
+            return;
+        }
+        let content = json!({ "msgtype": "m.notice", "body": body });
+        self.inbox.add_message(NET, NewMessage { room: &room, remote_id: &id, remote_sender: if mine { "" } else { peer }, mine, ts: ts as i64, content, status: "sent", live });
+    }
+
     // ---- Receipts ----
 
     fn delivered(&self, by: &str, timestamps: &[u64], ts: i64) {
@@ -643,7 +683,8 @@ impl Signal {
 
     // ---- What the phone syncs ----
 
-    async fn apply_sync(&self, s: content::Sync) {
+    /// `ts`: when the phone sent this sync message.
+    async fn apply_sync(&self, s: content::Sync, ts: u64) {
         if let Some(sent) = &s.sent {
             let to = (!sent.destination.is_empty()).then_some(sent.destination.as_str());
             let me = self.me().unwrap_or_default();
@@ -668,7 +709,10 @@ impl Signal {
                 self.read_until(&room, *t as i64);
             }
         }
-        self.apply_settings_sync(&s).await;
+        if let Some((peer, at, video)) = &s.call_made {
+            self.call_line(peer, true, if *at > 0 { *at } else { ts }, if *video { "Started a video call" } else { "Started a call" }, false);
+        }
+        self.apply_settings_sync(&s, ts).await;
         if let Some(blob) = s.contacts.clone() {
             let me = self.clone();
             tokio::spawn(async move {
@@ -904,5 +948,231 @@ mod tests {
         sg.decrypt_session(Ident::Aci, BOB, 1, true, &m2, None).unwrap();
         assert_eq!(sg.store.identity(BOB), Some(bob2.public_key.serialize().to_vec()));
         assert_eq!(notices(&sg), 1);
+    }
+
+    const CAROL: &str = "33333333-3333-3333-3333-333333333333";
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// A message of `author` sent at `ts`, put in `room` as received.
+    fn put(sg: &Signal, room: &str, author: &str, ts: u64) {
+        let mine = author == ME;
+        let content = json!({ "msgtype": "m.text", "body": format!("m{ts}") });
+        sg.inbox.add_message(NET, NewMessage { room, remote_id: &msg_id(author, ts), remote_sender: if mine { "" } else { author }, mine, ts: ts as i64, content, status: "sent", live: false });
+    }
+
+    fn present(sg: &Signal, room: &str, id: &str) -> bool {
+        sg.inbox
+            .db()
+            .query_row("SELECT e.redacted FROM rs_message m JOIN event e ON e.event_id=m.event_id WHERE m.room_id=? AND m.remote_id=?", [room, id], |r| r.get::<_, i64>(0))
+            .map(|r| r == 0)
+            .unwrap_or(false)
+    }
+
+    fn body_of(sg: &Signal, room: &str, id: &str) -> Value {
+        let c: String = sg.inbox.db().query_row("SELECT e.content FROM rs_message m JOIN event e ON e.event_id=m.event_id WHERE m.room_id=? AND m.remote_id=?", [room, id], |r| r.get(0)).unwrap();
+        serde_json::from_str(&c).unwrap()
+    }
+
+    /// A group known here with its state: Bob an admin, Carol and us plain members (or us an
+    /// admin too).
+    fn group(sg: &Signal, we_admin: bool) -> (Vec<u8>, String) {
+        use crate::signal::groups::{Member, State};
+        use crate::signal::zkgroup::{GroupParams, ServiceId, uuid_bytes};
+        let master = GroupParams::new_master(&[7; 32]).to_vec();
+        let portal = group_portal(&zk::group_keys(&master).0);
+        let m = |aci: &str, role| Member { id: ServiceId::aci(uuid_bytes(aci).unwrap()), role, profile_key: None };
+        let state = State { revision: 1, members: vec![m(BOB, 2), m(CAROL, 1), m(ME, if we_admin { 2 } else { 1 })], ..Default::default() };
+        sg.store.set_group(&portal, &json!({ "master": b64(&master), "revision": 1, "fetched": 1, "state": state.to_json() }));
+        (master, portal)
+    }
+
+    /// A group's state carries the profile key a member last gave the group: it never replaces
+    /// the one their own messages gave (81736cc), and is taken for people with none.
+    #[test]
+    fn group_state_keeps_known_profile_keys() {
+        let (sg, _) = signal();
+        sg.learn_profile_key(BOB, &[1; 32]);
+        sg.learn_profile_key_if_missing(BOB, &[2; 32]);
+        assert_eq!(sg.store.contact(BOB)["pk"].as_str(), Some(b64(&[1; 32]).as_str()));
+        sg.learn_profile_key_if_missing(CAROL, &[3; 32]);
+        assert_eq!(sg.store.contact(CAROL)["pk"].as_str(), Some(b64(&[3; 32]).as_str()));
+        // A message's key still replaces an older one.
+        sg.learn_profile_key(BOB, &[4; 32]);
+        assert_eq!(sg.store.contact(BOB)["pk"].as_str(), Some(b64(&[4; 32]).as_str()));
+    }
+
+    /// A chat deleted on the phone goes up to the newest message the phone had, newer ones
+    /// stay; without a list, up to when the phone deleted it; a local-only delete changes
+    /// nothing here (6aaa41b).
+    #[test]
+    fn chat_deleted_on_the_phone() {
+        let (sg, _) = signal();
+        let room = sg.dm_room(BOB).unwrap();
+        for ts in [100, 200, 300] {
+            put(&sg, &room, BOB, ts);
+        }
+        let bob = content::ConversationId { aci: BOB.into(), group_id: vec![] };
+        let d = content::DeleteForMe { chats: vec![(bob.clone(), vec![(BOB.into(), 200)])], ..Default::default() };
+        sg.apply_delete_for_me(&d, 250);
+        assert!(!present(&sg, &room, &msg_id(BOB, 100)) && !present(&sg, &room, &msg_id(BOB, 200)));
+        assert!(present(&sg, &room, &msg_id(BOB, 300)));
+        // An older delete without a list leaves the newer message.
+        let d = content::DeleteForMe { chats: vec![(bob.clone(), vec![])], ..Default::default() };
+        sg.apply_delete_for_me(&d, 250);
+        assert!(present(&sg, &room, &msg_id(BOB, 300)));
+        sg.apply_delete_for_me(&d, 400);
+        assert!(!present(&sg, &room, &msg_id(BOB, 300)));
+
+        // localOnlyConversationDelete (3) is not taken as a chat delete.
+        let mut conv = Vec::new();
+        crate::tt::pb::bytes(&mut conv, 1, &uuid_bytes_of(BOB));
+        let mut local = Vec::new();
+        crate::tt::pb::bytes(&mut local, 1, &{
+            let mut c = Vec::new();
+            crate::tt::pb::bytes(&mut c, 4, &uuid_bytes_of(BOB));
+            c
+        });
+        let mut dfm = Vec::new();
+        crate::tt::pb::bytes(&mut dfm, 3, &local);
+        let mut sm = Vec::new();
+        crate::tt::pb::bytes(&mut sm, 22, &dfm);
+        assert!(content::parse_sync(&sm).delete_for_me.unwrap().chats.is_empty());
+    }
+
+    fn uuid_bytes_of(aci: &str) -> Vec<u8> {
+        crate::signal::zkgroup::uuid_bytes(aci).unwrap().to_vec()
+    }
+
+    /// AdminDelete: a group admin's delete of someone else's message is applied; a plain
+    /// member's is not, and neither is one in a one-to-one chat.
+    #[test]
+    fn admin_deletes() {
+        let (sg, _) = signal();
+        let (master, portal) = group(&sg, false);
+        let room = sg.group_room(&master, 1).unwrap();
+        put(&sg, &room, CAROL, 100);
+        put(&sg, &room, BOB, 110);
+        let data = |author: &str, ts: u64| Data { group_master_key: master.clone(), group_revision: 1, admin_delete: Some((author.into(), ts)), ..Default::default() };
+        block_on(sg.apply_data(CAROL, &data(BOB, 110), 500, None, true));
+        assert!(present(&sg, &room, &msg_id(BOB, 110)));
+        block_on(sg.apply_data(BOB, &data(CAROL, 100), 501, None, true));
+        assert!(!present(&sg, &room, &msg_id(CAROL, 100)));
+        let dm = sg.dm_room(BOB).unwrap();
+        put(&sg, &dm, ME, 120);
+        block_on(sg.apply_data(BOB, &Data { admin_delete: Some((ME.into(), 120)), ..Default::default() }, 502, None, true));
+        assert!(present(&sg, &dm, &msg_id(ME, 120)));
+
+        // Sending: our own message with Delete (17); someone else's with AdminDelete (29) only
+        // as an admin.
+        let g = Some((master.as_slice(), 1));
+        let d = sg.delete_data(&portal, &msg_id(ME, 120), g, 900).unwrap();
+        assert_eq!(crate::tt::pb::Msg::parse(&d).msg(17).num(1), 120);
+        assert!(sg.delete_data(&portal, &msg_id(CAROL, 100), g, 900).is_err());
+        assert!(!sg.is_group_admin(&portal));
+        group(&sg, true);
+        assert!(sg.is_group_admin(&portal));
+        let d = sg.delete_data(&portal, &msg_id(CAROL, 100), g, 900).unwrap();
+        let a = crate::tt::pb::Msg::parse(&d);
+        assert_eq!((a.msg(29).bytes(1).to_vec(), a.msg(29).num(2), a.msg(15).bytes(1).to_vec()), (uuid_bytes_of(CAROL), 100, master.clone()));
+        let parsed = content::parse_data(&d);
+        assert_eq!(parsed.admin_delete, Some((CAROL.to_string(), 100)));
+        assert!(sg.delete_data(&BOB.to_string(), &msg_id(CAROL, 100), None, 900).is_err());
+    }
+
+    /// A pinned or unpinned message: a line in the chat answering it.
+    #[test]
+    fn pins_are_shown() {
+        let (sg, _) = signal();
+        let (master, _) = group(&sg, false);
+        let room = sg.group_room(&master, 1).unwrap();
+        put(&sg, &room, CAROL, 100);
+        let mut pin = Vec::new();
+        crate::tt::pb::bytes(&mut pin, 1, &uuid_bytes_of(CAROL));
+        crate::tt::pb::num(&mut pin, 2, 100);
+        crate::tt::pb::num(&mut pin, 4, 1);
+        let mut raw = content::encode_data_with(27, &pin, 600, Some((&master, 1)));
+        let d = content::parse_data(&raw);
+        assert_eq!(d.pin, Some((true, CAROL.to_string(), 100)));
+        block_on(sg.apply_data(BOB, &d, 600, None, true));
+        let c = body_of(&sg, &room, &msg_id(BOB, 600));
+        assert_eq!(c["body"], "Pinned a message");
+        assert!(c["m.relates_to"]["m.in_reply_to"]["event_id"].as_str().is_some());
+        // Unpin has no duration: the author and the time only (fields 1 and 2).
+        raw = content::encode_data_with(28, &pin[..20], 700, Some((&master, 1)));
+        let d = content::parse_data(&raw);
+        assert_eq!(d.pin, Some((false, CAROL.to_string(), 100)));
+        block_on(sg.apply_data(BOB, &d, 700, None, true));
+        assert_eq!(body_of(&sg, &room, &msg_id(BOB, 700))["body"], "Unpinned a message");
+    }
+
+    /// One-to-one calls: an offer rings (video or not), a hangup that isn't "answered on
+    /// another device" ends it, the rest of the call says nothing; a call made on the phone is
+    /// ours.
+    #[test]
+    fn calls_leave_a_line() {
+        let (sg, _) = signal();
+        let call = |field: u32, inner: Vec<u8>| {
+            let mut cm = Vec::new();
+            crate::tt::pb::bytes(&mut cm, field, &inner);
+            let mut c = Vec::new();
+            crate::tt::pb::bytes(&mut c, 3, &cm);
+            content::parse_content(&c)
+        };
+        let num = |f: u32, v: u64| {
+            let mut b = Vec::new();
+            crate::tt::pb::num(&mut b, 1, 9);
+            crate::tt::pb::num(&mut b, f, v);
+            b
+        };
+        let offer = call(1, num(3, 1));
+        assert_eq!(offer.call_note, Some(content::CallNote::Ringing { video: true }));
+        assert_eq!(call(7, num(2, 1)).call_note, None);
+        assert_eq!(call(7, num(2, 0)).call_note, Some(content::CallNote::Ended));
+        assert_eq!(call(3, num(5, 0)).call_note, None);
+        block_on(sg.apply(BOB, 1, 800, 800, offer.clone()));
+        block_on(sg.apply(BOB, 1, 800, 800, offer));
+        let room = sg.dm_room(BOB).unwrap();
+        assert_eq!(body_of(&sg, &room, &msg_id(BOB, 800))["body"], "Incoming video call");
+        let n: i64 = sg.inbox.db().query_row("SELECT COUNT(*) FROM rs_message WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+
+        // SyncMessage.CallEvent 19: an outgoing audio call, accepted.
+        let mut ev = Vec::new();
+        crate::tt::pb::bytes(&mut ev, 1, &uuid_bytes_of(BOB));
+        crate::tt::pb::num(&mut ev, 3, 900);
+        crate::tt::pb::num(&mut ev, 4, 1);
+        crate::tt::pb::num(&mut ev, 5, 2);
+        crate::tt::pb::num(&mut ev, 6, 1);
+        let mut sm = Vec::new();
+        crate::tt::pb::bytes(&mut sm, 19, &ev);
+        let s = content::parse_sync(&sm);
+        assert_eq!(s.call_made, Some((BOB.to_string(), 900, false)));
+        block_on(sg.apply_sync(s, 950));
+        assert_eq!(body_of(&sg, &room, &msg_id(ME, 900))["body"], "Started a call");
+        // An incoming one, or a group call, is not taken from the sync.
+        let mut inc = Vec::new();
+        crate::tt::pb::bytes(&mut inc, 1, &uuid_bytes_of(BOB));
+        crate::tt::pb::num(&mut inc, 3, 900);
+        crate::tt::pb::num(&mut inc, 4, 1);
+        crate::tt::pb::num(&mut inc, 5, 1);
+        crate::tt::pb::num(&mut inc, 6, 1);
+        let mut sm = Vec::new();
+        crate::tt::pb::bytes(&mut sm, 19, &inc);
+        assert_eq!(content::parse_sync(&sm).call_made, None);
+    }
+
+    /// A new chat from the app: by Signal ID, or by the number of a known contact.
+    #[test]
+    fn start_chat_by_id_or_known_number() {
+        let (sg, _) = signal();
+        let room = sg.start_chat(&format!("@signal_{BOB}:omni.local")).unwrap();
+        assert_eq!(sg.start_chat(BOB).unwrap(), room);
+        sg.store.set_contact(BOB, &json!({ "number": "+33 6 12 34 56 78" }));
+        assert_eq!(sg.start_chat("tel:+33612345678").unwrap(), room);
+        assert!(sg.start_chat("+15550000000").is_err());
+        assert!(sg.start_chat("someone").is_err());
     }
 }

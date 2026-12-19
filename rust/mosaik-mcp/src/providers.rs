@@ -196,6 +196,7 @@ fn locale(lang: &str) -> String {
 }
 
 /// What a call to a service needs.
+#[derive(Clone)]
 pub struct Call<'a> {
     pub service: &'a str,
     pub base: String,
@@ -228,9 +229,9 @@ pub fn transcribe(c: &Call, samples: &[i16], file: Option<(&str, &[u8])>, lang: 
         "gemini" => {
             let key = need_key(c)?;
             let ask = if lang.is_empty() {
-                "Transcribe this speech exactly, in the language it is spoken. Answer with the words only; nothing if there is no speech.".to_string()
+                "Transcribe this speech exactly, in the language it is spoken. One line with the spoken words only: no times, no speaker names, no comments. Nothing if there is no speech.".to_string()
             } else {
-                format!("Transcribe this speech exactly (language: {lang}). Answer with the words only; nothing if there is no speech.")
+                format!("Transcribe this speech exactly (language: {lang}). One line with the spoken words only: no times, no speaker names, no comments. Nothing if there is no speech.")
             };
             let body = json!({
                 "contents": [{ "parts": [

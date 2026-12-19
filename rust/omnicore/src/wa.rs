@@ -39,9 +39,14 @@ mod chat_state;
 mod events;
 mod extras;
 mod format;
+/// Group admin: adding people, admins, settings, invite link, join requests.
+mod group_admin;
 mod identity;
 mod manage;
 pub(crate) mod media_retry;
+mod mp4;
+/// Lines for what can't be read here (undecryptable messages, timer changes).
+mod notices;
 mod phone;
 mod older;
 mod push;
@@ -86,10 +91,82 @@ struct Inner {
     /// presence was last asked for.
     available_at: i64,
     subscribed: std::collections::HashMap<String, i64>,
-    /// The number a login by pairing code is for, and how many times its code was asked
-    /// for again after the connection was too slow (see `PairingCodeError`).
-    pair_phone: Option<String>,
-    pair_retries: u8,
+    /// A login by pairing code in progress (see `PhonePairing`).
+    pair: PhonePairing,
+}
+
+/// A login by phone number, step by step. WhatsApp takes the request for a code
+/// (`companion_hello`) only once it has offered this connection for linking, with the
+/// `pair-device` that also carries the QR refs: whatsmeow's `PairPhone` asks its callers to
+/// wait for the first QR, and mautrix-whatsapp waits for it before asking. whatsapp-rust's
+/// `with_pair_code` asks as soon as the Noise socket is up, before that offer: the request
+/// went unanswered for its 30 s, came back as a timeout ("couldn't reach WhatsApp"), and the
+/// retries, also made as soon as the socket was up, met the same fate. So the code is asked
+/// for here at the connection's first QR, and the QRs themselves are not shown.
+#[derive(Default, Debug)]
+struct PhonePairing {
+    /// The number, while a login by pairing code is in progress.
+    phone: Option<String>,
+    /// WhatsApp offered this connection for linking (its first QR came).
+    offered: bool,
+    /// A code is to be asked for at the next offer.
+    wanted: bool,
+    /// How many times the code was asked for again after going unanswered.
+    retries: u8,
+}
+
+/// What to do after a request for a pairing code went unanswered.
+#[derive(Debug, PartialEq)]
+enum PairRetry {
+    /// Ask again now, on this connection, already offered for linking.
+    Now(String),
+    /// Ask again at the next offer (the connection is coming back).
+    AtNextQr,
+    /// Asked enough: tell the person.
+    GiveUp,
+}
+
+impl PhonePairing {
+    /// A new login: by phone number when `phone` is given, by QR code otherwise.
+    fn start(phone: Option<String>) -> Self {
+        Self { wanted: phone.is_some(), phone, offered: false, retries: 0 }
+    }
+
+    /// A QR came: the connection is offered for linking. Gives the number to ask a code
+    /// for, once per offer that wants one.
+    fn on_qr(&mut self) -> Option<String> {
+        self.offered = true;
+        if self.wanted {
+            self.wanted = false;
+            return self.phone.clone();
+        }
+        None
+    }
+
+    /// The connection closed: the next one has to be offered again before asking.
+    fn on_disconnected(&mut self) {
+        self.offered = false;
+    }
+
+    /// The request for a code went unanswered (WhatsApp unreachable or too slow).
+    fn on_unanswered(&mut self) -> PairRetry {
+        let Some(phone) = self.phone.clone() else { return PairRetry::GiveUp };
+        if self.retries >= 2 {
+            return PairRetry::GiveUp;
+        }
+        self.retries += 1;
+        if self.offered {
+            PairRetry::Now(phone)
+        } else {
+            self.wanted = true;
+            PairRetry::AtNextQr
+        }
+    }
+
+    /// Whether the QRs are for the login screen (a login by QR code).
+    fn shows_qr(&self) -> bool {
+        self.phone.is_none()
+    }
 }
 
 #[derive(Clone)]
@@ -115,7 +192,7 @@ fn err(e: impl std::fmt::Display) -> EngineError {
 impl Wa {
     pub fn new(inbox: Arc<Inbox>, dir: PathBuf, slot: u32) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let wa = Self { inbox, dir, slot, inner: Arc::new(Mutex::new(Inner { client: None, handle: None, connected: false, available_at: 0, subscribed: Default::default(), pair_phone: None, pair_retries: 0 })), login_tx: tx, login_rx: Arc::new(tokio::sync::Mutex::new(rx)) };
+        let wa = Self { inbox, dir, slot, inner: Arc::new(Mutex::new(Inner { client: None, handle: None, connected: false, available_at: 0, subscribed: Default::default(), pair: PhonePairing::default() })), login_tx: tx, login_rx: Arc::new(tokio::sync::Mutex::new(rx)) };
         wa.init_polls();
         wa.init_identity();
         wa
@@ -170,14 +247,28 @@ impl Wa {
         }
     }
 
-    /// The next step of a login in progress (waits up to 3 minutes).
-    pub async fn next_login_event(&self) -> LoginEvent {
-        let mut rx = self.login_rx.lock().await;
-        match tokio::time::timeout(Duration::from_secs(180), rx.recv()).await {
-            Ok(Some(e)) => e,
-            Ok(None) => LoginEvent::Failed("login ended".into()),
-            Err(_) => LoginEvent::Failed("The code expired. Start again.".into()),
+    /// The next step of a login in progress (waits up to 3 minutes), while `alive`: a login
+    /// given up (its terminal closed) must not take the code meant for the next one.
+    pub async fn next_login_event(&self, alive: impl Fn() -> bool) -> LoginEvent {
+        let gone = || LoginEvent::Failed("login session ended, start again".into());
+        let until = tokio::time::Instant::now() + Duration::from_secs(180);
+        while tokio::time::Instant::now() < until {
+            // Let go of between two looks, so that a newer login gets its turn.
+            let mut rx = self.login_rx.lock().await;
+            if !alive() {
+                return gone();
+            }
+            match tokio::time::timeout(Duration::from_millis(400), rx.recv()).await {
+                Ok(Some(e)) if alive() => return e,
+                Ok(Some(e)) => {
+                    let _ = self.login_tx.send(e);
+                    return gone();
+                }
+                Ok(None) => return LoginEvent::Failed("login ended".into()),
+                Err(_) => {}
+            }
         }
+        LoginEvent::Failed("The code expired. Start again.".into())
     }
 
     /// Connects: resumes the saved session, or links a new one (pair: Some(phone) for a
@@ -204,20 +295,15 @@ impl Wa {
                 return;
             }
         };
-        let (qr, code, events) = (self.clone(), self.clone(), self.clone());
-        let mut builder = Bot::builder()
+        let (code, events) = (self.clone(), self.clone());
+        crate::init_tls();
+        let builder = Bot::builder()
             .with_backend(backend)
             .with_device_props(crate::client_id::whatsapp_device_props())
             // Online only while a chat is on screen (`view`), never by itself at each
             // (re)connection: otherwise ghost mode would show the account online, and the
             // phone would stop being notified while Mosaik runs.
             .with_presence_policy(whatsapp_rust::PresencePolicy::Manual)
-            .on_qr_code(move |c, _timeout| {
-                let w = qr.clone();
-                async move {
-                    let _ = w.login_tx.send(LoginEvent::Qr(c));
-                }
-            })
             .on_pair_code(move |c, _timeout| {
                 let w = code.clone();
                 async move {
@@ -228,14 +314,9 @@ impl Wa {
                 let w = events.clone();
                 async move { w.on_event(&e, &client).await }
             });
-        {
-            let mut i = self.lock();
-            i.pair_phone = pair.clone().filter(|p| !p.is_empty());
-            i.pair_retries = 0;
-        }
-        if let Some(phone) = pair.filter(|p| !p.is_empty()) {
-            builder = builder.with_pair_code(PairCodeOptions { phone_number: phone, ..Default::default() });
-        }
+        // The QRs and the code are both handled in `on_event` (see `PhonePairing`).
+        let by_phone = pair.filter(|p| !p.is_empty());
+        self.lock().pair = PhonePairing::start(by_phone.clone());
         let bot = match builder.build().await {
             Ok(b) => b,
             Err(e) => {
@@ -246,36 +327,58 @@ impl Wa {
         let client = bot.client();
         // The phone's language and region, as WhatsApp Web sends its browser's.
         client.set_client_profile(crate::client_id::whatsapp_profile()).await;
+        // Known before the Bot runs: its first QR may come before `spawn` returns, and
+        // `on_event` only takes the QRs of the current client.
+        self.lock().client = Some(client.clone());
         let handle = bot.spawn();
-        let mut i = self.lock();
-        i.client = Some(client);
-        i.handle = Some(handle);
+        self.lock().handle = Some(handle);
+        if by_phone.is_some() {
+            // WhatsApp never offered the connection for linking (no QR): say so instead of
+            // leaving the login screen waiting for its 3 minutes.
+            let w = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(PAIR_OFFER_WAIT).await;
+                let stuck = {
+                    let i = w.lock();
+                    i.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &client)) && i.pair.phone.is_some() && i.pair.wanted
+                };
+                if stuck && !client.is_logged_in() {
+                    log::warn!("whatsapp: no offer to link after {PAIR_OFFER_WAIT:?}");
+                    let _ = w.login_tx.send(LoginEvent::Failed(pair_code_failure("socket wait timed out", None).into()));
+                }
+            });
+        }
     }
 
-    /// Asks for the pairing code again on the same connection, once it is up. A failure
-    /// comes back as another `PairingCodeError`.
-    async fn ask_pair_code_again(&self, client: Arc<Client>, phone: String) {
-        let current = || self.lock().client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &client));
-        if client.wait_for_socket_ready(Duration::from_secs(60)).await.is_err() {
-            if current() {
-                log::warn!("whatsapp: still no connection to ask for a pairing code");
-                let _ = self.login_tx.send(LoginEvent::Failed(pair_code_failure("socket wait timed out", None).into()));
+    /// Asks WhatsApp for a pairing code, on a connection it offered for linking. The code
+    /// comes as `PairingCode` (shown by `on_pair_code`), a failure as `PairingCodeError`.
+    fn ask_pair_code(&self, client: Arc<Client>, phone: String) {
+        let w = self.clone();
+        tokio::spawn(async move {
+            if !w.lock().client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &client)) || client.is_logged_in() {
+                return;
             }
-            return;
-        }
-        if !current() || client.is_logged_in() {
-            return;
-        }
-        if let Err(e) = client.pair_with_code(PairCodeOptions { phone_number: phone, ..Default::default() }).await {
-            log::warn!("whatsapp: pairing code asked again: {e}");
-        }
+            log::info!("whatsapp: asking for a pairing code");
+            if let Err(e) = client.pair_with_code(PairCodeOptions { phone_number: phone, ..Default::default() }).await {
+                log::warn!("whatsapp: pairing code: {e}");
+            }
+        });
     }
 
     pub fn disconnect(&self) {
-        let mut i = self.lock();
-        i.client = None;
-        i.connected = false;
-        if let Some(h) = i.handle.take() {
+        let (client, handle) = {
+            let mut i = self.lock();
+            i.connected = false;
+            (i.client.take(), i.handle.take())
+        };
+        // Aborting the run loop alone left the client's own tasks running (its keepalive went
+        // on pinging the old socket, a ghost of this device beside the next connection): they
+        // are told to stop first. Nothing is written to the store here, as a new login removes
+        // it right after.
+        if let Some(c) = client {
+            c.signal_shutdown_sync();
+        }
+        if let Some(h) = handle {
             h.abort();
         }
     }
@@ -301,9 +404,28 @@ impl Wa {
         forget_store(&self.dir.join(crate::accounts::slot_file("whatsapp", "db", self.slot)));
     }
 
+    #[cfg(test)]
+    pub(crate) async fn simulate_pair_success(&self) {
+        use wacore::types::events::PairSuccess;
+        // Build the client without starting its network loop.
+        let store = crate::at_rest::whatsapp_store(&self.dir.join("pair-test.db")).await.unwrap();
+        let bot = Bot::builder().with_backend(store).build().await.unwrap();
+        let paired = PairSuccess::builder()
+            .id("15550100000:4@s.whatsapp.net".parse().unwrap())
+            .lid("123456@lid".parse().unwrap())
+            .business_name(String::new())
+            .platform("android".to_owned())
+            .build();
+        self.on_event(&WaEvent::PairSuccess(paired), &bot.client()).await;
+        // Fail immediately instead of waiting for the three-minute login timeout.
+        assert_eq!(self.login_rx.lock().await.len(), 1);
+    }
+
     async fn on_event(&self, e: &WaEvent, client: &Arc<Client>) {
         match e {
             WaEvent::IncomingCall(call) => self.on_call(call),
+            WaEvent::MissedCall(m) => self.on_missed_call(m),
+            WaEvent::UndecryptableMessage(u) => self.on_unreadable(u),
             WaEvent::Connected(_) => {
                 log::info!("whatsapp: connected");
                 self.lock().connected = true;
@@ -344,7 +466,11 @@ impl Wa {
                 let _ = self.login_tx.send(LoginEvent::Done);
             }
             WaEvent::Disconnected(_) => {
-                self.lock().connected = false;
+                {
+                    let mut i = self.lock();
+                    i.connected = false;
+                    i.pair.on_disconnected();
+                }
                 self.inbox.emit("bridge_state", "", "", NET, Some(json!({ "state_event": "TRANSIENT_DISCONNECT" })));
             }
             WaEvent::PairError(p) => {
@@ -353,28 +479,44 @@ impl Wa {
                     "WhatsApp refused to link this device. Try again, or link with the QR code instead.".into(),
                 ));
             }
+            // A QR: shown for a login by QR code; for a login by phone number, the sign that
+            // WhatsApp now takes the request for a code (see `PhonePairing`).
+            WaEvent::PairingQrCode(q) => {
+                let (show, ask) = {
+                    let mut i = self.lock();
+                    if !i.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, client)) {
+                        return;
+                    }
+                    (i.pair.shows_qr(), i.pair.on_qr())
+                };
+                if show {
+                    let _ = self.login_tx.send(LoginEvent::Qr(q.code.clone()));
+                }
+                if let Some(phone) = ask {
+                    self.ask_pair_code(client.clone(), phone);
+                }
+            }
             // No code is coming for this number: without this the login screen waited forever.
             WaEvent::PairingCodeError(p) => {
                 log::warn!("whatsapp: no pairing code: {} (refusal {:?})", p.error, p.rejection);
-                // The connection was too slow to ask (the library gives up after 30 s on a
-                // slow network): ask again, twice at most, instead of blaming the number.
+                // Unanswered (a slow or lost connection), not refused: ask again, twice at
+                // most, on a connection offered for linking, instead of blaming the number.
                 if p.rejection.is_none() && pair_code_unreachable(&p.error) {
-                    let phone = {
+                    let retry = {
                         let mut i = self.lock();
-                        let same = i.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, client));
-                        match i.pair_phone.clone() {
-                            Some(phone) if same && i.pair_retries < 2 => {
-                                i.pair_retries += 1;
-                                Some(phone)
-                            }
-                            _ => None,
-                        }
+                        if i.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, client)) { i.pair.on_unanswered() } else { PairRetry::GiveUp }
                     };
-                    if let Some(phone) = phone {
-                        log::info!("whatsapp: asking for the pairing code again");
-                        let (w, c) = (self.clone(), client.clone());
-                        tokio::spawn(async move { w.ask_pair_code_again(c, phone).await });
-                        return;
+                    match retry {
+                        PairRetry::Now(phone) => {
+                            log::info!("whatsapp: asking for the pairing code again");
+                            self.ask_pair_code(client.clone(), phone);
+                            return;
+                        }
+                        PairRetry::AtNextQr => {
+                            log::info!("whatsapp: asking for the pairing code again once WhatsApp offers to link");
+                            return;
+                        }
+                        PairRetry::GiveUp => {}
                     }
                 }
                 let _ = self.login_tx.send(LoginEvent::Failed(pair_code_failure(&p.error, p.rejection).into()));
@@ -416,6 +558,11 @@ impl Wa {
                 self.on_mark_read(&u.jid.to_non_ad_string(), u.action.read.unwrap_or(true), upto)
             }
             WaEvent::StarUpdate(u) => self.on_star(&u.chat_jid.to_non_ad_string(), &u.message_id, u.action.starred.unwrap_or(false)),
+            WaEvent::ClearChatUpdate(u) => {
+                let upto = u.action.message_range.as_option().and_then(|r| r.last_message_timestamp);
+                self.on_clear_chat(&u.jid.to_non_ad_string(), upto)
+            }
+            WaEvent::DeleteMessageForMeUpdate(u) => self.on_delete_for_me(&u.chat_jid.to_non_ad_string(), &u.message_id),
             WaEvent::DeleteChatUpdate(u) => {
                 let upto = u.action.message_range.as_option().and_then(|r| r.last_message_timestamp);
                 self.on_delete_chat(&u.jid.to_non_ad_string(), upto)
@@ -623,6 +770,8 @@ impl Wa {
         let name = c.name.clone().or_else(|| c.display_name.clone()).unwrap_or_default();
         let name = if group { if identity::real_name(&name) { name } else { String::new() } } else { self.best_name(&chat, &name) };
         let Some(room) = self.room(&chat, group, &name) else { return };
+        // Which of the person's IDs the phone files this chat under (older.rs).
+        self.note_history_chat(&room, &chat, true);
         if c.archived == Some(true) && !on_demand {
             let _ = self.inbox.db().execute("UPDATE room SET tags='[\"fi.omnichat.archived\"]' WHERE room_id=? AND tags='[]'", [&room]);
         }
@@ -686,6 +835,11 @@ impl Wa {
         // A DM is named after the person: the address book's name, else theirs.
         let name = if !m.group && !m.from_me { self.best_name(m.chat, m.push_name) } else { String::new() };
         let Some(room) = self.room(m.chat, m.group, &name) else { return };
+        // A stand-in for this message when it couldn't be decrypted at first (notices.rs).
+        self.drop_pending(&room, m.id);
+        if m.live && !m.group {
+            self.note_history_chat(&room, m.chat, false);
+        }
         if !m.from_me {
             self.push_name(m.sender, m.push_name);
             self.sender_seen(&room, m.sender, m.group);
@@ -706,6 +860,10 @@ impl Wa {
             }
             match p.r#type {
                 Some(wa::message::protocol_message::Type::Revoke) => self.inbox.redact(&room, &target),
+                // The chat's disappearing messages timer changed (on the phone or by the other person).
+                Some(wa::message::protocol_message::Type::EphemeralSetting) => {
+                    self.timer_changed(&room, &m, p.ephemeral_expiration.unwrap_or(0));
+                }
                 _ => {
                     if let Some(edited) = p.edited_message.as_option() {
                         // A caption edit: the same kind of message, holding only the new caption.
@@ -731,7 +889,7 @@ impl Wa {
             let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
             let unpin = p.r#type == Some(wa::message::pin_in_chat_message::Type::UNPIN_FOR_ALL);
             // Which messages are pinned, for how long (events.rs).
-            let secs = m.message.message_context_info.as_option().and_then(|c| c.message_add_on_duration_in_secs).unwrap_or(0) as i64;
+            let secs = events::pin_secs(m.message.message_context_info.as_option().and_then(|c| c.message_add_on_duration_in_secs));
             self.note_pin(&room, &target, !unpin, m.ts, secs);
             self.notice_about(&room, &m, if unpin { "Unpinned a message" } else { "Pinned a message" }, &target);
             return;
@@ -840,9 +998,13 @@ impl Wa {
             c["info"]["h"] = json!(i.height.unwrap_or(0));
             return Some(c);
         }
-        if let Some(v) = base.video_message.as_option() {
+        // A round video note ("PTV") is a video message in its own field.
+        if let Some(v) = base.video_message.as_option().or(base.ptv_message.as_option()) {
             let mut c = media("m.video", "video", v.mimetype.as_ref(), v.direct_path.as_ref(), v.media_key.as_ref(), v.file_sha256.as_ref(), v.file_enc_sha256.as_ref(), v.file_length, "");
             c["info"]["duration"] = json!(v.seconds.unwrap_or(0) as i64 * 1000);
+            if base.ptv_message.is_set() {
+                c["com.omnichat.video_note"] = json!(true);
+            }
             return Some(c);
         }
         if let Some(a) = base.audio_message.as_option() {
@@ -1022,6 +1184,11 @@ impl Wa {
             Outgoing::Audio { .. } => MediaType::Audio,
             Outgoing::Document { .. } => MediaType::Document,
             Outgoing::Sticker => MediaType::Sticker,
+        };
+        // A video whose index is at the end plays only once fully downloaded: index first.
+        let data = match &out {
+            Outgoing::Video { .. } if mime.contains("mp4") || mime.contains("quicktime") => mp4::faststart(&data).unwrap_or(data),
+            _ => data,
         };
         let animated_sticker = data.len() > 21 && &data[..4] == b"RIFF" && &data[12..16] == b"VP8X" && data[20] & 2 != 0;
         let up = client.upload(data, kind, whatsapp_rust::UploadOptions::default()).await.map_err(err)?;
@@ -1301,6 +1468,10 @@ impl crate::accounts::Account for Wa {
     }
 }
 
+/// How long a login by phone number waits for WhatsApp to offer the connection for linking
+/// (mautrix-whatsapp gives its connection 30 s; a slow mobile network gets twice that).
+const PAIR_OFFER_WAIT: Duration = Duration::from_secs(60);
+
 /// What the person reads when WhatsApp gives no pairing code (the library's names meant nothing to them).
 fn pair_code_failure(error: &str, refusal: Option<whatsapp_rust::pair_code::PairCodeRejection>) -> &'static str {
     use whatsapp_rust::pair_code::PairCodeRejection as R;
@@ -1344,4 +1515,129 @@ fn forget_store(path: &std::path::Path) {
         let _ = std::fs::remove_file(std::path::PathBuf::from(p));
     }
     crate::accounts::remove_file_and_kept(path);
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+
+    /// WhatsApp's client finds a TLS provider: the engine's own for the process, and the
+    /// library's own feature (without either, its first request panicked on the phone).
+    #[test]
+    fn whatsapps_client_has_a_tls_provider() {
+        crate::init_tls();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let cargo = include_str!("../Cargo.toml");
+        let wa = &cargo[cargo.find("whatsapp-rust = {").unwrap()..];
+        assert!(wa[..wa.find("] }").unwrap()].contains("\"ring\""), "whatsapp-rust's \"ring\" feature");
+    }
+
+    /// A login given up (Ctrl+C) leaves the code that comes to the login started after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_login_given_up_takes_no_code() {
+        struct Quiet;
+        impl crate::inbox::ChangeListener for Quiet {
+            fn on_change(&self, _: String) {}
+        }
+        let dir = std::env::temp_dir().join(format!("omni-wa-given-up-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wa = Wa::new(Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap()), dir.clone(), 0);
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (w, o) = (wa.clone(), on.clone());
+        let old = tokio::spawn(async move { w.next_login_event(|| o.load(std::sync::atomic::Ordering::SeqCst)).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        on.store(false, std::sync::atomic::Ordering::SeqCst);
+        wa.login_tx.send(LoginEvent::Code("ABCD-EFGH".into())).ok().unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), wa.next_login_event(|| true)).await.unwrap();
+        assert!(matches!(got, LoginEvent::Code(c) if c == "ABCD-EFGH"));
+        assert!(matches!(old.await.unwrap(), LoginEvent::Failed(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Live check of a login's first step by phone number (`WA_LIVE_PHONE`: digits with the
+    /// country code): connects in a throwaway folder, waits for WhatsApp's pairing code and
+    /// says it came (its shape only, never the code), then stops; nothing is linked unless the
+    /// code is typed on the phone, and it isn't shown here. Run with:
+    ///   WA_LIVE_PHONE=41… cargo test --lib wa::pairing_tests::live_phone_code -- --ignored --nocapture
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "hits the live WhatsApp servers"]
+    async fn live_phone_code() {
+        struct Quiet;
+        impl crate::inbox::ChangeListener for Quiet {
+            fn on_change(&self, _: String) {}
+        }
+        let Ok(phone) = std::env::var("WA_LIVE_PHONE") else { return println!("(set WA_LIVE_PHONE)") };
+        let dir = std::env::temp_dir().join(format!("omni-wa-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inbox = Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap());
+        let wa = Wa::new(inbox, dir.clone(), 0);
+        wa.drain_login();
+        let w = wa.clone();
+        tokio::spawn(async move { w.connect(Some(phone)).await });
+        let t = std::time::Instant::now();
+        loop {
+            match wa.next_login_event(|| true).await {
+                LoginEvent::Code(c) => {
+                    let shape: String = c.chars().map(|ch| if ch.is_ascii_alphanumeric() { 'X' } else { ch }).collect();
+                    println!("CODE: received after {:.1}s, shaped {shape}", t.elapsed().as_secs_f32());
+                    break;
+                }
+                LoginEvent::Qr(_) => println!("(a QR came: the connection is offered for linking)"),
+                LoginEvent::Done => {
+                    println!("DONE?");
+                    break;
+                }
+                LoginEvent::Failed(e) => {
+                    println!("FAILED: {e}");
+                    break;
+                }
+            }
+        }
+        wa.disconnect();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reported case: a login by phone number asked for its code as soon as the socket
+    /// was up, before WhatsApp offered the connection for linking, and every retry did the
+    /// same. Nothing is asked until the first QR, and the QRs stay off the login screen.
+    #[test]
+    fn a_phone_login_asks_for_its_code_at_the_first_qr_only() {
+        let mut p = PhonePairing::start(Some("33612345678".into()));
+        assert!(!p.shows_qr());
+        assert!(p.wanted && !p.offered, "nothing asked before WhatsApp offers to link");
+        assert_eq!(p.on_qr().as_deref(), Some("33612345678"));
+        // The QRs that rotate in afterwards don't ask again.
+        assert_eq!(p.on_qr(), None);
+        assert_eq!(p.on_qr(), None);
+    }
+
+    #[test]
+    fn an_unanswered_request_is_asked_again_on_an_offered_connection() {
+        let mut p = PhonePairing::start(Some("33612345678".into()));
+        p.on_qr();
+        // Still offered: asked again at once.
+        assert_eq!(p.on_unanswered(), PairRetry::Now("33612345678".into()));
+        // The connection dropped: asked again only once the next one is offered.
+        p.on_disconnected();
+        assert_eq!(p.on_unanswered(), PairRetry::AtNextQr);
+        assert_eq!(p.on_qr().as_deref(), Some("33612345678"));
+        // Twice at most, then the person is told.
+        assert_eq!(p.on_unanswered(), PairRetry::GiveUp);
+    }
+
+    #[test]
+    fn a_qr_login_shows_its_qrs_and_asks_no_code() {
+        let mut p = PhonePairing::start(None);
+        assert!(p.shows_qr());
+        assert_eq!(p.on_qr(), None);
+        assert_eq!(p.on_unanswered(), PairRetry::GiveUp);
+    }
+
+    /// A timeout is "unreachable" (asked again), a refusal names its reason.
+    #[test]
+    fn pair_code_failures_read_as_before() {
+        assert!(pair_code_unreachable("IQ request timed out"));
+        assert!(pair_code_failure("socket wait timed out", None).starts_with("Mosaik couldn't reach WhatsApp"));
+        assert!(pair_code_failure("bad", Some(whatsapp_rust::pair_code::PairCodeRejection::RateOverlimit)).starts_with("WhatsApp asks to wait"));
+    }
 }

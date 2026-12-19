@@ -28,6 +28,8 @@ pub struct Config {
     pub q_messages_cursor: String,
     /// Who reacted to a message with one emoji.
     pub q_reactors: String,
+    /// The people search of a new message (connections, people, coworkers).
+    pub q_typeahead: String,
     /// The realtime decoration of each topic (X-LI-Query-Map).
     pub realtime_queries: BTreeMap<String, String>,
     /// X-LI-Recipe-Map.
@@ -76,6 +78,7 @@ impl Default for Config {
             q_messages_anchor: "messengerMessages.d8ea76885a52fd5dc5c317078ab7c977".into(),
             q_messages_cursor: "messengerMessages.34c9888be71c8010fecfb575cb38308f".into(),
             q_reactors: "messengerMessagingParticipants.6bedbcf9406fa19045dc627ffc51f286".into(),
+            q_typeahead: "voyagerMessagingDashMessagingTypeahead.7f566173ac0c94b510b3dc2b2a6763d4".into(),
             realtime_queries: REALTIME.iter().flat_map(|(topics, q)| topics.iter().map(move |t| (t.to_string(), q.to_string()))).collect(),
             recipes: RECIPES.iter().map(|(t, r)| (t.to_string(), r.to_string())).collect(),
         }

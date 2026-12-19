@@ -52,17 +52,17 @@ TOPICS = {
 
 EXACT = {
     "accounts": "networks network_capabilities start_login submit_login wait_login cancel_login logout default_account set_default_account set_network_paused reset_connections my_profile set_my_name set_my_about set_my_avatar presence set_locale set_telegram_app start stop".split(),
-    "chats": "list_rooms get_room room_info starred set_archived set_muted set_pinned set_marked_unread set_starred delete_chat export_chat chat_settings set_chat_setting set_disappearing set_blocked draft set_draft mark_read mark_read_here mark_read_network set_typing set_viewing accept_request start_chat start_chat_as direct_room suggest suggest_network chat_theme set_link_previews link_previews".split(),
-    "messages": "timeline request_history message_info send_text send_text_mentions send_file send_voice send_gif send_location send_live_location move_live_location stop_live_location send_contact forward_message edit redact react resend hide_message send_view_once view_once_open view_once_closed".split(),
-    "search": "search search_messages search_users search_users_as contacts contacts_as transcript transcribe transcribe_release transcribe_supported set_transcript forget_transcripts".split(),
+    "chats": "hide_chat_here list_rooms get_room room_info starred set_archived set_muted set_pinned set_marked_unread set_starred delete_chat export_chat chat_settings set_chat_setting set_disappearing set_blocked draft set_draft mark_read mark_read_here mark_read_network set_typing set_viewing accept_request start_chat start_chat_as direct_room suggest suggest_network chat_theme set_link_previews link_previews".split(),
+    "messages": "event_room timeline request_history message_info send_text send_text_mentions send_file send_voice send_gif send_location send_live_location move_live_location stop_live_location send_contact forward_message edit redact react resend hide_message send_view_once view_once_open view_once_closed".split(),
+    "search": "profile_photo search search_inbox search_messages search_users search_users_as contacts contacts_as transcript transcribe transcribe_release transcribe_supported set_transcript forget_transcripts".split(),
     "groups": "create_group create_group_as set_room_name set_room_topic set_room_avatar set_membership invite_link create_topic wa_join_invite wa_join_link whatsapp_send_group_invite".split(),
     "polls": "create_poll send_poll close_poll poll_state poll_voters poll_votes refresh_poll vote_poll whatsapp_send_event whatsapp_answer_event".split(),
-    "schedule": "schedule_message scheduled edit_scheduled cancel_scheduled send_due_now next_scheduled reminder_add reminder_remove reminder_take reminders follow_ups".split(),
+    "schedule": "send_due schedule_message scheduled edit_scheduled cancel_scheduled send_due_now next_scheduled reminder_add reminder_remove reminder_take reminders follow_ups".split(),
     "stories": "statuses post_whats_app_status mark_status_seen post_story story_targets".split(),
     "privacy": "ghost set_ghost room_ghost set_room_ghost chat_locks set_chat_lock".split(),
     "whatsapp": "whatsapp_answer_business".split(),
-    "media": "media_path media_export room_media purge_media recent_stickers send_sticker add_my_sticker import_sticker_pack remove_sticker sticker_packs".split(),
-    "app": "labs set_lab erase_collected seed_demo send_report server_popups set_shared_prefs track_analytics activity_stats keeper_busy".split(),
+    "media": "media_cached media_path media_export room_media purge_media recent_stickers send_sticker add_my_sticker import_sticker_pack remove_sticker sticker_packs".split(),
+    "app": "has_premium labs set_lab erase_collected seed_demo send_report server_popups set_shared_prefs track_analytics activity_stats keeper_busy".split(),
 }
 
 PREFIX = [
@@ -171,7 +171,7 @@ DOCS = {
 }
 
 # Never callable by agents: they would break this computer's data or the engine itself.
-BLOCKED = {"link_set_vault_key", "erase_collected", "seed_demo", "stop", "start", "set_shared_prefs"}
+BLOCKED = {"send_due", "link_set_vault_key", "erase_collected", "seed_demo", "stop", "start", "set_shared_prefs"}
 
 
 # Paid features, as the engine's docs name them (the engine itself refuses them on a plan

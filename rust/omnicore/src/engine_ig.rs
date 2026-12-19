@@ -263,8 +263,28 @@ fn known_ids() -> &'static std::sync::Mutex<std::collections::HashMap<String, St
     IDS.get_or_init(Default::default)
 }
 
+/// An account's ID from its username for the app's API, which asks posts by ID: the one
+/// found before in this run, else the app's exact-name lookup.
+async fn native_pk(ig: &ig::Ig, username: &str) -> R<String> {
+    if digits(username) {
+        return Ok(username.to_string());
+    }
+    let key = username.to_lowercase();
+    if let Some(id) = known_ids().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Ok(id.clone());
+    }
+    let id = ig.user_by_name(username).await?.0;
+    known_ids().lock().unwrap_or_else(|e| e.into_inner()).insert(key, id.clone());
+    Ok(id)
+}
+
 /// One page of an account's posts tab ([next] empty for the first).
 async fn posts_page(ig: ig::Ig, username: String, next: String) -> R<String> {
+    // Logged in as the app: its feed of the account (`feed/user/{pk}/`).
+    if let Some(n) = ig.native_api() {
+        let pk = native_pk(&ig, &username).await?;
+        return Ok(media_page(&n.profile_tab(&pk, ig::native::profile::Tab::Posts, &next).await?).to_string());
+    }
     let mut vars = json!({
         "data": { "count": 12, "include_reel_media_seen_timestamp": true, "include_relationship_info": true,
                   "latest_besties_reel_media": true, "latest_reel_media": true },
@@ -305,6 +325,12 @@ impl Engine {
         if who.is_empty() {
             return Err(EngineError::msg("no username"));
         }
+        // As the app, the posts are asked by the account's ID: found first, so the grid's
+        // request does not look the name up a second time.
+        if !digits(&who) && self.ig.of(&login_id).native_api().is_some() {
+            let id = self.ig_id(&who)?;
+            known_ids().lock().unwrap_or_else(|e| e.into_inner()).insert(who.to_lowercase(), id);
+        }
         // The posts grid asks for them next: they load meanwhile.
         if !digits(&who) {
             let (ig, name) = (self.ig.of(&login_id), who.clone());
@@ -313,9 +339,7 @@ impl Engine {
         let igid = self.ig_id(&who)?;
         let ig = self.ig.of(&login_id);
         let id2 = igid.clone();
-        let data = self.rt.block_on(async move {
-            ig.graphql(ig::DOC_PROFILE, ig::profile_vars(&id2)).await
-        })?;
+        let data = self.rt.block_on(async move { ig.profile_data(&id2).await })?;
         let u = data.get("user").cloned().filter(|u| !u.is_null()).ok_or_else(|| EngineError::msg("Instagram: profile not found"))?;
         let external = s(&u, "external_url");
         let links: Vec<String> = candidates(&u, "/bio_links").iter().map(|l| s(l, "url")).filter(|l| !l.is_empty() && *l != external).collect();
@@ -401,7 +425,13 @@ impl Engine {
     pub fn instagram_stories(&self, login_id: String) -> R<String> {
         let ig = self.ig.of(&login_id);
         let login = ig.me().unwrap_or_default();
-        let v = self.rt.block_on(async move { ig.api_get("feed/reels_tray/", &[("reason", "cold_start".into())]).await })?;
+        let v = self.rt.block_on(async move {
+            // Logged in as the app: its own tray call (ig/native/stories.rs).
+            match ig.native_api() {
+                Some(n) => n.reels_tray().await,
+                None => ig.api_get("feed/reels_tray/", &[("reason", "cold_start".into())]).await,
+            }
+        })?;
         let (mut unseen, mut seen) = (vec![], vec![]);
         for t in candidates(&v, "/tray") {
             let u = user_out(t.get("user").unwrap_or(&Value::Null));
@@ -456,8 +486,14 @@ impl Engine {
         let ig = self.ig.of(&login_id);
         // The account they are read with, on each item (the main one's ID for "").
         let login = ig.me().unwrap_or_default();
+        let ids_for_app = ids.clone();
         let reel_ids = json!(ids).to_string();
-        let v = self.rt.block_on(async move { ig.api_post("feed/reels_media/", &[("reel_ids", reel_ids)]).await })?;
+        let v = self.rt.block_on(async move {
+            match ig.native_api() {
+                Some(n) => n.reels_media(&ids_for_app).await,
+                None => ig.api_post("feed/reels_media/", &[("reel_ids", reel_ids)]).await,
+            }
+        })?;
         let mut reels: Vec<(String, Value)> = vec![];
         for id in &ids {
             if let Some(r) = v.pointer(&format!("/reels/{}", id.replace('~', "~0").replace('/', "~1"))) {
@@ -624,6 +660,9 @@ impl Engine {
             return Ok(());
         }
         let ig = self.ig.of_room(&login_id);
+        if let Some(n) = ig.native_api() {
+            return self.rt.block_on(async move { n.story_seen(&reel_id, &pk, &owner_id, taken_at).await });
+        }
         let vars = json!({
             "reelId": reel_id, "reelMediaId": pk, "reelMediaOwnerId": owner_id, "reelMediaTakenAt": taken_at,
             "viewSeenAt": crate::inbox::now_ms() / 1000,
@@ -636,7 +675,15 @@ impl Engine {
     pub fn instagram_story_send_seen(&self, login_id: String, user_id: String) -> R<()> {
         let ig = self.ig.of_room(&login_id);
         let reel_ids = json!([user_id]).to_string();
-        let v = self.rt.block_on(async move { ig.api_post("feed/reels_media/", &[("reel_ids", reel_ids)]).await })?;
+        let native = ig.native_api();
+        let app = native.clone();
+        let one = vec![user_id.clone()];
+        let v = self.rt.block_on(async move {
+            match app {
+                Some(n) => n.reels_media(&one).await,
+                None => ig.api_post("feed/reels_media/", &[("reel_ids", reel_ids)]).await,
+            }
+        })?;
         let Some(reel) = v.pointer(&format!("/reels/{user_id}")).cloned() else { return Err(EngineError::msg("no stories")) };
         let ig = self.ig.of(&login_id);
         let upto = ig.seen_here_upto(&user_id);
@@ -652,6 +699,9 @@ impl Engine {
             }
         }
         let Some((pk, taken)) = last else { return Ok(()) };
+        if let Some(n) = native {
+            return self.rt.block_on(async move { n.story_seen(&user_id, &pk, &user_id, taken).await });
+        }
         let vars = json!({
             "reelId": user_id, "reelMediaId": pk, "reelMediaOwnerId": user_id, "reelMediaTakenAt": taken,
             "viewSeenAt": crate::inbox::now_ms() / 1000,
@@ -661,6 +711,9 @@ impl Engine {
 
     pub fn instagram_story_like(&self, login_id: String, media_pk: String, like: bool) -> R<()> {
         let ig = self.ig.of_room(&login_id);
+        if let Some(n) = ig.native_api() {
+            return self.rt.block_on(async move { n.story_like(&media_pk, like).await });
+        }
         let doc = if like { ig::DOC_STORY_LIKE } else { ig::DOC_STORY_UNLIKE };
         // As the website sends it (usePolarisStoriesV4LikeMutation, checked 22 Nov 2026).
         let actor = self.ig_own_fbid(&ig)?;
@@ -675,9 +728,10 @@ impl Engine {
         if !poll_id.chars().all(|c| c.is_ascii_digit()) || !media_id.chars().all(|c| c.is_ascii_digit() || c == '_') {
             return Err(EngineError::msg("bad poll"));
         }
+        let vote = u32::try_from(vote).map_err(|_| EngineError::msg("bad poll"))?;
         let ig = self.ig.of_room(&login_id);
-        let path = format!("media/{media_id}/{poll_id}/story_poll_vote/");
-        let v = self.rt.block_on(async move { ig.api_post(&path, &[("vote", vote.to_string())]).await })?;
+        // On the app's API for an account logged in as the app (ig/native_sync.rs).
+        let v = self.rt.block_on(async move { ig.story_poll_vote(&media_id, &poll_id, vote).await })?;
         let counts: Vec<i64> = v
             .pointer("/story_polls/0/poll_sticker/tallies")
             .or_else(|| v.pointer("/poll_sticker/tallies"))
@@ -702,7 +756,12 @@ impl Engine {
 
     pub fn instagram_notes(&self, login_id: String) -> R<String> {
         let ig = self.ig.of(&login_id);
-        let v = self.rt.block_on(async move { ig.graphql(ig::DOC_TRAY, json!({})).await })?;
+        let v = self.rt.block_on(async move {
+            match ig.native_api() {
+                Some(n) => n.notes_tray().await,
+                None => ig.graphql(ig::DOC_TRAY, json!({})).await,
+            }
+        })?;
         // No tray at all is a failed read (the app tries again), not "no notes".
         if v.pointer("/response/inbox_tray_items").and_then(Value::as_array).is_none() {
             let keys: Vec<&String> = v.as_object().map(|o| o.keys().collect()).unwrap_or_default();
@@ -756,6 +815,9 @@ impl Engine {
             return Err(EngineError::msg("a note has at most 60 characters"));
         }
         let ig = self.ig.of_room(&login_id);
+        if let Some(n) = ig.native_api() {
+            return self.rt.block_on(async move { n.create_note(&text).await });
+        }
         let actor = self.ig_own_fbid(&ig)?;
         let vars = json!({ "input": {
             "actor_id": actor, "client_mutation_id": "1",
@@ -771,6 +833,9 @@ impl Engine {
 
     pub fn instagram_delete_note(&self, login_id: String, note_id: String) -> R<()> {
         let ig = self.ig.of_room(&login_id);
+        if let Some(n) = ig.native_api() {
+            return self.rt.block_on(async move { n.delete_note(&note_id).await });
+        }
         self.rt.block_on(async move { ig.graphql(ig::DOC_NOTE_DELETE, json!({ "inbox_tray_item_id": note_id })).await }).map(|_| ())
     }
 
@@ -836,6 +901,11 @@ impl Engine {
             ),
             _ => return Err(EngineError::msg(format!("unknown tab {tab}"))),
         };
+        // Logged in as the app: its own calls for the tab (`clips/user/`, `usertags/{pk}/feed/`).
+        if let (Some(n), Some(t)) = (self.ig.of(&login_id).native_api(), ig::native::profile::Tab::parse(&tab)) {
+            let v = self.rt.block_on(async move { n.profile_tab(&user_id, t, &next).await })?;
+            return Ok(media_page(&v).to_string());
+        }
         // Only the first page of these tabs was captured; later pages send the cursor the way
         // the posts tab's pagination query takes it. The app stops when a page brings nothing new.
         if !next.is_empty() {
@@ -851,7 +921,12 @@ impl Engine {
 
     pub fn instagram_highlights(&self, login_id: String, user_id: String) -> R<String> {
         let ig = self.ig.of(&login_id);
-        let v = self.rt.block_on(async move { ig.graphql(ig::DOC_HIGHLIGHTS, json!({ "user_id": user_id })).await })?;
+        let v = self.rt.block_on(async move {
+            match ig.native_api() {
+                Some(n) => n.highlights(&user_id).await,
+                None => ig.graphql(ig::DOC_HIGHLIGHTS, json!({ "user_id": user_id })).await,
+            }
+        })?;
         let out: Vec<Value> = candidates(&v, "/highlights/edges")
             .iter()
             .map(|e| {
@@ -869,6 +944,11 @@ impl Engine {
     /// Message requests, then the hidden ones. Reading them does not tell the senders.
     pub fn instagram_requests(&self, login_id: String) -> R<String> {
         let ig = self.ig.of(&login_id);
+        // Logged in as the app: its pending and hidden inboxes (ig/native/threads.rs).
+        if let Some(n) = ig.native_api() {
+            let out = self.rt.block_on(async move { n.message_requests().await })?;
+            return Ok(Value::Array(out).to_string());
+        }
         let device = self.inbox.setting(&ig.skey("device")).unwrap_or_default();
         let since = (crate::inbox::now_ms() - 30 * 24 * 3600 * 1000).to_string();
         let v = self.rt.block_on(async move {
@@ -920,6 +1000,10 @@ impl Engine {
     /// Accepts a message request (the chat joins the inbox) or declines it (deleted).
     pub fn instagram_answer_request(&self, login_id: String, thread_id: String, accept: bool) -> R<()> {
         let ig = self.ig.of_room(&login_id);
+        // Logged in as the app: the request's long thread ID, as its list gave it.
+        if let Some(n) = ig.native_api() {
+            return self.rt.block_on(async move { if accept { n.approve_thread(&thread_id).await } else { n.hide_thread(&thread_id).await } });
+        }
         self.rt.block_on(async move {
             if accept {
                 ig.graphql(ig::DOC_ACCEPT, json!({ "thread_fbid": thread_id, "ig_inbox_folder": null, "offline_threading_id": crate::instagram::offline_id() })).await
@@ -1021,36 +1105,66 @@ impl Engine {
 
     /// The account's own fbid_v2, which some mutations take as actor_id.
     pub(crate) fn ig_own_fbid(&self, ig: &crate::ig::Ig) -> R<String> {
-        if let Some(f) = self.inbox.setting(&ig.skey("fbid_v2")).filter(|s| !s.is_empty()) {
+        if let Some(f) = ig.own_id_kept("fbid_v2") {
             return Ok(f);
         }
         let me = ig.me().ok_or_else(|| EngineError::msg("unknown Instagram account ID"))?;
-        let key = ig.skey("fbid_v2");
+        let of = ig.clone();
         let ig = ig.clone();
-        let v = self.rt.block_on(async move {
-            ig.graphql(
-                ig::DOC_PROFILE,
-                json!({ "enable_integrity_filters": true, "id": me,
-                        "__relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider": true,
-                        "__relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider": false,
-                        "__relay_internal__pv__PolarisProfileInformTreatmentBannerEnabledrelayprovider": false,
-                        "__relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider": false,
-                        "__relay_internal__pv__PolarisProfileRingsGradientEnabledrelayprovider": true,
-                        "__relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider": true,
-                        "__relay_internal__pv__PolarisShortDramaEnabledrelayprovider": true }),
-            )
-            .await
-        })?;
+        // The profile query (its variables are `profile_vars`'), or the app's own profile.
+        let v = self.rt.block_on(async move { ig.profile_data(&me).await })?;
         let f = v.pointer("/user/fbid_v2").map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).unwrap_or_default();
         if f.is_empty() || f == "null" {
             return Err(EngineError::msg("unexpected answer from Instagram"));
         }
-        self.inbox.set_setting(&key, &f);
+        of.keep_own_id("fbid_v2", &f);
         Ok(f)
     }
 
     pub(crate) fn ghost_on(&self, key: &str) -> bool {
         self.ghost_flag(key)
+    }
+
+    /// The Instagram accounts of the account list: those logged in, then those whose web
+    /// session was ended for the login as the app (to reconnect, their chats kept), unless
+    /// the same account is logged in again in another slot.
+    pub(crate) fn ig_listed(&self) -> Vec<ig::Ig> {
+        let mut list = self.ig.paired();
+        for a in self.ig.all().into_iter().filter(|a| a.web_ended()) {
+            if !list.iter().any(|l| l.me() == a.me()) {
+                list.push(a);
+            }
+        }
+        list
+    }
+
+    /// An Instagram account as the account list gives it. `"web": true` while it runs on
+    /// instagram.com's web client (the app invites it to log in again as the Android app);
+    /// `"reconnect": true`, signed out, once its web session was ended for that.
+    pub(crate) fn ig_login_entry(&self, ig: &ig::Ig) -> Value {
+        let id = ig.me().unwrap_or_else(|| "instagram".into());
+        let name = ig.my_name();
+        let mut l = json!({ "id": id, "name": if name.is_empty() { "Instagram".to_string() } else { name }, "state": ig.bridge_state() });
+        if ig.web_ended() {
+            l["state"] = json!("BAD_CREDENTIALS");
+            l["reconnect"] = json!(true);
+        } else if !ig.native_mode() {
+            l["web"] = json!(true);
+        }
+        l
+    }
+}
+
+#[uniffi::export]
+impl Engine {
+    /// The Instagram account stops using its instagram.com session, to log in again as the
+    /// Android app: as after an expired session, its chats stay and it is listed with
+    /// `"reconnect": true` until logged in again (a new login fills its slot). Nothing for an
+    /// account already logged in as the app.
+    pub fn instagram_end_web_session(&self, login_id: String) -> R<()> {
+        let ig = self.ig.known(&login_id).ok_or_else(|| EngineError::msg("unknown Instagram account"))?;
+        ig.end_web_session();
+        Ok(())
     }
 }
 
@@ -1204,6 +1318,24 @@ impl Engine {
     /// Instagram makes a group of three people or more (with one, it gives back the 1:1 chat).
     pub(crate) fn ig_create_group(&self, login_id: &str, name: &str, people: &[String]) -> R<String> {
         let ig = self.ig.of_room(login_id);
+        // Logged in as the app: a group of people's Instagram IDs (ig/native/threads.rs).
+        if ig.native_api().is_some() {
+            let mut igids = Vec::new();
+            for p in people {
+                let (_, igid) = self.ig_person(p)?;
+                if igid.is_empty() {
+                    return Err(EngineError::msg("this person's Instagram ID is not known here yet"));
+                }
+                igids.push(igid);
+            }
+            igids.sort();
+            igids.dedup();
+            if igids.len() < 2 {
+                return Err(EngineError::msg("an Instagram group needs at least two other people"));
+            }
+            let title = name.trim().to_string();
+            return self.rt.block_on(async move { ig.native_create_group(&igids, &title).await });
+        }
         let mut fbids = Vec::new();
         for p in people {
             let (fbid, igid) = self.ig_person(p)?;

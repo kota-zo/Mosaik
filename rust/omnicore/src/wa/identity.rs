@@ -35,6 +35,13 @@ fn asked() -> &'static Mutex<HashSet<(u32, String)>> {
     S.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+/// Reuse the full-size file only for this account, subject and picture revision.
+fn full_picture_uri(login: &str, jid: &str, revision: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let key = Sha256::digest(format!("{login}\0{jid}\0{revision}"));
+    format!("mxc://omni.local/wa-full-{key:x}")
+}
+
 /// The ID without device part (`123:4@s.whatsapp.net` → `123@s.whatsapp.net`).
 fn bare(jid: &str) -> String {
     match jid.split_once('@') {
@@ -450,6 +457,51 @@ impl Wa {
 
     // ---- Pictures ----
 
+    /// Resolve an avatar tap within its conversation. Never interpret an arbitrary
+    /// user supplied by the UI as a phone number.
+    pub(crate) fn photo_target(&self, room: &str, portal: &str, user: &str) -> Option<String> {
+        if user.is_empty() {
+            return (is_person(portal) || portal.ends_with("@g.us")).then(|| bare(portal));
+        }
+        let jid = jid_of_user(user)?;
+        let joined: bool = self.inbox.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM member WHERE room_id=? AND user_id=? AND membership='join')",
+            params![room, user], |r| r.get(0),
+        ).ok()?;
+        joined.then_some(jid)
+    }
+
+    /// The preview and full image can share a picture ID. Ask for Full unconditionally
+    /// so WhatsApp checks authorization and never returns Unchanged for a preview.
+    pub(crate) async fn full_picture(&self, jid: &str, portal: &str) -> Option<String> {
+        let client = self.client().ok()?;
+        let login = self.me()?;
+        let j = jid.parse::<Jid>().ok()?;
+        let group = jid.ends_with("@g.us");
+        let common = if !group && portal.ends_with("@g.us") { portal.parse::<Jid>().ok() } else { None };
+        let lookup = self.lookup_picture(&client, &j, group, ProfilePictureType::Full, None, common.as_ref()).await?;
+        let pic = lookup.map_err(|e| slowed_down(&e)).ok()?.into_found()?;
+        if !pic.url.starts_with("https://") || self.me().as_ref() != Some(&login) {
+            return None;
+        }
+        let uri = full_picture_uri(&login, jid, if pic.id.is_empty() { &pic.url } else { &pic.id });
+        if self.inbox.media_file(&uri).is_some() {
+            return Some(uri);
+        }
+        let mut response = http().get(&pic.url).send().await.ok()?.error_for_status().ok()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() || self.me().as_ref() != Some(&login) {
+            return None;
+        }
+        self.inbox.save_media(&uri, &bytes, "image/jpeg", "avatar.jpg").ok().map(|(u, _)| u)
+    }
+
     /// Reads a person's or group's picture from WhatsApp (at most once a day unless `force`)
     /// and puts it on their profile and chat.
     ///
@@ -478,13 +530,13 @@ impl Wa {
         let Ok(j) = jid.parse::<Jid>() else { return };
         let group = jid.ends_with("@g.us");
         let old_id = known.as_ref().map(|k| k.0.clone()).filter(|id| !id.is_empty() && !force && !file_gone);
-        let mut found = self.lookup_picture(client, &j, group, old_id.as_deref(), None).await;
+        let mut found = self.lookup_picture(client, &j, group, ProfilePictureType::Preview, old_id.as_deref(), None).await;
         use whatsapp_rust::ProfilePictureLookup as L;
         if matches!(found, Some(Ok(L::NotAuthorized)))
             && !group
             && let Some(common) = self.common_group(&jid).and_then(|g| g.parse::<Jid>().ok())
         {
-            found = self.lookup_picture(client, &j, false, old_id.as_deref(), Some(&common)).await;
+            found = self.lookup_picture(client, &j, false, ProfilePictureType::Preview, old_id.as_deref(), Some(&common)).await;
         }
         let found = match found {
             None => return,
@@ -551,11 +603,12 @@ impl Wa {
         client: &Arc<Client>,
         j: &Jid,
         group: bool,
+        kind: ProfilePictureType,
         old_id: Option<&str>,
         common: Option<&Jid>,
     ) -> Option<Result<whatsapp_rust::ProfilePictureLookup, String>> {
         let target = if group { ProfilePictureTarget::Group(j) } else { ProfilePictureTarget::Contact(j) };
-        let req = ProfilePictureRequest::new(target, ProfilePictureType::Preview).existing_id(old_id).common_gid(common);
+        let req = ProfilePictureRequest::new(target, kind).existing_id(old_id).common_gid(common);
         if !turn().await {
             return None;
         }
@@ -1048,6 +1101,28 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let inbox = Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap());
         (dir, inbox)
+    }
+
+    #[test]
+    fn full_picture_stays_with_its_chat_and_account() {
+        let (dir, inbox) = fresh("full-picture");
+        let wa = Wa::new(inbox.clone(), dir.clone(), 0);
+        let (chat, person) = ("123@g.us", "456@lid");
+        let group = wa.room(chat, true, "").unwrap();
+        let dm = wa.room(person, false, "").unwrap();
+        let member = Inbox::user_id(NET, person);
+        assert_eq!(wa.photo_target(&dm, person, "").as_deref(), Some(person));
+        assert_eq!(wa.photo_target(&group, chat, "").as_deref(), Some(chat));
+        assert_eq!(wa.photo_target(&group, chat, &member), None);
+        inbox.set_member(&group, &member, "Member", "");
+        assert_eq!(wa.photo_target(&group, chat, &member).as_deref(), Some(person));
+        assert_eq!(wa.photo_target(&group, chat, person), None);
+        assert_eq!(wa.photo_target(&group, "status@broadcast", ""), None);
+        let uri = full_picture_uri("one", person, "id1");
+        assert_ne!(uri, full_picture_uri("two", person, "id1"));
+        assert_ne!(uri, full_picture_uri("one", chat, "id1"));
+        assert_ne!(uri, full_picture_uri("one", person, "id2"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The tables of an older version (one set for every account): their rows become the first

@@ -63,6 +63,12 @@ pub(crate) mod call;
 pub(crate) mod interact;
 #[path = "dc_read.rs"]
 pub(crate) mod read;
+/// Group members, friend nicknames and server roles changing while connected.
+#[path = "dc_people.rs"]
+pub(crate) mod people;
+/// A message's several files, stickers and GIFs, its later changes and deletions.
+#[path = "dc_parts.rs"]
+pub(crate) mod parts;
 /// A chat's sound and "unread" mark, both ways.
 #[path = "dc_state.rs"]
 pub(crate) mod state;
@@ -127,6 +133,8 @@ pub struct Dc {
     typing_at: Arc<Mutex<std::collections::HashMap<String, i64>>>,
     /// Messages to send on the main gateway while it runs (calls' op 4).
     gw: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>,
+    /// The nicknames the user gave friends (user → nickname): their direct chats' names.
+    nicks: Arc<Mutex<std::collections::HashMap<String, String>>>,
 }
 
 /// Discord shows "typing" for 10 s after one signal: one every 8 s while typing is enough.
@@ -162,6 +170,7 @@ impl Dc {
             acks: Arc::default(),
             typing_at: Arc::default(),
             gw: Arc::default(),
+            nicks: Arc::default(),
         }
     }
 
@@ -316,8 +325,10 @@ impl Dc {
         }
         if !status.is_success() {
             let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let msg = v["message"].as_str().map(String::from).unwrap_or_else(|| format!("HTTP {status}"));
-            return Err(err(format!("Discord: {msg}")));
+            if v["code"].as_i64() == Some(40002) {
+                log::warn!("discord: the account must be verified (40002) on {path}");
+            }
+            return Err(err(refusal(status.as_u16(), &v)));
         }
         Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
     }
@@ -766,6 +777,8 @@ impl Dc {
             let name = me["global_name"].as_str().filter(|s| !s.is_empty()).or(me["username"].as_str()).unwrap_or_default();
             self.inbox.set_setting(&self.skey("name"), name);
         }
+        // Friends' nicknames first: they name the direct chats made below.
+        self.nicknames_from_ready(&d["relationships"]);
         let users: Vec<Value> = d["users"].as_array().cloned().unwrap_or_default();
         for u in &users {
             self.profile(u);
@@ -1269,10 +1282,7 @@ impl Dc {
         };
         let notify = pushes && match interest {
             dc_guild::Interest::Mention => unread,
-            _ => live && follows && {
-                let muted_until: i64 = self.inbox.db().query_row("SELECT muted_until FROM room WHERE room_id=?", [room], |r| r.get(0)).unwrap_or(0);
-                !(muted_until < 0 || muted_until > now_ms())
-            },
+            _ => live && follows && self.inbox.notifies(room),
         };
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -1357,7 +1367,12 @@ impl Dc {
             .iter()
             .map(|u| u["global_name"].as_str().filter(|s| !s.is_empty()).or(u["username"].as_str()).unwrap_or_default().to_string())
             .collect();
-        let name = c["name"].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| names.join(", "));
+        let mut name = c["name"].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| names.join(", "));
+        // A friend's nickname names the direct chat, as in Discord.
+        if kind == 1
+            && let Some(nick) = recipients.first().and_then(|u| u["id"].as_str()).and_then(|id| self.nickname(id)) {
+                name = nick;
+            }
         let (room, _) = self.inbox.room_for(NET, &me, id, kind == 1, &name);
         if !name.is_empty() {
             self.inbox.set_room_field(&room, "name", &name);
@@ -1513,6 +1528,10 @@ impl Dc {
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
                 self.channel_room(d, &[]);
             }
+            "CHANNEL_DELETE" => self.on_private_channel_delete(d),
+            "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" => self.on_recipient(t, d),
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" | "RELATIONSHIP_REMOVE" => self.on_relationship(t, d),
+            "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" | "GUILD_ROLE_DELETE" => self.on_role(t, d),
             "PASSIVE_UPDATE_V1" | "PASSIVE_UPDATE_V2" => self.passive_update(t, d),
             "USER_GUILD_SETTINGS_UPDATE" => {
                 self.guilds.lock().unwrap_or_else(|e| e.into_inner()).add_settings(d);
@@ -1572,14 +1591,22 @@ impl Dc {
                     self.inbox.update_content(&room, d["id"].as_str().unwrap_or_default(), |c| crate::polls::dc_update(c, &p));
                     return;
                 }
-                if d.get("content").is_some()
-                    && let Some(c) = self.content(&room, d) {
-                        self.inbox.edit(&room, d["id"].as_str().unwrap_or_default(), c, now_ms());
-                    }
+                // A whole message (Discord sends all of it; an older partial one is left).
+                if d.get("content").is_some() {
+                    self.update_message(&room, d);
+                }
             }
             "MESSAGE_DELETE" => {
                 if let Some(room) = self.room_of_channel(channel) {
-                    self.inbox.redact(&room, d["id"].as_str().unwrap_or_default());
+                    self.delete_message(&room, d["id"].as_str().unwrap_or_default());
+                }
+            }
+            // A moderator (or a bot) deleted many messages at once.
+            "MESSAGE_DELETE_BULK" => {
+                if let Some(room) = self.room_of_channel(channel) {
+                    for id in d["ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        self.delete_message(&room, id);
+                    }
                 }
             }
             // Someone chose an answer of a poll or took it back (one event per answer).
@@ -1692,54 +1719,24 @@ impl Dc {
             return self.system_notice(m, kind, &text);
         }
         if let Some(a) = m["attachments"].as_array().and_then(|a| a.first()) {
-            let mime = a["content_type"].as_str().unwrap_or("application/octet-stream").to_string();
-            let name = a["filename"].as_str().unwrap_or("file").to_string();
-            let url = self.inbox.media_later(room, &json!({ "type": "dc", "url": a["url"], "proxy": a["proxy_url"] }));
-            let mut info = json!({ "mimetype": mime, "size": a["size"] });
-            if let (Some(w), Some(h)) = (a["width"].as_i64(), a["height"].as_i64()) {
-                info["w"] = json!(w);
-                info["h"] = json!(h);
-            }
-            let flags = a["flags"].as_i64().unwrap_or(0);
-            let mut c = if mime.starts_with("image/") {
-                json!({ "msgtype": "m.image", "body": name, "url": url, "info": info })
-            } else if mime.starts_with("video/") {
-                json!({ "msgtype": "m.video", "body": name, "url": url, "info": info })
-            } else if mime.starts_with("audio/") {
-                let ms = (a["duration_secs"].as_f64().unwrap_or(0.0) * 1000.0) as i64;
-                info["duration"] = json!(ms);
-                let mut c = json!({ "msgtype": "m.audio", "body": name, "url": url, "info": info });
-                if flags & 8192 != 0 || a.get("waveform").is_some() {
-                    c["body"] = json!("Voice message");
-                    c["org.matrix.msc3245.voice"] = json!({});
-                    let wave: Vec<i64> = a["waveform"].as_str().and_then(|w| B64.decode(w).ok()).map(|b| b.iter().map(|x| *x as i64 * 4).collect()).unwrap_or_default();
-                    c["org.matrix.msc1767.audio"] = json!({ "duration": ms, "waveform": wave });
-                }
-                c
-            } else {
-                json!({ "msgtype": "m.file", "body": name, "filename": name, "url": url, "info": info })
-            };
+            // The other files are parts of their own (dc_parts.rs).
+            let mut c = self.attachment_content(room, a);
             if !text.is_empty() {
                 c["caption"] = json!(text);
-            }
-            if crate::dc_rich::is_spoiler(a) {
-                // Hidden until tapped (MSC4193's key).
-                c["page.codeberg.everypizza.msc4193.spoiler"] = json!(true);
             }
             return Some(c);
         }
         if let Some(s) = m["sticker_items"].as_array().and_then(|s| s.first()) {
-            let id = s["id"].as_str().unwrap_or_default();
-            // PNG and APNG (Android doesn't animate those) are asked as WebP, GIF as it is;
-            // Discord's own stickers are Lottie drawings.
-            let (address, mime) = match s["format_type"].as_i64().unwrap_or(1) {
-                3 => (format!("https://cdn.discordapp.com/stickers/{id}.json"), "application/json"),
-                4 => (format!("https://media.discordapp.net/stickers/{id}.gif?size=320"), "image/gif"),
-                _ => (format!("https://media.discordapp.net/stickers/{id}.webp?size=320&animated=true"), "image/webp"),
-            };
-            let url = self.inbox.media_later(room, &json!({ "type": "dc", "url": address }));
-            return Some(json!({ "msgtype": "m.image", "type": "m.sticker", "body": s["name"], "url": url, "info": { "mimetype": mime } }));
+            return Some(self.sticker_content(room, s));
         }
+        // Only a GIF picker's link: the GIF itself, as Discord shows it (dc_parts.rs).
+        if parts::plain_gif(m)
+            && let Some(c) = self.embed_media(room, &m["embeds"][0]) {
+                return Some(c);
+            }
+        // GIFs and videos played from embeds are parts of their own: not drawn again as cards.
+        let trimmed = parts::without_media_embeds(m);
+        let m = trimmed.as_ref().unwrap_or(m);
         // Embeds, bots' buttons and menus, custom emoji and times: drawn by the app from
         // `com.omnichat.discord` (dc_rich.rs).
         let embeds = crate::dc_rich::embeds(m);
@@ -1814,7 +1811,12 @@ impl Dc {
     }
 
     fn store(&self, room: &str, m: &Value, live: bool) -> Option<String> {
-        let mut content = self.content(room, m)?;
+        // Its text or first file, then each other file, sticker and GIF (dc_parts.rs).
+        let mut parts = self.parts(room, m);
+        if parts.is_empty() {
+            return None;
+        }
+        let mut content = parts.remove(0).1;
         if let Some(reply) = m.pointer("/message_reference/message_id").and_then(Value::as_str)
             && let Some(ev) = self.inbox.event_of(room, reply) {
                 content["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": ev } });
@@ -1838,6 +1840,7 @@ impl Dc {
             // A group's system line (someone added, a pin) is shown, not notified.
             live: live && matches!(m["type"].as_i64().unwrap_or(0), 0 | 19 | 20 | 23),
         });
+        self.store_parts(room, m["id"].as_str().unwrap_or_default(), &parts, author, mine, ts);
         // Everyone's reactions, as counts (Discord doesn't say who, past the user).
         if let Some(reactions) = m["reactions"].as_array() {
             let counts: Vec<(String, i64, bool)> = reactions.iter().map(|r| (emoji_key(&r["emoji"]), r["count"].as_i64().unwrap_or(1), r["me"].as_bool() == Some(true))).collect();
@@ -1927,7 +1930,7 @@ impl Dc {
 
     /// The page of messages before the oldest one here; returns how many were new.
     async fn load_older(&self, room: &str) -> R<usize> {
-        let here = crate::older::oldest_here(&self.inbox, room).and_then(|(id, _, _)| id.parse::<i64>().ok());
+        let here = crate::older::oldest_here(&self.inbox, room).and_then(|(id, _, _)| parts::message_id(&id).parse::<i64>().ok());
         let Some(before) = crate::older::anchor_id(self.inbox.setting(&format!("dc.older.{room}")).as_deref(), here) else { return Ok(0) };
         let (_, _, channel) = self.inbox.portal(room).ok_or_else(|| err("unknown chat"))?;
         let path = if before > 0 { format!("/channels/{channel}/messages?before={before}&limit=50") } else { format!("/channels/{channel}/messages?limit=50") };
@@ -1954,15 +1957,20 @@ impl Dc {
         (((now_ms() - EPOCH_MS) as u64) << 22).to_string()
     }
 
-    pub async fn send_text(&self, channel: &str, text: &str, reply: Option<&str>) -> R<String> {
+    fn text_payload(channel: &str, text: &str, reply: Option<&str>, flags: u32) -> Value {
         // The composer's markers (*bold* …) in Discord's markdown.
         let text = crate::richtext::markers_to_discord(text);
-        // Link previews off (privacy): Discord is asked not to embed the links (SUPPRESS_EMBEDS).
-        let flags = if crate::inbox::link_previews_on(&self.inbox) { 0 } else { 1 << 2 };
         let mut body = json!({ "content": text, "nonce": Self::nonce(), "tts": false, "flags": flags, "mobile_network_type": "unknown" });
         if let Some(r) = reply {
-            body["message_reference"] = json!({ "channel_id": channel, "message_id": r });
+            body["message_reference"] = json!({ "type": 0, "channel_id": channel, "message_id": parts::message_id(r), "fail_if_not_exists": true });
         }
+        body
+    }
+
+    pub async fn send_text(&self, channel: &str, text: &str, reply: Option<&str>) -> R<String> {
+        // Link previews off (privacy): Discord is asked not to embed the links (SUPPRESS_EMBEDS).
+        let flags = if crate::inbox::link_previews_on(&self.inbox) { 0 } else { 1 << 2 };
+        let body = Self::text_payload(channel, text, reply, flags);
         let v = self.call(wreq::Method::POST, &format!("/channels/{channel}/messages"), Some(body)).await?;
         Ok(v["id"].as_str().unwrap_or_default().to_string())
     }
@@ -2061,10 +2069,13 @@ impl Dc {
     }
 
     pub async fn edit(&self, channel: &str, id: &str, text: &str) -> R<()> {
+        let id = parts::message_id(id);
         self.call(wreq::Method::PATCH, &format!("/channels/{channel}/messages/{id}"), Some(json!({ "content": crate::richtext::markers_to_discord(text) }))).await.map(|_| ())
     }
 
+    /// Deletes the whole message, whichever of its parts was chosen (as Discord does).
     pub async fn delete(&self, channel: &str, id: &str) -> R<()> {
+        let id = parts::message_id(id);
         self.call(wreq::Method::DELETE, &format!("/channels/{channel}/messages/{id}"), None).await.map(|_| ())
     }
 
@@ -2073,6 +2084,8 @@ impl Dc {
         if emoji.is_empty() {
             return Ok(());
         }
+        // A reaction to a later file of a message is the message's.
+        let id = parts::message_id(id);
         let enc_part = |s: &str| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string();
         let enc = |e: &str| match e.split_once(':') {
             // Custom Discord emoji "name:id": keep ':' unencoded as Discord's API expects.
@@ -2097,6 +2110,7 @@ impl Dc {
     }
 
     pub async fn mark_read(&self, channel: &str, last: &str) {
+        let last = parts::message_id(last);
         // A message request stays pending: Discord's own app neither acks nor types in one
         // before "Accept", and doing it can accept the request without the user asking.
         if self.pending_request(channel) {
@@ -2345,6 +2359,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replies_keep_the_channel_and_message_even_with_previews_off() {
+        let body = Dc::text_payload("12", "hi", Some("34"), 4);
+        assert_eq!(body["message_reference"], json!({
+            "type": 0, "channel_id": "12", "message_id": "34", "fail_if_not_exists": true
+        }));
+        assert_eq!(body["flags"], 4);
+        assert!(Dc::text_payload("12", "hi", None, 0).get("message_reference").is_none());
+    }
+
+    #[test]
     fn build_number_from_the_page() {
         let page = r#"<script>window.GLOBAL_ENV = {"NODE_ENV":"production","BUILD_NUMBER":"684317","PROJECT_ENV":"production"}</script>"#;
         assert_eq!(parse_build_number(page), Some(684317));
@@ -2589,6 +2613,26 @@ mod tests {
     }
 }
 
+/// Why Discord refused a request, in words the user can act on for the common cases
+/// (Discord's JSON error codes), else Discord's own message.
+fn refusal(status: u16, v: &Value) -> String {
+    let code = v["code"].as_i64().unwrap_or(0);
+    let content_too_long = v.pointer("/errors/content/_errors").and_then(Value::as_array).is_some_and(|e| e.iter().any(|x| x["code"] == "BASE_TYPE_MAX_LENGTH"));
+    let text = match code {
+        40002 => "Discord asks you to verify your account. Open Discord to do it.",
+        40005 => "This file is too big for Discord.",
+        10014 => "Discord doesn't know this emoji.",
+        50001 | 50013 => "You don't have permission to do that on Discord.",
+        50007 => "Discord doesn't let you message this person.",
+        50008 => "Messages can't be sent in this channel.",
+        50035 if content_too_long => "This message is too long for Discord.",
+        _ if status == 413 => "This file is too big for Discord.",
+        _ if v.get("captcha_key").is_some() => "Discord asks for a captcha. Send this one from the Discord app.",
+        _ => return format!("Discord: {}", v["message"].as_str().map(String::from).unwrap_or_else(|| format!("HTTP {status}"))),
+    };
+    text.to_string()
+}
+
 /// Discord's reason for refusing a login step: "Invalid Form Body" hides it in `errors`.
 fn error_text(v: &Value, default: &str) -> String {
     fn first(v: &Value) -> Option<String> {
@@ -2614,6 +2658,18 @@ mod login_tests {
         let v = json!({"message": "Invalid two-factor code", "code": 60008});
         assert!(error_text(&v, "x").starts_with("Wrong code"));
         assert_eq!(error_text(&json!({}), "x"), "x");
+    }
+
+    #[test]
+    fn refused_messages_say_why() {
+        assert_eq!(refusal(403, &json!({ "message": "Cannot send messages to this user", "code": 50007 })), "Discord doesn't let you message this person.");
+        assert_eq!(refusal(403, &json!({ "message": "Missing Permissions", "code": 50013 })), "You don't have permission to do that on Discord.");
+        let long = json!({ "message": "Invalid Form Body", "code": 50035, "errors": { "content": { "_errors": [{ "code": "BASE_TYPE_MAX_LENGTH", "message": "Must be 2000 or fewer in length." }] } } });
+        assert_eq!(refusal(400, &long), "This message is too long for Discord.");
+        assert_eq!(refusal(413, &Value::Null), "This file is too big for Discord.");
+        assert_eq!(refusal(400, &json!({ "captcha_key": ["captcha-required"] })), "Discord asks for a captcha. Send this one from the Discord app.");
+        assert_eq!(refusal(400, &json!({ "message": "Unknown Message", "code": 10008 })), "Discord: Unknown Message");
+        assert_eq!(refusal(502, &Value::Null), "Discord: HTTP 502");
     }
 }
 

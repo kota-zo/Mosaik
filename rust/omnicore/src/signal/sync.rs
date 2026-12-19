@@ -20,7 +20,7 @@ pub const MRR_SPAM: u64 = 5;
 pub const MRR_BLOCK_AND_SPAM: u64 = 6;
 
 impl Signal {
-    pub(super) async fn apply_settings_sync(&self, s: &Sync) {
+    pub(super) async fn apply_settings_sync(&self, s: &Sync, ts: u64) {
         if let Some(c) = &s.configuration {
             if let Some(mut a) = self.store.account()
                 && a.read_receipts != c.read_receipts {
@@ -53,7 +53,7 @@ impl Signal {
             self.view_once_opened_elsewhere(author, *ts);
         }
         if let Some(d) = &s.delete_for_me {
-            self.apply_delete_for_me(d);
+            self.apply_delete_for_me(d, ts);
         }
         for (id, key, installed) in &s.sticker_packs {
             if *installed {
@@ -255,8 +255,8 @@ impl Signal {
         self.inbox.emit("room", room, "", NET, None);
     }
 
-    /// Deleted on the phone for the user only: here too.
-    fn apply_delete_for_me(&self, d: &content::DeleteForMe) {
+    /// Deleted on the phone for the user only: here too. `ts`: when the phone said so.
+    pub(super) fn apply_delete_for_me(&self, d: &content::DeleteForMe, ts: u64) {
         for (conv, messages) in &d.messages {
             let Some(room) = self.room_of_conversation(conv) else { continue };
             for (author, ts) in messages {
@@ -265,17 +265,17 @@ impl Signal {
         }
         for (conv, newest) in &d.chats {
             let Some(room) = self.room_of_conversation(conv) else { continue };
-            // Up to the newest message the phone had (newer ones came after the deletion).
-            let upto = newest.iter().map(|(_, t)| *t as i64).max();
-            match upto {
-                Some(t) => {
-                    self.remove_messages(&room, Some(t));
-                    let left: i64 = self.inbox.db().query_row("SELECT COUNT(*) FROM event WHERE room_id=? AND state_key IS NULL", [&room], |r| r.get(0)).unwrap_or(0);
-                    if left == 0 {
-                        self.clear_chat(&room);
-                    }
-                }
-                None => self.clear_chat(&room),
+            // Up to the newest message the phone had: newer ones came after the deletion and
+            // stay (a delayed or replayed delete never takes them). Without a list, up to when
+            // the phone deleted it.
+            let upto = newest.iter().map(|(_, t)| *t).max().unwrap_or(ts);
+            if upto == 0 {
+                continue;
+            }
+            self.remove_messages(&room, Some(upto as i64));
+            let left: i64 = self.inbox.db().query_row("SELECT COUNT(*) FROM event WHERE room_id=? AND state_key IS NULL", [&room], |r| r.get(0)).unwrap_or(0);
+            if left == 0 {
+                self.clear_chat(&room);
             }
         }
         for (conv, (author, ts)) in &d.attachments {

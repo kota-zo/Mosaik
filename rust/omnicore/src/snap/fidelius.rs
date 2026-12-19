@@ -29,6 +29,46 @@ const EEL_SALT: [u8; 32] = [
 
 const KEY_VERSION: u64 = 10;
 
+/// Why a message encrypted for devices (EEL) can't be opened here. Counted (never logged one
+/// by one, nor anything of the message) so a sync's log says which case it is: a message not
+/// encrypted for this device's key waits for the phone to encrypt it again (or another session
+/// holds the account's web key); one encrypted for it that still doesn't open is a fault here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EelMiss {
+    /// No Fidelius key on this device (it could not be read or made).
+    NoKeyHere = 0,
+    /// The message's keys or parameters are missing or not of the expected shape.
+    Malformed = 1,
+    /// None of the message's keys is for this device's key.
+    NotForUs = 2,
+    /// A key for this device's key is there, but it doesn't open the message.
+    OursNotOpened = 3,
+}
+
+static MISSES: [std::sync::atomic::AtomicUsize; 4] = [const { std::sync::atomic::AtomicUsize::new(0) }; 4];
+
+/// Counts one message that could not be opened, by its reason.
+pub(crate) fn note_miss(miss: EelMiss) {
+    MISSES[miss as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The messages counted since the last call, by reason (`EelMiss` order), and starts again.
+pub(crate) fn take_misses() -> [usize; 4] {
+    std::array::from_fn(|i| MISSES[i].swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// One log line for the messages that could not be opened since the last one (none: nothing).
+pub(crate) fn log_misses(context: &str) {
+    let [none_here, malformed, not_for_us, not_opened] = take_misses();
+    let total = none_here + malformed + not_for_us + not_opened;
+    if total > 0 {
+        log::info!(
+            "snapchat fidelius ({context}): {total} message(s) not readable here: {not_for_us} not encrypted for this device's key, \
+             {not_opened} encrypted for it but not opened, {malformed} without usable keys, {none_here} with no key on this device",
+        );
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredIdentity {
     secret_b64: String,
@@ -178,14 +218,15 @@ impl FideliusIdentity {
         sender_uid: &[u8],
         recipient_uid: &[u8],
         ciphertext: &[u8],
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Vec<u8>, EelMiss> {
+        use EelMiss::Malformed;
         if ciphertext.len() < 16 || recipient_uid.len() != 16 {
-            return None;
+            return Err(Malformed);
         }
-        let cek_iv: [u8; 12] = bytes(eel_params, 1).ok().flatten()?.try_into().ok()?;
-        let nonce = bytes(eel_params, 2).ok().flatten()?;
+        let cek_iv: [u8; 12] = bytes(eel_params, 1).ok().flatten().ok_or(Malformed)?.try_into().map_err(|_| Malformed)?;
+        let nonce = bytes(eel_params, 2).ok().flatten().ok_or(Malformed)?;
         if nonce.is_empty() {
-            return None;
+            return Err(Malformed);
         }
         let sender_pub = bytes(eel_params, 3).ok().flatten().unwrap_or_default();
         let sender_ver = match only(eel_params, 4).ok().flatten() {
@@ -194,8 +235,8 @@ impl FideliusIdentity {
         };
 
         // Extract `EelDestinationEncryption` from destination.f99 (EncryptionInfo) -> f5.
-        let enc_info = bytes(destination, 99).ok().flatten()?;
-        let eel_dest = bytes(enc_info, 5).ok().flatten()?;
+        let enc_info = bytes(destination, 99).ok().flatten().ok_or(Malformed)?;
+        let eel_dest = bytes(enc_info, 5).ok().flatten().ok_or(Malformed)?;
 
         // Collect all (encryptor_uid, encryptor_pubkey, encryptor_version, kid, recipient_version, cek_ct) tuples.
         struct Candidate<'a> {
@@ -288,7 +329,7 @@ impl FideliusIdentity {
                         c.is_override,
                     );
                 }
-                return Some(plain);
+                return Ok(plain);
             }
         }
 
@@ -303,7 +344,7 @@ impl FideliusIdentity {
                 hex(self.primary_key_id()), self.version, candidates.len(), kids.join(" "), overrides, matched,
             );
         }
-        None
+        Err(if matched > 0 { EelMiss::OursNotOpened } else { EelMiss::NotForUs })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -575,9 +616,13 @@ mod tests {
             .decrypt_eel(&eel, &dest, &sender_uid, &recipient_uid, &content_ct)
             .expect("must decrypt direct EEL");
         assert_eq!(dec, plaintext);
-        // Wrong sender or recipient UID must fail authentication.
-        assert!(recipient.decrypt_eel(&eel, &dest, &[0x99u8; 16], &recipient_uid, &content_ct).is_none());
-        assert!(recipient.decrypt_eel(&eel, &dest, &sender_uid, &[0x99u8; 16], &content_ct).is_none());
+        // Wrong sender or recipient UID must fail authentication: a key for this device that
+        // doesn't open the message, told apart from a message for another device's key.
+        assert_eq!(recipient.decrypt_eel(&eel, &dest, &[0x99u8; 16], &recipient_uid, &content_ct), Err(EelMiss::OursNotOpened));
+        assert_eq!(recipient.decrypt_eel(&eel, &dest, &sender_uid, &[0x99u8; 16], &content_ct), Err(EelMiss::OursNotOpened));
+        assert_eq!(phone.decrypt_eel(&eel, &dest, &sender_uid, &recipient_uid, &content_ct), Err(EelMiss::NotForUs));
+        assert_eq!(recipient.decrypt_eel(&eel, &[], &sender_uid, &recipient_uid, &content_ct), Err(EelMiss::Malformed));
+        assert_eq!(recipient.decrypt_eel(&eel[..14], &dest, &sender_uid, &recipient_uid, &content_ct), Err(EelMiss::Malformed));
 
         // 2) OverrideEncryptorInfo (re-encrypted by user's own phone, destination.f99.f5.f2)
         let shared_ovr = diffie_hellman(phone.secret.to_nonzero_scalar(), recipient.secret.public_key().as_affine());

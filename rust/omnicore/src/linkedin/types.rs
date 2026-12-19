@@ -460,6 +460,61 @@ pub fn parse_me(v: &Value) -> Option<(String, String, Option<String>)> {
     Some((id, name, pic))
 }
 
+/// A person found by the messaging search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub id: String,
+    pub name: String,
+    pub picture: Option<String>,
+}
+
+/// The people of a messaging search answer (normalized JSON): its `included` profiles; group
+/// threads and other kinds it also lists are left out.
+pub fn parse_typeahead(v: &Value) -> Vec<Found> {
+    let mut out: Vec<Found> = vec![];
+    for p in v.get("included").and_then(Value::as_array).into_iter().flatten() {
+        if p["$type"] != "com.linkedin.voyager.dash.identity.profile.Profile" {
+            continue;
+        }
+        let id = p["entityUrn"].as_str().map(super::urn::profile_id).unwrap_or_default();
+        if id.is_empty() || out.iter().any(|f| f.id == id) {
+            continue;
+        }
+        let s = |k: &str| p[k].as_str().unwrap_or("").trim().to_string();
+        let name = format!("{} {}", s("firstName"), s("lastName")).trim().to_string();
+        let picture = p
+            .pointer("/profilePicture/displayImageReferenceResolutionResult/vectorImage")
+            .and_then(|i| serde_json::from_value::<VectorImage>(i.clone()).ok())
+            .and_then(|i| i.best_url());
+        out.push(Found { id, name, picture });
+    }
+    out
+}
+
+/// Letters, digits, `-` and `_`: what a profile ID is made of.
+pub fn is_profile_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The members the user blocked (settings' block list): their profile IDs. None when the answer
+/// isn't a block list or names someone oddly (nothing is decided from a doubtful list).
+pub fn parse_block_list(v: &Value) -> Option<Vec<String>> {
+    let elements = v.get("elements")?.as_array()?;
+    elements.iter().map(|e| e["memberIdentifier"].as_str().filter(|id| is_profile_id(id)).map(str::to_string)).collect()
+}
+
+/// The numeric member ID of a profile (`urn:li:member:<n>`), as the profile lookup answers it;
+/// only when the answer is about that very profile.
+pub fn member_id_of(v: &Value, profile_id: &str) -> Option<String> {
+    let elements = v.get("elements")?.as_array()?;
+    let [one] = elements.as_slice() else { return None };
+    if one["entityUrn"].as_str()? != super::urn::profile(profile_id) {
+        return None;
+    }
+    let id = one["objectUrn"].as_str()?.strip_prefix("urn:li:member:")?;
+    (!id.is_empty() && !id.starts_with('0') && id.chars().all(|c| c.is_ascii_digit())).then(|| id.to_string())
+}
+
 #[cfg(test)]
 mod vector_image_tests {
     use super::*;
@@ -471,5 +526,39 @@ mod vector_image_tests {
         assert_eq!(v.best(), Some(("https://www.linkedin.com/dms/prv/image/v2/D4E/messaging-image_1/0?e=1&v=beta&t=x".into(), 0, 0)));
         let prefix: VectorImage = serde_json::from_value(serde_json::json!({ "rootUrl": "https://media.licdn.com/dms/image/v2/ABC/", "artifacts": [] })).unwrap();
         assert_eq!(prefix.best(), None);
+    }
+
+    #[test]
+    fn the_search_reads_its_profiles_only() {
+        let v = serde_json::json!({ "data": {}, "included": [
+            { "$type": "com.linkedin.voyager.dash.identity.profile.Profile", "entityUrn": "urn:li:fsd_profile:ACoAAada", "firstName": "Ada", "lastName": "Lovelace",
+              "profilePicture": { "displayImageReferenceResolutionResult": { "vectorImage": {
+                  "rootUrl": "https://media.licdn.com/dms/image/v2/P/", "artifacts": [ { "width": 100, "height": 100, "fileIdentifyingUrlPathSegment": "100_100/p" } ] } } } },
+            { "$type": "com.linkedin.messenger.Conversation", "entityUrn": "urn:li:msg_conversation:(urn:li:fsd_profile:ACoAAme,2-x)" },
+            { "$type": "com.linkedin.voyager.dash.identity.profile.Profile", "entityUrn": "urn:li:fsd_profile:ACoAAbob", "firstName": "Bob", "lastName": null, "profilePicture": null },
+            { "$type": "com.linkedin.voyager.dash.identity.profile.Profile", "entityUrn": "urn:li:fsd_profile:ACoAAada", "firstName": "Ada" }
+        ] });
+        let found = parse_typeahead(&v);
+        assert_eq!(found, vec![
+            Found { id: "ACoAAada".into(), name: "Ada Lovelace".into(), picture: Some("https://media.licdn.com/dms/image/v2/P/100_100/p".into()) },
+            Found { id: "ACoAAbob".into(), name: "Bob".into(), picture: None },
+        ]);
+        assert!(parse_typeahead(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn block_lists_and_member_ids_are_checked() {
+        let list = serde_json::json!({ "elements": [ { "memberIdentifier": "ACoAAada" }, { "memberIdentifier": "ACoAA-b_c" } ], "paging": { "total": 2 } });
+        assert_eq!(parse_block_list(&list), Some(vec!["ACoAAada".to_string(), "ACoAA-b_c".to_string()]));
+        assert_eq!(parse_block_list(&serde_json::json!({ "elements": [] })), Some(vec![]));
+        assert_eq!(parse_block_list(&serde_json::json!({ "elements": [ { "memberIdentifier": "../x" } ] })), None);
+        assert_eq!(parse_block_list(&serde_json::json!({})), None);
+        let profile = serde_json::json!({ "elements": [ { "entityUrn": "urn:li:fsd_profile:ACoAAada", "objectUrn": "urn:li:member:12345" } ] });
+        assert_eq!(member_id_of(&profile, "ACoAAada").as_deref(), Some("12345"));
+        assert_eq!(member_id_of(&profile, "ACoAAbob"), None, "another profile's answer");
+        let odd = serde_json::json!({ "elements": [ { "entityUrn": "urn:li:fsd_profile:ACoAAada", "objectUrn": "urn:li:company:1" } ] });
+        assert_eq!(member_id_of(&odd, "ACoAAada"), None);
+        let two = serde_json::json!({ "elements": [ profile["elements"][0].clone(), profile["elements"][0].clone() ] });
+        assert_eq!(member_id_of(&two, "ACoAAada"), None);
     }
 }

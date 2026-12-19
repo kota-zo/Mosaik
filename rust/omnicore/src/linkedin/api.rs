@@ -122,6 +122,22 @@ pub fn retry_wait(e: &LiError, attempt: u32, now_ms: i64) -> Option<Duration> {
     }
 }
 
+/// How long to wait before try number `attempt + 1` of a chat deletion (attempt counts from
+/// 0), or None to give up. Deleting is idempotent, so unlike other writes it is tried again:
+/// LinkedIn answers a burst of deletes with 429, or even 500, rather than doing them. Five more
+/// tries at most, the wait doubling from 2 s (or the wait LinkedIn asked for, if longer).
+pub fn delete_retry_wait(e: &LiError, attempt: u32) -> Option<Duration> {
+    if attempt >= 5 {
+        return None;
+    }
+    let base = Duration::from_secs(2u64 << attempt);
+    match e {
+        LiError::RateLimited(asked) => Some(base.max(asked.unwrap_or_default())),
+        LiError::Server(500 | 502..=504) | LiError::Network(_) => Some(base),
+        _ => None,
+    }
+}
+
 /// Whether the error ends the account's session (the user must log in again).
 pub fn is_fatal(e: &LiError) -> bool {
     matches!(e, LiError::LoggedOut | LiError::Checkpoint)
@@ -254,6 +270,19 @@ mod tests {
             assert_eq!(retry_wait(&fatal, 0, 0), None, "{fatal:?}");
         }
         assert!(is_fatal(&LiError::Checkpoint) && !is_fatal(&LiError::Blocked));
+    }
+
+    #[test]
+    fn throttled_chat_deletes_are_tried_again() {
+        assert_eq!(delete_retry_wait(&LiError::Server(500), 0), Some(Duration::from_secs(2)), "a burst of deletes is answered with 500");
+        assert_eq!(delete_retry_wait(&LiError::RateLimited(None), 1), Some(Duration::from_secs(4)));
+        assert_eq!(delete_retry_wait(&LiError::RateLimited(Some(Duration::from_secs(30))), 0), Some(Duration::from_secs(30)));
+        assert_eq!(delete_retry_wait(&LiError::Server(503), 4), Some(Duration::from_secs(32)));
+        assert_eq!(delete_retry_wait(&LiError::Server(500), 5), None, "five more tries at most");
+        assert_eq!(delete_retry_wait(&LiError::Network("reset".into()), 0), Some(Duration::from_secs(2)));
+        for other in [LiError::NotFound, LiError::Forbidden(String::new()), LiError::LoggedOut, LiError::Blocked, LiError::BadRequest(String::new())] {
+            assert_eq!(delete_retry_wait(&other, 0), None, "{other:?}");
+        }
     }
 
     #[test]

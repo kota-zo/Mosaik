@@ -44,6 +44,23 @@ pub struct Session {
     pub region_hint: Option<String>,
     /// The page's `MessengerWebInitData.sessionId` (the encrypted backup's registration ID).
     pub web_session_id: Option<String>,
+    /// Meta's "open write" experiment is on for this account: the mailbox's new messages are
+    /// then left out of the socket's pushes, which only bump the sequence ID (gating flags
+    /// gkx 9575, qex 2933, 2960 and 848 of the page's `HasteSupportData`).
+    pub open_write: bool,
+    /// The page's sync parameters of the mailbox (`LSPlatformMessengerSyncParams.mailbox`), sent
+    /// with a snapshot of it.
+    pub mailbox_sync_params: Option<String>,
+    /// When the page was read (ms since 1970, wall clock: a phone's sleep counts).
+    pub read_at_ms: i64,
+}
+
+impl Session {
+    /// How long ago the page was read.
+    pub fn age(&self) -> Duration {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        Duration::from_millis(now.saturating_sub(self.read_at_ms).max(0) as u64)
+    }
 }
 
 impl std::fmt::Debug for Session {
@@ -57,6 +74,7 @@ impl std::fmt::Debug for Session {
             .field("version", &self.version)
             .field("cat", &self.cat.as_ref().map(String::len))
             .field("preloaded", &self.preloaded.len())
+            .field("open_write", &self.open_write)
             .finish()
     }
 }
@@ -105,6 +123,21 @@ fn schema_version(html: &str) -> Option<i64> {
     None
 }
 
+/// The JSON objects that follow `key` in the page (each place it appears).
+fn objects_after<'a>(html: &'a str, key: &'a str) -> impl Iterator<Item = Json> + 'a {
+    html.match_indices(key).filter_map(move |(i, _)| {
+        let rest = html[i + key.len()..].trim_start();
+        serde_json::Deserializer::from_str(rest).into_iter::<Json>().next()?.ok().filter(Json::is_object)
+    })
+}
+
+/// Whether the "open write" experiment is on: one of its gating flags is true in the page's
+/// `gkxData` (field `result`) or `qexData` (field `r`).
+fn open_write(html: &str) -> bool {
+    let gkx = objects_after(html, "\"gkxData\":").any(|o| o["9575"]["result"] == Json::Bool(true));
+    gkx || objects_after(html, "\"qexData\":").any(|o| ["2933", "2960", "848"].iter().any(|k| o[*k]["r"] == Json::Bool(true)))
+}
+
 /// `jazoest`: "2" followed by the sum of fb_dtsg's character codes.
 pub fn jazoest(fb_dtsg: &str) -> String {
     format!("2{}", fb_dtsg.chars().map(|c| c as u32 as u64).sum::<u64>())
@@ -147,7 +180,12 @@ pub fn parse_page(html: &str, cookies: String, user_agent: String) -> Result<Ses
             json_string_after(&html[i..end], "\"sessionId\":")
         })
         .filter(|s| !s.is_empty());
-    Ok(Session { jazoest: jazoest(&fb_dtsg), cookies, user_agent, fbid, fb_dtsg, lsd, revision, version, cat, preloaded, region_hint, web_session_id })
+    let mailbox_sync_params = objects_after(html, "\"LSPlatformMessengerSyncParams\",[],")
+        .find_map(|o| o["mailbox"].as_str().map(str::to_string))
+        .filter(|s| !s.is_empty());
+    let open_write = open_write(html);
+    let read_at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    Ok(Session { jazoest: jazoest(&fb_dtsg), cookies, user_agent, fbid, fb_dtsg, lsd, revision, version, cat, preloaded, region_hint, web_session_id, open_write, mailbox_sync_params, read_at_ms })
 }
 
 /// Fetches messenger.com with the cookies, as a browser tab opened by hand.
@@ -202,6 +240,21 @@ mod tests {
         assert_eq!(s.jazoest, jazoest("AbC:12"));
         assert!(!format!("{s:?}").contains("AbC"));
         assert!(parse_page("<html>login</html>", "c_user=42".into(), UA.into()).is_err());
+        assert!(!s.open_write);
+        assert_eq!(s.mailbox_sync_params, None);
+    }
+
+    #[test]
+    fn open_write_flags_and_sync_params() {
+        let base = r#"["DTSGInitialData",[],{"token":"t"},1]"#;
+        let page = |extra: &str| parse_page(&format!("{base}{extra}"), "c_user=42; xs=1".into(), UA.into()).unwrap();
+        // Shaped like the page's HasteSupportData: gating results by ID.
+        assert!(page(r#"["HasteSupportData",[],{"gkxData":{"1":{"result":false,"hash":null},"9575":{"result":true,"hash":null}}},2]"#).open_write);
+        assert!(page(r#"{"qexData":{"848":{"r":true,"l":null}}}"#).open_write);
+        assert!(page(r#"{"qexData":{"2960":{"r":true}}}"#).open_write);
+        assert!(!page(r#"{"gkxData":{"9575":{"result":false}}},{"qexData":{"2933":{"r":false},"9999":{"r":true}}}"#).open_write);
+        let s = page(r#"["LSPlatformMessengerSyncParams",[],{"contact":"{\"locale\":\"en_US\"}","mailbox":"{\"locale\":\"fr_FR\"}"},5]"#);
+        assert_eq!(s.mailbox_sync_params.as_deref(), Some(r#"{"locale":"fr_FR"}"#));
     }
 
     #[test]

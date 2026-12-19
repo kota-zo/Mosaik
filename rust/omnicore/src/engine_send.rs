@@ -11,6 +11,11 @@ use crate::wa::Outgoing;
 
 type R<T> = Result<T, EngineError>;
 
+// Never silently downgrade a disappearing attachment to a permanent upload.
+fn supports_ephemeral_upload(network: &str) -> bool {
+    matches!(network, "whatsapp" | "telegram" | "signal" | "snapchat")
+}
+
 #[uniffi::export]
 impl Engine {
     pub fn send_file(&self, room_id: String, path: String, caption: String) -> R<String> {
@@ -431,7 +436,7 @@ impl Engine {
     pub(crate) fn send_upload_with(&self, room_id: &str, path: &str, mut content: Value, out: Outgoing, caption: &str, view_once: bool) -> R<String> {
         let (network, _, portal) = self.portal(room_id)?;
         // View once where the network has it; elsewhere it would arrive as an ordinary photo.
-        if view_once && !matches!(network.as_str(), "whatsapp" | "telegram" | "signal" | "snapchat") {
+        if view_once && !supports_ephemeral_upload(&network) {
             return Err(EngineError::msg("View-once media can't be sent on this network: nothing was sent."));
         }
         // The caption as this network takes it (links written out where it has no hidden ones).
@@ -518,9 +523,16 @@ impl Engine {
                 };
                 let caption = caption.to_string();
                 let path = path.to_string();
+                let waveform = match &out {
+                    Outgoing::Audio { voice: true, waveform, .. } => waveform.clone(),
+                    _ => vec![],
+                };
+                let sticker = matches!(out, Outgoing::Sticker);
                 drop(data);
                 self.rt.spawn(async move {
-                    match tg.send_file_once(&portal, &path, &caption, kind, ms, view_once).await {
+                    // A sticker goes as Telegram's sticker, not as a file (tg/send_media.rs).
+                    let sent = if sticker { tg.send_sticker(&portal, &path).await } else { tg.send_file_once(&portal, &path, &caption, kind, ms, view_once, &waveform).await };
+                    match sent {
                         Ok(id) => inbox.sent(&ev, Some(&id), None),
                         Err(e) => inbox.sent(&ev, None, Some(&e.to_string())),
                     }
@@ -667,6 +679,7 @@ impl Engine {
                     }
                 });
             }
+            crate::gm::NET => self.gm_send_media(room_id, &event, data, name, mime, caption.to_string(), None),
             _ => self.inbox.clone().sent(&event, None, Some("network not available")),
         }
         Ok(event)
@@ -771,6 +784,13 @@ fn image_size(b: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_ephemeral_upload_never_falls_back_to_a_normal_attachment() {
+        assert!(!supports_ephemeral_upload("instagram"));
+        assert!(!supports_ephemeral_upload("discord"));
+        assert!(supports_ephemeral_upload("snapchat"));
+    }
 
     #[test]
     fn activity_stats_counts_what_the_filter_keeps() {

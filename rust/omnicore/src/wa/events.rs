@@ -20,6 +20,16 @@ use crate::inbox::{Inbox, ME};
 type R<T> = Result<T, EngineError>;
 
 /// "going", "not_going", "maybe" (and back to WhatsApp's types).
+/// A received pin's length for [`Wa::note_pin`]: none said is 0 (WhatsApp's 7 days), an
+/// explicit 0 is "always" (-1).
+pub(super) fn pin_secs(said: Option<u32>) -> i64 {
+    match said {
+        Some(0) => -1,
+        Some(s) => s as i64,
+        None => 0,
+    }
+}
+
 pub(crate) fn answer_name(t: wa::message::event_response_message::EventResponseType) -> &'static str {
     use wa::message::event_response_message::EventResponseType as T;
     match t {
@@ -193,12 +203,14 @@ impl Wa {
     }
 
     /// A pin (or its end) seen or sent: the chat's pinned messages kept here.
+    /// `secs`: see [`pin_secs`].
     pub(super) fn note_pin(&self, room: &str, remote: &str, pin: bool, ts: i64, secs: i64) {
         self.events_table();
         let db = self.inbox.db();
         if pin {
-            // Without a length: WhatsApp's own default, 7 days.
-            let until = ts + if secs > 0 { secs } else { 7 * 86_400 } * 1000;
+            // Without a length: WhatsApp's own default, 7 days. A length of 0 said explicitly
+            // (`secs` < 0 here) is WhatsApp's "always": pinned until unpinned.
+            let until = if secs < 0 { i64::MAX } else { ts + if secs > 0 { secs } else { 7 * 86_400 } * 1000 };
             let _ = db.execute("INSERT OR REPLACE INTO wa_pin (room_id, remote_id, until_ms, ts) VALUES (?,?,?,?)", params![room, remote, until, ts]);
         } else {
             let _ = db.execute("DELETE FROM wa_pin WHERE room_id=? AND remote_id=?", params![room, remote]);
@@ -249,6 +261,29 @@ impl Wa {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pin's length: 24 hours, 7 days, 30 days, none said (7 days), or "always" (explicit 0).
+    #[test]
+    fn pins_last_as_long_as_said() {
+        let dir = std::env::temp_dir().join(format!("omni-wa-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        struct Quiet;
+        impl crate::inbox::ChangeListener for Quiet {
+            fn on_change(&self, _: String) {}
+        }
+        let inbox = std::sync::Arc::new(crate::inbox::Inbox::open(&dir, std::sync::Arc::new(Quiet)).unwrap());
+        let wa = Wa::new(inbox, dir.clone(), 0);
+        let old = crate::inbox::now_ms() - 10 * 86_400_000;
+        wa.note_pin("!r", "DEFAULT", true, old, 0);
+        wa.note_pin("!r", "MONTH", true, old, 30 * 86_400);
+        wa.note_pin("!r", "ALWAYS", true, old - 1000, pin_secs(Some(0)));
+        assert_eq!(wa.pinned("!r"), vec!["MONTH".to_string(), "ALWAYS".to_string()]);
+        assert_eq!((pin_secs(None), pin_secs(Some(86_400))), (0, 86_400));
+        wa.note_pin("!r", "ALWAYS", false, old, 0);
+        assert_eq!(wa.pinned("!r"), vec!["MONTH".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn answers_are_counted_on_the_card() {

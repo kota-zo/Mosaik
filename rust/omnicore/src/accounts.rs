@@ -110,11 +110,19 @@ impl<T: Account> Slots<T> {
     pub fn main(&self) -> T {
         let want = self.default.read().unwrap_or_else(|e| e.into_inner()).clone();
         let l = self.read();
+        let visible = |a: &T| !self.inbox.private.account_hidden(self.net, &a.login_id().unwrap_or_default());
         if !want.is_empty()
-            && let Some(a) = l.iter().find(|a| a.is_paired() && a.login_id().as_deref() == Some(want.as_str())) {
+            && let Some(a) = l.iter().find(|a| a.is_paired() && visible(a) && a.login_id().as_deref() == Some(want.as_str())) {
                 return a.clone();
             }
-        l.iter().find(|a| a.is_paired()).unwrap_or(&l[0]).clone()
+        if let Some(a) = l.iter().find(|a| a.is_paired() && visible(a)) {
+            return a.clone();
+        }
+        if !l[0].is_paired() {
+            return l[0].clone();
+        }
+        drop(l);
+        self.gone()
     }
 
     /// The first account logged in, else slot 0: the one chats of older versions (filed under
@@ -298,7 +306,7 @@ impl Engine {
             .setting(TT_SOCIAL)
             .and_then(|n| n.parse().ok())
             .and_then(|n| self.tt.slot(n))
-            .filter(|a| a.paired())
+            .filter(|a| a.paired() && !self.hidden_account("tiktok", &a.login_id().unwrap_or_default()))
             .unwrap_or_else(|| self.tt.main())
     }
 

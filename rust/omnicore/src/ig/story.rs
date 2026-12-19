@@ -192,6 +192,10 @@ pub(crate) fn story_fields(mentions: &[StoryMention], music: Option<&StoryMusic>
 impl Ig {
     /// Songs of Instagram's catalogue matching [query] (an empty query gives none).
     pub async fn music_search(&self, query: &str) -> R<Vec<Value>> {
+        // Logged in as the app: its own catalogue calls (ig/native/stories.rs).
+        if let Some(n) = self.native_api() {
+            return n.music_search(query, &browse_session()).await;
+        }
         let v = self
             .graphql(DOC_MUSIC_SEARCH, json!({ "params": { "browse_session_id": browse_session(), "product": "music_notes", "q": query } }))
             .await?;
@@ -200,6 +204,9 @@ impl Ig {
 
     /// The songs of one of the picker's lists ([PLAYLIST_FOR_YOU], [PLAYLIST_TRENDING]…).
     pub async fn music_playlist(&self, playlist: &str) -> R<Vec<Value>> {
+        if let Some(n) = self.native_api() {
+            return n.music_list(playlist, &browse_session()).await;
+        }
         let v = self
             .graphql(DOC_MUSIC_PLAYLIST, json!({ "params": { "browse_session_id": browse_session(), "playlist_id": playlist, "product": "IG_MUSIC_NOTES" } }))
             .await?;
@@ -212,6 +219,9 @@ impl Ig {
     /// Publishes a video as a story with more of the app's fields (mentions, close friends);
     /// returns its ID. Instagram answers 202 while it still processes the video.
     pub async fn post_video_story_with(&self, mp4: Vec<u8>, cover: Vec<u8>, w: u32, h: u32, duration_ms: u64, extra: Vec<(String, String)>) -> R<String> {
+        if let Some(n) = self.native_api() {
+            return n.post_story_video(mp4, cover, (w, h, duration_ms), &extra).await;
+        }
         let upload_id = now_ms().to_string();
         self.rupload_video(&upload_id, mp4, cover, w, h, duration_ms, false).await?;
         let secs = format!("{:.3}", duration_ms as f64 / 1000.0);

@@ -321,21 +321,43 @@ const USER_CAPABILITIES: &str = r#"{"AddParticipantEnabled":false,"GROUP_COWATCH
 const DEVICE_CAPABILITIES: [i32; 7] = [3, 6, 4, 11, 13, 7, 10];
 
 /// One track's status for mediaStatusEx (label 0: the default audio track).
-fn track_info(enabled: bool, owner: &str) -> Struct {
+/// Track labels of a ClientTrackInfo (TrackLabel): DEFAULT_AUDIO, DEFAULT_VIDEO.
+pub const LABEL_AUDIO: i32 = 0;
+pub const LABEL_VIDEO: i32 = 1;
+
+/// One of our tracks: its ID (its msid in our SDP), whether it is on, and its label.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub id: String,
+    pub on: bool,
+    pub label: i32,
+}
+
+impl Track {
+    pub fn audio(id: &str, on: bool) -> Self {
+        Self { id: id.into(), on, label: LABEL_AUDIO }
+    }
+    pub fn video(id: &str, on: bool) -> Self {
+        Self { id: id.into(), on, label: LABEL_VIDEO }
+    }
+}
+
+fn track_info(enabled: bool, owner: &str, label: i32) -> Struct {
     let mut t = Struct::new().set(1, Value::Bool(enabled));
     if !owner.is_empty() {
         t.put(4, Value::str(owner));
     }
-    t.set(5, Value::I32(0)).set(6, Value::I32(0)).set(8, Value::I32(0))
+    t.set(5, Value::I32(label)).set(6, Value::I32(0)).set(8, Value::I32(0))
 }
 
-fn status_ex(track: &str, on: bool, owner: &str) -> Struct {
-    Struct::new().set(1, Value::Map { key: T_BINARY, value: T_STRUCT, entries: vec![(Value::str(track), Value::Struct(track_info(on, owner)))] })
+fn status_ex(tracks: &[Track], owner: &str) -> Struct {
+    let entries = tracks.iter().map(|t| (Value::str(&t.id), Value::Struct(track_info(t.on, owner, t.label)))).collect();
+    Struct::new().set(1, Value::Map { key: T_BINARY, value: T_STRUCT, entries })
 }
 
-/// A JOIN with our SDP offer (audio only), as instagram.com's call page sends it.
-/// `joining` is the joining_context JSON.
-pub fn join_request(offer: &str, track: &str, users_to_call: &[String], joining: &str) -> Struct {
+/// A JOIN with our SDP offer (audio, and video in a video call), as instagram.com's call page
+/// sends it. `joining` is the joining_context JSON.
+pub fn join_request(offer: &str, tracks: &[Track], users_to_call: &[String], joining: &str) -> Struct {
     let app_msg = Struct::new()
         .set(1, Value::Struct(Struct::new().set(2, Value::str("joining_context"))))
         .set(3, Value::Struct(Struct::new().set(1, Value::Struct(Struct::new().set(1, Value::str("joining_context")).set(2, Value::str(joining))))));
@@ -343,18 +365,18 @@ pub fn join_request(offer: &str, track: &str, users_to_call: &[String], joining:
         .set(1, Value::Struct(Struct::new().set(1, Value::str(offer))))
         .set(2, Value::set(T_I32, DEVICE_CAPABILITIES.iter().map(|c| Value::I32(*c)).collect()))
         .set(3, Value::set(T_BINARY, users_to_call.iter().map(|u| Value::str(u)).collect()))
-        .set(4, Value::Map { key: T_BINARY, value: super::thrift::T_TRUE, entries: vec![(Value::str(track), Value::Bool(true))] })
+        .set(4, Value::Map { key: T_BINARY, value: super::thrift::T_TRUE, entries: tracks.iter().map(|t| (Value::str(&t.id), Value::Bool(t.on))).collect() })
         .set(5, Value::str(USER_CAPABILITIES))
         .set(9, Value::list(T_STRUCT, vec![Value::Struct(app_msg)]))
-        .set(13, Value::Struct(status_ex(track, true, "")))
+        .set(13, Value::Struct(status_ex(tracks, "")))
         .set(17, Value::Struct(Struct::new().set(1, Value::I32(0)).set(2, Value::Bool(false)).set(3, Value::I32(0))))
         .set(19, Value::I32(MEDIA_PATH_SFU))
         .set(20, Value::Struct(Struct::new().set(1, Value::I32(0))))
 }
 
-/// The answer to a SERVER_MEDIA_UPDATE: its version, and our track's status.
-pub fn smu_response(version: i64, track: &str, on: bool, owner: &str) -> Struct {
-    Struct::new().set(1, Value::I64(version)).set(3, Value::Struct(status_ex(track, on, owner)))
+/// The answer to a SERVER_MEDIA_UPDATE: its version, and our tracks' status.
+pub fn smu_response(version: i64, tracks: &[Track], owner: &str) -> Struct {
+    Struct::new().set(1, Value::I64(version)).set(3, Value::Struct(status_ex(tracks, owner)))
 }
 
 pub fn dominant_speaker_subscription() -> Struct {
@@ -464,7 +486,12 @@ pub fn unwrap(b: &[u8]) -> Result<Message, String> {
                 return Err(format!("server error: {}", text.unwrap_or_else(|| "unknown".into())));
             }
             if let Some(c) = s.sub(5) {
-                return Err(format!("compressed payload (version {}) not supported", c.int(2)));
+                // {1: data, 2: version}, versions as SDPs' (the app's call engine shares them).
+                let data = c.fields.iter().find_map(|(_, v)| v.as_bytes()).unwrap_or(&[]);
+                return match super::sdp::decompress(c.int(2), data) {
+                    Some(p) => Message::parse(&p),
+                    None => Err(format!("compressed payload (version {}, {} bytes) not read", c.int(2), data.len())),
+                };
             }
             match s.get(1) {
                 Some(Value::Bin(p)) => Message::parse(p),
@@ -477,6 +504,20 @@ pub fn unwrap(b: &[u8]) -> Result<Message, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_join_names_both_tracks_with_their_labels() {
+        let tracks = [Track::audio("a1", true), Track::video("v1", false)];
+        let j = join_request("v=0", &tracks, &["9".into()], "{}");
+        let status: Vec<(String, bool)> = j.entries(4).iter().map(|(k, v)| (String::from_utf8_lossy(k.as_bytes().unwrap()).into_owned(), matches!(v, Value::Bool(true)))).collect();
+        assert_eq!(status, [("a1".to_string(), true), ("v1".to_string(), false)]);
+        let ex = j.sub(13).unwrap().entries(1);
+        let labels: Vec<i64> = ex.iter().map(|(_, v)| match v { Value::Struct(t) => t.int(5), _ => -1 }).collect();
+        assert_eq!(labels, [LABEL_AUDIO as i64, LABEL_VIDEO as i64]);
+        let smu = smu_response(3, &tracks, "42");
+        assert_eq!(smu.int(1), 3);
+        assert_eq!(smu.sub(3).unwrap().entries(1).len(), 2);
+    }
 
     fn notify_request() -> Message {
         Message {

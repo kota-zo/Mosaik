@@ -213,6 +213,9 @@ pub struct State {
     pub active: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub plan: String,
+    /// A gift changes access, never the subscription managed in billing.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subscription: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub expires: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -231,6 +234,17 @@ pub struct State {
     /// and prices offered to this phone with `premium_request("/plans")`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub plans: String,
+}
+
+impl State {
+    pub fn private_analytics(&self) -> bool {
+        self.tier == "privacy" && self.plan != "privacy_christmas"
+    }
+
+    fn beats(&self, other: &Self) -> bool {
+        self.active && (tier_rank(&self.tier), self.private_analytics())
+            > (tier_rank(&other.tier), other.private_analytics())
+    }
 }
 
 /// The tier a plan unlocks: "plus_monthly" → plus; the first plans (one tier) were premium, and
@@ -364,10 +378,13 @@ fn check(dir: &Path) -> State {
             continue;
         }
         let gift = check_token(dir, &token, "", clock);
-        if gift.active && tier_rank(&gift.tier) > tier_rank(&best.tier) {
+        if gift.beats(&best) {
             // The licence key stays shown (and renewed) under the gift.
             best = State { key: paid.key.clone(), ..gift };
         }
+    }
+    if paid.active && !paid.plan.ends_with("_trial") {
+        best.subscription = paid.plan;
     }
     // mosaik-mcp's tier comes from the paid licence only: a gift or a shared Premium is the
     // app's, never an MCP plan.
@@ -421,7 +438,7 @@ fn check_token(dir: &Path, token: &str, key: &str, clock: &str) -> State {
     let seen = clock_seen(dir, clock);
     if c.d != device_hash(&install_id(dir)) {
         st.reason = "licence for another phone".into();
-    } else if t > c.e {
+    } else if t >= c.e {
         st.reason = "licence expired: connect to the internet to renew it".into();
     } else if t + CLOCK_SLACK < c.i.max(seen) {
         st.reason = "the phone's clock is behind: set the date and time automatically, then connect to the internet".into();
@@ -469,7 +486,8 @@ pub fn state(dir: &Path) -> State {
         return State { active: !tier.is_empty() || !mcp.is_empty(), tier: tier.into(), mcp_tier: mcp.into(), ..Default::default() };
     }
     if let Some((s, at)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-        && at.elapsed() < Duration::from_secs(60) {
+        && at.elapsed() < Duration::from_secs(60)
+        && (s.expires == 0 || !s.active || now() < s.expires) {
             return s.clone();
         }
     let s = check(dir);
@@ -611,7 +629,10 @@ pub async fn call(dir: &Path, path: &str, mut body: serde_json::Value) -> Result
     let v = post(path, body).await?;
     let token = v["token"].as_str().unwrap_or_default().to_string();
     if key().is_some() {
-        verify(&token)?;
+        let c = verify(&token)?;
+        if c.d != device_hash(&install_id(dir)) {
+            return Err("token for another device".into());
+        }
     }
     write_file(dir, &PremiumFile { token, key: v["key"].as_str().unwrap_or_default().to_string() }).map_err(|e| e.to_string())
 }
@@ -623,6 +644,9 @@ struct GiftFile {
     /// The gift token, empty when no gift days are left.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     token: String,
+    // A pre-update call on the same day could only ask for legacy Premium.
+    #[serde(default)]
+    christmas_capable: bool,
     /// UTC day (days since 1970) of the last answer from the server.
     #[serde(default)]
     day: i64,
@@ -641,7 +665,10 @@ fn read_gift(dir: &Path) -> GiftFile {
 /// Whether the daily call is due: never made, or made on another UTC day (the server counts the
 /// days of use from these calls, once a day).
 pub fn welcome_due(dir: &Path) -> bool {
-    read_gift(dir).day != now() / 86_400
+    let gift = read_gift(dir);
+    let t = now();
+    !gift.christmas_capable || gift.day != t / 86_400
+        || gift.status["expires"].as_i64().is_some_and(|end| end > 0 && t >= end && !gift.token.is_empty())
 }
 
 /// The invitation screen's figures from the last answer ("{}" before the first one).
@@ -654,12 +681,15 @@ pub fn referral_status(dir: &Path) -> String {
 fn keep_gift(dir: &Path, mut v: serde_json::Value, device: &str) -> Result<String, String> {
     let token = v["token"].as_str().unwrap_or_default().to_string();
     if !token.is_empty() && key().is_some() {
-        verify(&token)?;
+        let c = verify(&token)?;
+        if c.d != device_hash(&install_id(dir)) {
+            return Err("token for another device".into());
+        }
     }
     if let Some(o) = v.as_object_mut() {
         o.remove("token");
     }
-    let f = GiftFile { token, day: now() / 86_400, status: v.clone(), device: device.to_string() };
+    let f = GiftFile { token, christmas_capable: true, day: now() / 86_400, status: v.clone(), device: device.to_string() };
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let _ = std::fs::remove_file(dir.join("gift-clock"));
     crate::link::write_private(&dir.join("gift.json"), &serde_json::to_vec(&f).unwrap_or_default()).map_err(|e| e.to_string())?;
@@ -672,7 +702,7 @@ fn keep_gift(dir: &Path, mut v: serde_json::Value, device: &str) -> Result<Strin
 pub async fn welcome(dir: &Path, device: &str, networks: u32) -> Result<String, String> {
     // The app's version and language: the referral figures by version (nothing else about the phone).
     let mut body = json!({ "install": install_id(dir), "device": device, "networks": networks,
-        "version": crate::client_id::app_version(), "locale": crate::client_id::locale() });
+        "christmasPrivacy": true, "version": crate::client_id::app_version(), "locale": crate::client_id::locale() });
     let paid = read_file(dir).key;
     if !paid.is_empty() {
         body["key"] = json!(paid);
@@ -685,7 +715,7 @@ pub async fn welcome(dir: &Path, device: &str, networks: u32) -> Result<String, 
 /// or `{"page": url}` when the server wants the invitation page opened first.
 pub async fn invite(dir: &Path, device: &str, code: &str, ticket: &str) -> Result<String, String> {
     let body = json!({ "install": install_id(dir), "device": device, "code": code, "ticket": ticket,
-        "version": crate::client_id::app_version(), "locale": crate::client_id::locale() });
+        "christmasPrivacy": true, "version": crate::client_id::app_version(), "locale": crate::client_id::locale() });
     match post_status("/invite", body).await? {
         (428, v) => Ok(json!({ "page": v["page"] }).to_string()),
         (200, v) => keep_gift(dir, v, device),
@@ -734,7 +764,7 @@ pub async fn share_with(dir: &Path, to: &str) -> serde_json::Value {
     }
     let g = read_gift(dir);
     if !g.device.is_empty() && !g.token.is_empty() && check_token(dir, &g.token, "", "gift-clock").active {
-        match post("/welcome/share", json!({ "install": install_id(dir), "device": g.device, "to": to })).await {
+        match post("/welcome/share", json!({ "install": install_id(dir), "device": g.device, "to": to, "christmasPrivacy": true })).await {
             Ok(v) => {
                 if let Some(t) = v["token"].as_str().filter(|t| !t.is_empty()) {
                     out["gift"] = json!(t);
@@ -967,6 +997,22 @@ mod tests {
             ("privacy_monthly", "privacy"), ("privacy_yearly", "privacy"), ("privacy_lifetime", "privacy"), ("monthly", "premium"), ("lifetime", "premium"),
         ] {
             assert_eq!(super::plan_tier(plan), tier, "{plan}");
+        }
+    }
+
+    #[test]
+    fn christmas_unlocks_privacy_without_overriding_private_analytics() {
+        let plan = |p: &str| super::State {
+            active: true, plan: p.into(), tier: super::plan_tier(p).into(), ..Default::default()
+        };
+        let gift = plan("privacy_christmas");
+        assert_eq!(gift.tier, "privacy");
+        assert!(!gift.private_analytics());
+        assert!(gift.beats(&plan("premium_yearly")));
+        for private in [plan("privacy_monthly"), plan("privacy_gift")] {
+            assert!(private.private_analytics());
+            assert!(private.beats(&gift));
+            assert!(!gift.beats(&private));
         }
     }
 

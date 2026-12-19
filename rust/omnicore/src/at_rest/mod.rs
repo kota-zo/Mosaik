@@ -437,6 +437,18 @@ fn write_raw(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 // ---- WhatsApp's store ----
 
+/// Gives a WhatsApp store's connection its key. The wait for a busy database is set before the
+/// first read: the pool renews its connections every 30 minutes, and one opened while another
+/// closes the write-ahead log was refused at once ("database is locked").
+fn key_whatsapp_connection(conn: &mut diesel::SqliteConnection, keys: &Keys) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use diesel::RunQueryDsl as _;
+    let sql = Zeroizing::new(format!("PRAGMA key = \"{}\";", &*keys.db));
+    diesel::sql_query(sql.as_str()).execute(conn)?;
+    diesel::sql_query("PRAGMA busy_timeout = 5000;").execute(conn)?;
+    diesel::sql_query("SELECT count(*) FROM sqlite_master;").execute(conn)?;
+    Ok(())
+}
+
 /// Opens a WhatsApp store (whatsapp-rust's, over diesel) keyed like the other databases: a
 /// plain one is converted first, each pooled connection gets the key before anything else.
 pub async fn whatsapp_store(path: &Path) -> Result<whatsapp_rust::store::SqliteStore, String> {
@@ -463,13 +475,7 @@ pub async fn whatsapp_store_with(path: &Path, keys: Option<Arc<Keys>>) -> Result
                     return SqliteDatabase::open(&url, config).await.map(|d| d.store(1)).map_err(|e| e.to_string());
                 }
             }
-            config = config.with_connection_init(move |conn| {
-                use diesel::RunQueryDsl as _;
-                let sql = Zeroizing::new(format!("PRAGMA key = \"{}\";", &*keys.db));
-                diesel::sql_query(sql.as_str()).execute(conn)?;
-                diesel::sql_query("SELECT count(*) FROM sqlite_master;").execute(conn)?;
-                Ok(())
-            });
+            config = config.with_connection_init(move |conn| key_whatsapp_connection(conn, &keys));
         }
     }
     SqliteDatabase::open(&url, config).await.map(|d| d.store(1)).map_err(|e| e.to_string())

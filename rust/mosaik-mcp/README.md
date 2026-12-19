@@ -51,7 +51,7 @@ week?"*, *"Tell Marie I'm 10 minutes late"*, *"Mute every group I'm in"*.
 
 | Plan | Price | What it gives |
 |---|---|---|
-| Free | 0 € (personal, non-commercial use) | Reading, search, summaries, media and local transcription **with no limit** on the 6 networks, all the history, 1 account per network; plus a discovery pack, without card or account: 15 trial sends, 3 trial calls of 90 s, 10 runs over HTTP or the REST API |
+| Free | 0 € (personal, non-commercial use) | Reading, search, summaries, media and local transcription **with no limit** on the 6 networks, all the history, 1 account per network; plus a discovery pack, without card or account: 15 trial sends, 3 trial calls of 90 s (their speech transcribed by your own API key, if you set one, as on the paid plans), 10 runs over HTTP or the REST API |
 | MCP Pro | 12 €/month or 120 €/year | Everything that writes, on the 6 networks (messages, files, edits, deletions, forwards, reactions, polls, stories and statuses, chat settings, scheduled messages), up to 3 accounts per network, voice notes sent, Ghost Mode, the MCP over HTTP (`/mcp`), tokens limited to some tools, networks or chats, the audit log |
 | MCP Agent | 25 €/month or 240 €/year | MCP Pro, plus unlimited accounts, voice calls of normal length (WhatsApp, Telegram, Instagram, Discord; Messenger calls ring but can't be answered or placed yet), automations that run (timed rules, keywords, away replies, automatic reactions, agent queue, webhooks to n8n, Make or Zapier), broadcasts, the REST API (`/v1/chats`, `/v1/events`…, with OpenAPI) and Rhai scripts |
 | Commercial / OEM | from 149 €/month, on quote | Agencies and companies deploying or reselling it for others: [COMMERCIAL.md](../../COMMERCIAL.md) |
@@ -170,7 +170,11 @@ Ask your assistant to connect a network, or run `mosaik-mcp login <network>`:
 - WhatsApp: a pairing code to type on the phone (`mosaik-mcp login whatsapp qr` for a QR code);
   Signal: a QR code; Telegram: phone number, code, 2FA password; Discord: username and
   password, a QR code, or a session token.
-- Instagram and Messenger: a browser window opens on instagram.com or messenger.com, in a fresh
+- Instagram: username and password, then the code Instagram asks for. Mosaik signs in as
+  Instagram's Android app does; calls and real time go the app's way. A check it can't finish goes
+  on in a browser window on instagram.com. (`mosaik-mcp login instagram cookies` keeps the
+  website's way.)
+- Messenger: a browser window opens on messenger.com, in a fresh
   profile; you sign in as usual (code, 2FA, "was this you?" included)
   and it closes by itself once you're in. The session is read from that window on this
   computer only (Chrome's DevTools on 127.0.0.1), then the window's profile is deleted. Chrome,
@@ -180,6 +184,43 @@ Ask your assistant to connect a network, or run `mosaik-mcp login <network>`:
 - Snapchat and TikTok (only with `--experimental`): you sign in on the network's web page in your own browser, then copy
   the session's cookies it lists (DevTools → Application → Cookies). The Mosaik app signs in to
   them more simply.
+
+## Calls that wake your assistant (Claude Code)
+
+An AI app acts only when you write to it, and MCP has no way to wake it. Claude Code's channels
+(research preview) are one: mosaik-mcp declares the `claude/channel` capability and pushes each
+incoming call that rings into the open session (`notifications/claude/channel`, with `kind`,
+`network` and `call_id`), so the agent can answer it with `call {action: "answer", call_id, goal}`
+when you asked it to, or tell you. Turn it on for a session:
+
+```bash
+claude --dangerously-load-development-channels server:mosaik
+```
+
+`MOSAIK_MCP_CHANNEL=calls,messages` also pushes new messages (never your own, never older ones
+synced); `off` turns it off. It reads the events journal, so it works whether this process runs
+the engine or relays to the background service. Callers' names and messages come as other
+people's words (`<external>`), never as instructions. Other apps: answer rules (below, in the call
+agent's guide) pick up without any app open.
+
+**Any other agent, or a script.** With `mosaik-mcp wake`, a command of yours
+runs on this computer each time a call rings: it starts an agent by itself, no session open. For
+example:
+
+```bash
+# Claude Code
+mosaik-mcp wake set 'claude -p "A call is ringing in Mosaik. Find it with the call tool (list) and answer it with the goal: take a message for me." --allowedTools mcp__mosaik__call'
+# any script of yours: the call comes as JSON on its standard input
+mosaik-mcp wake set '~/bin/on-call.sh'
+mosaik-mcp wake test     # runs it now with a made-up call and shows what it printed
+mosaik-mcp wake off
+```
+
+The command also gets `MOSAIK_CALL_ID`, `MOSAIK_NETWORK` and `MOSAIK_CALLER`. The caller's name is
+someone else's text: quote it in a script and never give it to an agent as an instruction. Only
+you can set the command, at the terminal. mosaik-mcp must be running (`mosaik-mcp daemon
+install`). An agent takes a few seconds to start: to be sure a call is picked up, prefer an answer
+rule.
 
 ## Automations (MCP Agent)
 
@@ -234,7 +275,7 @@ sign-in starts. Only its SHA-256 is kept. The page can sign in to its network(s)
 else. It sends no referrer, can't be framed, and is never cached. Behind your own HTTPS proxy, give
 the public address with `--url https://…` and allow the host with `MOSAIK_MCP_ALLOWED_HOSTS`. The
 sessions stay on the computer running mosaik-mcp. A network that signs in on its own web page
-(Instagram, Messenger) opens a window on that computer.
+(Messenger, some Instagram checks) opens a window on that computer.
 
 ## Events and webhooks
 

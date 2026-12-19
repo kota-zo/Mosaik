@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::json;
 use whatsapp_rust::async_channel;
 use whatsapp_rust::wacore_binary::JidExt as _;
-use wacore::types::call::{CallAction, IncomingCall};
+use wacore::types::call::{CallAction, IncomingCall, MissedCall, MissedReason};
 use whatsapp_rust::prelude::{Client, Jid};
 use whatsapp_rust::voip::{
     CallEvent, CallHandle, KeyframeUrgency, VideoFrame, VideoSink, VideoSource, VideoState, VideoUpgradeToken,
@@ -232,6 +232,32 @@ impl Wa {
             CallAction::Reject { call_id, .. } => self.set_call_state(call_id, "ended", "declined"),
             _ => {}
         }
+    }
+
+    /// An offer that never rang here: whatsapp-rust gives it as a missed call when it came too
+    /// late (it waited 30 s or more in WhatsApp's queue while the phone slept or the connection
+    /// was down, or came already ended), or when the caller gave up before it was rung. It used
+    /// to be dropped without a word (reported: a WhatsApp call that didn't ring); now the app
+    /// is told, as a missed call (state "missed": no ring, no call screen).
+    pub(super) fn on_missed_call(&self, m: &MissedCall) {
+        // Rung here (its end already said why it stopped): nothing more.
+        if lock().contains_key(&m.call_id) {
+            return;
+        }
+        let from = m.from.to_non_ad().to_string();
+        let reason = match m.reason {
+            MissedReason::Offline => "offline",
+            MissedReason::Ended => "ended_before",
+            // The caller gave up before it rang here (Remote), or a reason still to come.
+            _ => "missed",
+        };
+        log::info!("whatsapp call {}: missed without ringing ({reason})", m.call_id);
+        let name = self.caller_name(&from, None, None, "");
+        let show = self.call_show(&[from]);
+        let data = json!({
+            "id": m.call_id, "network": NET, "state": "missed", "name": name, "video": false, "outgoing": false, "reason": reason,
+        });
+        self.inbox.emit_call(NET, show, data);
     }
 
     /// Follows a call once its media is set up: connected, then ended.
@@ -792,6 +818,46 @@ mod tests {
         assert_eq!(i16::from_le_bytes([out[360], out[361]]), 0);
         lock().remove("t");
         assert!(call_audio("t", &frame).is_none());
+    }
+
+    struct Calls(Mutex<Vec<String>>);
+    impl crate::inbox::ChangeListener for Calls {
+        fn on_change(&self, c: String) {
+            if c.contains("\"call\"") {
+                self.0.lock().unwrap().push(c);
+            }
+        }
+    }
+
+    /// An offer that came too late to ring reaches the app as a missed call, named as its chat
+    /// is; one that rang here says nothing more.
+    #[test]
+    fn calls_missed_without_ringing_reach_the_app() {
+        let dir = std::env::temp_dir().join(format!("omni-wa-missed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let seen = Arc::new(Calls(Mutex::new(vec![])));
+        let inbox = Arc::new(Inbox::open(&dir, seen.clone()).unwrap());
+        let wa = Wa::new(inbox, dir.clone(), 0);
+        wa.contact_name("41790000000@s.whatsapp.net", "Alice Martin");
+        let at = wacore::time::Timestamp::from_secs(1_765_000_000).unwrap();
+        let jid: Jid = "41790000000@s.whatsapp.net".parse().unwrap();
+        wa.on_missed_call(&MissedCall::new(jid.clone(), "MISSED-1".into(), at, MissedReason::Offline));
+        let got = seen.0.lock().unwrap().clone();
+        assert_eq!(got.len(), 1, "{got:?}");
+        let v: serde_json::Value = serde_json::from_str(&got[0]).unwrap();
+        assert_eq!(v["kind"], "call");
+        assert_eq!(v["data"]["state"], "missed");
+        assert_eq!(v["data"]["id"], "MISSED-1");
+        assert_eq!(v["data"]["name"], "Alice Martin");
+        assert_eq!(v["data"]["reason"], "offline");
+        assert_eq!(v["data"]["outgoing"], false);
+        // A call that rang here: its own end tells the app, not this.
+        let _ = slot("MISSED-2", "ringing");
+        wa.on_missed_call(&MissedCall::new(jid, "MISSED-2".into(), at, MissedReason::Remote));
+        assert_eq!(seen.0.lock().unwrap().len(), 1);
+        lock().remove("MISSED-2");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

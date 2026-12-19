@@ -28,7 +28,78 @@ pub(super) fn content(base: &wa::Message, save: SaveThumb) -> Option<Value> {
     if let Some(g) = base.group_invite_message.as_option() {
         return Some(group_invite(g, save));
     }
+    // The invitation to an event sent to one person: the same card as the event itself.
+    if let Some(i) = base.event_invite_message.as_option() {
+        return Some(event(&event_of_invite(i)));
+    }
+    if let Some(c) = other(base) {
+        return Some(c);
+    }
     business(base)
+}
+
+/// The text of a message WhatsApp only shows as a line (statuses mentioning the chat, Meta
+/// AI's answers, payments, one-time codes the phone keeps for itself, shared history).
+fn other(base: &wa::Message) -> Option<Value> {
+    // A status of the sender's that mentions this chat: the status itself goes to the stories.
+    if base.status_mention_message.is_set() || base.group_status_mention_message.is_set() {
+        return Some(json!({ "msgtype": "m.notice", "body": "Mentioned this chat in a status" }));
+    }
+    // Meta AI's answers: their text comes in parts (paragraphs, code, tables as text).
+    if let Some(r) = base.rich_response_message.as_option() {
+        let text: Vec<&str> = r.submessages.iter().filter_map(|s| s.message_text.as_deref()).filter(|t| !t.is_empty()).collect();
+        if !text.is_empty() {
+            return Some(json!({ "msgtype": "m.text", "body": text.join("\n") }));
+        }
+    }
+    // Payments are only shown on the phone (they need WhatsApp Pay); the note sent with one
+    // follows its line.
+    let payment = if let Some(p) = base.send_payment_message.as_option() {
+        Some(("Sent a payment (open WhatsApp on your phone to see it)", p.note_message.as_option()))
+    } else {
+        base.request_payment_message.as_option().map(|p| ("Requested a payment (open WhatsApp on your phone to see it)", p.note_message.as_option()))
+    };
+    if let Some((line, note)) = payment {
+        let note = note.and_then(|n| n.conversation.clone().or_else(|| n.extended_text_message.as_option().and_then(|e| e.text.clone()))).unwrap_or_default();
+        let mut c = json!({ "msgtype": "m.notice", "com.omnichat.unsupported": true });
+        crate::said::mark_then(&mut c, line, &[], &if note.is_empty() { note } else { format!("\n\n{note}") });
+        return Some(c);
+    }
+    if base.decline_payment_request_message.is_set() || base.cancel_payment_request_message.is_set() || base.payment_invite_message.is_set() {
+        return Some(json!({ "msgtype": "m.notice", "body": "Message not supported here yet: open WhatsApp to see it.", "com.omnichat.unsupported": true }));
+    }
+    // A one-time code: WhatsApp masks it on linked devices, the phone alone shows it.
+    if base.placeholder_message.as_option().is_some_and(|p| p.r#type.is_none_or(|t| t == wa::message::placeholder_message::PlaceholderType::MASK_LINKED_DEVICES)) {
+        return Some(json!({ "msgtype": "m.notice", "body": "You received a one-time code. For your security, only WhatsApp on your phone shows it.", "com.omnichat.unsupported": true }));
+    }
+    // An admin shared the group's recent messages with people who joined.
+    if base.message_history_notice.is_set() {
+        return Some(json!({ "msgtype": "m.notice", "body": "Shared the recent messages with new members" }));
+    }
+    // A comment on a channel post: encrypted for the channel's app only.
+    if base.enc_comment_message.is_set() {
+        return Some(json!({ "msgtype": "m.notice", "body": "Message not supported here yet: open WhatsApp to see it.", "com.omnichat.unsupported": true }));
+    }
+    None
+}
+
+/// An event invitation read as the event it invites to (its status says when it was canceled).
+fn event_of_invite(i: &wa::message::EventInviteMessage) -> wa::message::EventMessage {
+    use wa::message::event_invite_message::EventStatus;
+    let mut e = wa::message::EventMessage::default();
+    e.context_info = i.context_info.clone();
+    e.is_canceled = Some(i.is_canceled.unwrap_or(false) || i.status == Some(EventStatus::CANCELED));
+    e.name = i.event_title.clone();
+    e.description = i.caption.clone();
+    if let Some(place) = i.location_name.clone().filter(|p| !p.is_empty()) {
+        let mut l = wa::message::LocationMessage::default();
+        l.name = Some(place);
+        e.location = l.into();
+    }
+    e.join_link = i.call_link.clone();
+    e.start_time = i.start_time;
+    e.end_time = i.end_time;
+    e
 }
 
 /// The readable text of those kinds of messages (contacts, events, invites, business
@@ -508,6 +579,49 @@ mod tests {
 
     fn no_save(_: &[u8]) -> Option<String> {
         None
+    }
+
+    /// Event invitations, status mentions, Meta AI answers, payments, one-time codes.
+    #[test]
+    fn other_kinds_read_as_lines() {
+        let mut i = wa::message::EventInviteMessage::default();
+        i.event_title = Some("Apéro".into());
+        i.caption = Some("Chez moi".into());
+        i.location_name = Some("Lausanne".into());
+        i.start_time = Some(1_700_000_000);
+        i.status = Some(wa::message::event_invite_message::EventStatus::CANCELED);
+        let mut m = wa::Message::default();
+        m.event_invite_message = i.into();
+        let c = content(&m, &no_save).unwrap();
+        assert_eq!(c["com.omnichat.event"]["name"], "Apéro");
+        assert_eq!(c["com.omnichat.event"]["place"], "Lausanne");
+        assert_eq!(c["com.omnichat.event"]["canceled"], true);
+        assert!(c["body"].as_str().unwrap().starts_with("Event: Apéro (canceled)"));
+        let mut m = wa::Message::default();
+        m.status_mention_message = wa::message::FutureProofMessage::default().into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "Mentioned this chat in a status");
+        let mut r = wa::AIRichResponseMessage::default();
+        for t in ["Bonjour", "", "Voici la réponse"] {
+            let mut sub = wa::AIRichResponseSubMessage::default();
+            sub.message_text = Some(t.into());
+            r.submessages.push(sub);
+        }
+        let mut m = wa::Message::default();
+        m.rich_response_message = r.into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "Bonjour\nVoici la réponse");
+        let mut note = wa::Message::default();
+        note.conversation = Some("pizza".into());
+        let mut p = wa::message::SendPaymentMessage::default();
+        p.note_message = note.into();
+        let mut m = wa::Message::default();
+        m.send_payment_message = p.into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "Sent a payment (open WhatsApp on your phone to see it)\n\npizza");
+        let mut m = wa::Message::default();
+        m.placeholder_message = wa::message::PlaceholderMessage::default().into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "You received a one-time code. For your security, only WhatsApp on your phone shows it.");
+        let mut m = wa::Message::default();
+        m.message_history_notice = wa::message::MessageHistoryNotice::default().into();
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "Shared the recent messages with new members");
     }
 
     fn contact(name: &str, vcard: &str) -> wa::message::ContactMessage {

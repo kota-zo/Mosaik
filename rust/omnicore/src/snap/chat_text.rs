@@ -50,10 +50,15 @@ fn decrypt_envelope_contents(
                 let iv = content_iv(params)?;
                 return Ok(Some(decrypt(iv, key, contents)?));
             }
-            if let Some(fid) = fidelius
-                && let Some(plain) = fid.decrypt_eel(params, destination, sender_uid, recipient_uid, contents) {
-                    return Ok(Some(plain));
-                }
+            // Not opened here: counted by reason, for the sync's log (see `fidelius::log_misses`).
+            let miss = match fidelius {
+                Some(fid) => match fid.decrypt_eel(params, destination, sender_uid, recipient_uid, contents) {
+                    Ok(plain) => return Ok(Some(plain)),
+                    Err(miss) => miss,
+                },
+                None => super::fidelius::EelMiss::NoKeyHere,
+            };
+            super::fidelius::note_miss(miss);
             Ok(None)
         }
         Some((6, Value::Bytes(params))) => {
@@ -448,7 +453,11 @@ pub(super) fn decode_envelope_with_fidelius(
             if plain.is_empty() {
                 return Ok(None);
             }
-            Ok(decode_text_contents(&plain)?.map(ChatBody::Text))
+            // A CHAT isn't always a plain text: an answer to a Snap is one too.
+            match decode_text_contents(&plain)? {
+                Some(text) => Ok(Some(ChatBody::Text(text))),
+                None => Ok(contents_body(envelope, &plain)),
+            }
         }
         // SNAP (0)
         0 => {
@@ -542,18 +551,28 @@ pub(super) fn decode_envelope_with_fidelius(
                 duration_ms: m.duration_ms,
             }))
         }
-        // SHARE (3) / STICKER (5)
+        // SHARE (3)
         3 => Ok(Some(ChatBody::Status("Shared content".into()))),
-        5 => {
+        // STICKER (5), CREATIVE_TOOL_ITEM (17, the stickers of Snapchat's chat keyboard) and the
+        // kinds with no reader of their own: whatever their contents hold that can be shown.
+        5 | 15..=18 | 22..=29 | 33.. => {
             let Ok(Some(plain)) = decrypt_envelope_contents(envelope, destination, sender_uid, recipient_uid, fidelius, false) else {
                 return Ok(Some(ChatBody::DeviceEncrypted));
             };
-            Ok(Some(sticker_of(&plain).unwrap_or_else(|| {
-                // Another kind (Bitmoji, GIPHY): its shape only, never its contents.
-                log::info!("snapchat sticker of another kind: {}", shape_of(&plain, 0));
-                ChatBody::Status("Sticker".into())
+            Ok(Some(contents_body(envelope, &plain).unwrap_or_else(|| {
+                // Its shape only, never its contents.
+                log::info!("snapchat message of kind {content_type} not read: {}", shape_of(&plain, 0));
+                match content_type {
+                    5 | 17 => ChatBody::Status("Sticker".into()),
+                    16 => ChatBody::Status("Live location".into()),
+                    24 | 27 => ChatBody::Hidden("status"),
+                    _ => ChatBody::Status(OPEN_ON_SNAPCHAT.into()),
+                }
             })))
         }
+        // Notices about the chat itself (an invite link, Family Center, a remix, a sticker cut
+        // out, a place alert): kept, not shown.
+        14 | 19 | 20 | 30..=32 => Ok(Some(ChatBody::Hidden("status"))),
         // STATUS (6), 7, LOCATION (8), SAVE_TO_CAMERA_ROLL (9), SCREENSHOT (10), SCREEN_RECORD (11),
         // missed video (12) / audio (13) calls (Snapchat's ContentType).
         6..=13 => {
@@ -571,24 +590,165 @@ pub(super) fn decode_envelope_with_fidelius(
                 _ => Ok(None),
             }
         }
-        _ => Ok(None),
     }
 }
 
-/// A made sticker: `Contents.f14.f2.f2.f3` holds `{1: key (base64), 2: iv (base64), 4: {4: {2: Bolt
-/// object}}, 6: width, 7: height}`.
-fn sticker_of(contents: &[u8]) -> Option<ChatBody> {
-    let mut media = bytes(contents, 14).ok()??;
-    for tag in [2, 2, 3] {
-        media = bytes(media, tag).ok()??;
+/// What stands for a message of a kind Mosaik can't show.
+pub(crate) const OPEN_ON_SNAPCHAT: &str = "Message to open on Snapchat";
+
+/// The body of a message's `Contents` besides a plain text: a sticker, an answer to a Snap, a
+/// reaction to a place on the map. `None` when there is nothing to show from it.
+fn contents_body(envelope: &[u8], contents: &[u8]) -> Option<ChatBody> {
+    Fields::new(contents).flatten().find_map(|f| match f {
+        (4, Value::Bytes(sticker)) => keyboard_sticker(envelope, sticker),
+        (5, Value::Bytes(_)) => Some(ChatBody::Status("Shared content".into())),
+        (7, Value::Bytes(reply)) => snap_reply(envelope, reply),
+        (9, Value::Bytes(_)) => Some(ChatBody::Status("Location".into())),
+        (13, Value::Bytes(_)) => Some(ChatBody::Status("Live location".into())),
+        (14, Value::Bytes(item)) => creative_item(item),
+        // Map reaction: `{1: emoji}`.
+        (20, Value::Bytes(reaction)) => utf8(reaction, 1).map(ChatBody::Text),
+        _ => None,
+    })
+}
+
+fn utf8(data: &[u8], tag: u32) -> Option<String> {
+    let b = bytes(data, tag).ok()??;
+    str::from_utf8(b).ok().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// An answer to a Snap: `{11: text, 12: media, 13: sticker, 14: share, 23: reaction}` beside the
+/// Snap answered.
+fn snap_reply(envelope: &[u8], reply: &[u8]) -> Option<ChatBody> {
+    let sub = |tag| bytes(reply, tag).ok().flatten();
+    if let Some(text) = sub(11).and_then(|t| utf8(t, 1)) {
+        return Some(ChatBody::Text(text));
     }
-    let (key, iv) = extract_key_iv(media)?;
-    let (content_id, location_id) = bolt_object_within(bytes(media, 4).ok()??, 0)?;
-    let dim = |tag| match only(media, tag) {
-        Ok(Some(Value::Varint(v))) => v as u32,
+    if let Some(media) = sub(12)
+        && let (Some((content_id, location_id)), Some(m)) = (extract_bolt_ref(envelope), find_media_meta(media, 0)) {
+            return Some(ChatBody::Media {
+                content_id,
+                location_id,
+                is_video: m.media_type == 1 || m.media_type == 2,
+                width: m.width,
+                height: m.height,
+                key: m.key,
+                iv: m.iv,
+            });
+        }
+    if let Some(sticker) = sub(13) {
+        return Some(keyboard_sticker(envelope, sticker).unwrap_or_else(|| ChatBody::Status("Sticker".into())));
+    }
+    if sub(14).is_some() {
+        return Some(ChatBody::Status("Shared content".into()));
+    }
+    sub(23).and_then(super::wire::reaction_emoji).map(ChatBody::Text)
+}
+
+/// A sticker picture at a plain address: no key.
+fn sticker_at(url: String) -> ChatBody {
+    ChatBody::Sticker { content_id: url, location_id: 0, key: Vec::new(), iv: Vec::new(), width: 0, height: 0 }
+}
+
+/// The picture of a Bitmoji sticker, where Snapchat's web client takes it.
+fn bitmoji_url(comic: &str, avatar: &str, friend: Option<&str>) -> Option<String> {
+    let friend = friend.filter(|f| !f.is_empty());
+    let parts: Vec<&str> = [comic, avatar].into_iter().chain(friend).collect();
+    // They go into an address: nothing but an identifier.
+    let ok = |p: &&str| !p.is_empty() && p.len() <= 80 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    parts.iter().all(|p| ok(p)).then(|| format!("https://cf-st.sc-cdn.net/3d/render/{}-v1.webp?scale=1&ua=2", parts.join("-")))
+}
+
+/// `Contents.sticker`: `{1: one of a pack, 2: made by someone, 3: an emoji}`, the pack's being
+/// `{2: ID, 4: GIPHY address, 5: type (1 Bitmoji), 6: address in high resolution}`.
+fn keyboard_sticker(envelope: &[u8], sticker: &[u8]) -> Option<ChatBody> {
+    if let Some(emoji) = utf8(sticker, 3) {
+        return Some(ChatBody::Text(emoji));
+    }
+    // Made by someone: its key here, its picture among the message's media.
+    if let Some(made) = bytes(sticker, 2).ok().flatten() {
+        let (content_id, location_id) = extract_bolt_ref(envelope)?;
+        let m = find_media_meta(made, 0)?;
+        return Some(ChatBody::Sticker { content_id, location_id, key: m.key, iv: m.iv, width: m.width, height: m.height });
+    }
+    let pack = bytes(sticker, 1).ok()??;
+    let id = utf8(pack, 2).unwrap_or_default();
+    // A Bitmoji's ID: `comic:…:avatar[:friend's avatar]`.
+    let p: Vec<&str> = id.split(':').collect();
+    if matches!(p.len(), 3 | 4)
+        && let Some(url) = bitmoji_url(p[0], p[2], p.get(3).copied()) {
+            return Some(sticker_at(url));
+        }
+    [6, 4].into_iter().filter_map(|tag| utf8(pack, tag)).find(|u| super::transport::is_media_host(u)).map(sticker_at)
+}
+
+/// `Contents.creative_tool_item`: `{2: item {2: entity}, 3: metadata}`. The entity is one of:
+/// 1 Snapchat's sticker, 2 Bitmoji, 3 made by someone, 4 emoji, 5 GIPHY, 6 and 14 Cameo,
+/// 13 Gfycat, 15 a set of reactions.
+fn creative_item(item: &[u8]) -> Option<ChatBody> {
+    let entity = bytes(bytes(item, 2).ok()??, 2).ok()??;
+    let metadata = bytes(item, 3).ok().flatten().unwrap_or_default();
+    sticker_entity(entity, metadata)
+}
+
+fn sticker_entity(entity: &[u8], metadata: &[u8]) -> Option<ChatBody> {
+    Fields::new(entity).flatten().find_map(|f| match f {
+        (1, Value::Bytes(s)) => media_content(bytes(s, 4).ok()??, None, 0, 0),
+        (2, Value::Bytes(s)) => {
+            // Its picture as the sender's app drew it, else drawn from the avatars.
+            let who = bytes(metadata, 1).ok().flatten().unwrap_or_default();
+            if let Some(url) = bytes(who, 4).ok().flatten().and_then(|m| utf8(m, 2)).filter(|u| super::transport::is_media_host(u)) {
+                return Some(sticker_at(url));
+            }
+            bitmoji_url(&utf8(s, 1)?, &utf8(who, 1)?, utf8(who, 2).as_deref()).map(sticker_at)
+        }
+        // `{1: key, 2: iv (base64), 4: media, 6: width, 7: height}`
+        (3, Value::Bytes(s)) => {
+            // Snapchat for Android ends them with a line break.
+            let part = |tag, len| utf8(s, tag).and_then(|b| B64.decode(b.trim()).ok()).filter(|b: &Vec<u8>| b.len() == len);
+            media_content(bytes(s, 4).ok()??, Some((part(1, 32)?, part(2, 16)?)), dimension(s, 6), dimension(s, 7))
+        }
+        (4, Value::Bytes(s)) => emoji_of(s).map(ChatBody::Text),
+        (5, Value::Bytes(s)) => media_content(bytes(s, 2).ok()??, None, dimension(s, 3), dimension(s, 4)),
+        (6 | 14, Value::Bytes(s)) => media_content(bytes(s, 3).ok()??, None, 0, 0),
+        (13 | 28, Value::Bytes(s)) => bolt_object_within(s, 0).map(|(content_id, location_id)| ChatBody::Sticker {
+            content_id,
+            location_id,
+            key: Vec::new(),
+            iv: Vec::new(),
+            width: 0,
+            height: 0,
+        }),
+        _ => None,
+    })
+}
+
+fn dimension(data: &[u8], tag: u32) -> u32 {
+    match only(data, tag) {
+        Ok(Some(Value::Varint(v))) => u32::try_from(v).unwrap_or(0),
         _ => 0,
-    };
-    Some(ChatBody::Sticker { content_id, location_id, key, iv, width: dim(6), height: dim(7) })
+    }
+}
+
+/// `{1: thumbnail address, 2: address, 3: thumbnail Bolt object, 4: Bolt object}`
+fn media_content(media: &[u8], key: Option<(Vec<u8>, Vec<u8>)>, width: u32, height: u32) -> Option<ChatBody> {
+    let (content_id, location_id) = bytes(media, 4)
+        .ok()
+        .flatten()
+        .and_then(|b| bolt_object_within(b, 0))
+        .or_else(|| utf8(media, 2).filter(|u| super::transport::is_media_host(u)).map(|u| (u, 0)))?;
+    let (key, iv) = key.unwrap_or_default();
+    Some(ChatBody::Sticker { content_id, location_id, key, iv, width, height })
+}
+
+/// An emoji sent as a sticker: `{1: itself, 2: its code points in hexadecimal}`.
+fn emoji_of(s: &[u8]) -> Option<String> {
+    utf8(s, 1).filter(|e| !e.is_ascii()).or_else(|| {
+        utf8(s, 2)?
+            .split(['-', '_', ' '])
+            .map(|h| u32::from_str_radix(h.trim_start_matches("U+").trim_start_matches("0x"), 16).ok().and_then(char::from_u32))
+            .collect()
+    })
 }
 
 /// The first Bolt object under a message, from the outside in.
@@ -715,6 +875,80 @@ fn decrypt(iv: &[u8; 12], key: &[u8], ciphertext: &[u8]) -> WireResult<Vec<u8>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn msg(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![];
+        for mut n in [u32::from(tag) << 3 | 2, body.len() as u32] {
+            while n > 0x7f {
+                out.push((n & 0x7f) as u8 | 0x80);
+                n >>= 7;
+            }
+            out.push(n as u8);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A message of `kind` whose contents are in clear.
+    fn read(kind: u8, contents: &[u8]) -> Option<ChatBody> {
+        let envelope = [vec![0x10, kind], msg(3, &msg(1, &[])), msg(4, contents)].concat();
+        decode_envelope_with_fidelius(&envelope, &[], &[], &[], None).unwrap()
+    }
+
+    fn sticker(url: &str) -> Option<ChatBody> {
+        Some(sticker_at(url.into()))
+    }
+
+    /// The stickers of Snapchat's chat keyboard (kind 17) were dropped without a trace.
+    #[test]
+    fn stickers_of_the_chat_keyboard_are_read() {
+        let item = |entity: Vec<u8>, metadata: Vec<u8>| msg(14, &[msg(2, &msg(2, &entity)), msg(3, &metadata)].concat());
+        let bolt = msg(4, &msg(4, &msg(2, b"abcdefghijklmnop")));
+        let Some(ChatBody::Sticker { content_id, key, .. }) = read(17, &item(msg(1, &bolt), vec![])) else { panic!() };
+        assert_eq!((content_id.as_str(), key.len()), ("abcdefghijklmnop", 0));
+        // Bitmoji: drawn from the avatars, one or two.
+        let who = msg(1, &[msg(1, b"av-1"), msg(2, b"fr_2")].concat());
+        assert_eq!(read(17, &item(msg(2, &msg(1, b"100")), who)), sticker("https://cf-st.sc-cdn.net/3d/render/100-av-1-fr_2-v1.webp?scale=1&ua=2"));
+        // GIPHY, with its size; another host is refused.
+        let gif = |url: &[u8]| item(msg(5, &[msg(2, &msg(2, url)), vec![0x18, 20, 0x20, 10]].concat()), vec![]);
+        let Some(ChatBody::Sticker { width: 20, height: 10, .. }) = read(17, &gif(b"https://media.giphy.com/a.gif")) else { panic!() };
+        assert_eq!(read(17, &gif(b"https://example.com/a.gif")), Some(ChatBody::Status("Sticker".into())));
+        assert_eq!(read(17, &item(msg(4, &msg(2, b"1f984")), vec![])), Some(ChatBody::Text("🦄".into())));
+    }
+
+    /// Cut out of a photo: its key is in base64, with a line break at the end from Android.
+    #[test]
+    fn a_made_sticker_is_read_with_its_key() {
+        let made = |end: &str| {
+            let (key, iv) = (B64.encode([7u8; 32]) + end, B64.encode([9u8; 16]) + end);
+            let media = msg(4, &msg(4, &msg(2, b"abcdefghijklmnop")));
+            let s = [msg(1, key.as_bytes()), msg(2, iv.as_bytes()), media, vec![0x30, 100, 0x38, 120]].concat();
+            read(5, &msg(14, &msg(2, &msg(2, &msg(3, &s)))))
+        };
+        for end in ["", "\n"] {
+            let Some(ChatBody::Sticker { content_id, key, iv, width: 100, height: 120, .. }) = made(end) else { panic!("{end:?}") };
+            assert_eq!((content_id.as_str(), key, iv), ("abcdefghijklmnop", vec![7; 32], vec![9; 16]));
+        }
+    }
+
+    #[test]
+    fn stickers_of_a_pack_are_read() {
+        let pack = |fields: Vec<u8>| msg(4, &msg(1, &fields));
+        assert_eq!(read(5, &pack(msg(2, b"100:x:av"))), sticker("https://cf-st.sc-cdn.net/3d/render/100-av-v1.webp?scale=1&ua=2"));
+        assert_eq!(read(5, &pack(msg(2, b"100:x:../av"))), Some(ChatBody::Status("Sticker".into())));
+        assert_eq!(read(5, &pack(msg(4, b"https://media2.giphy.com/b.gif"))), sticker("https://media2.giphy.com/b.gif"));
+        assert_eq!(read(5, &msg(4, &msg(3, "🦄".as_bytes()))), Some(ChatBody::Text("🦄".into())));
+    }
+
+    /// An answer to a Snap is a CHAT without a plain text: it left a hole in the chat.
+    #[test]
+    fn answers_to_a_snap_and_unknown_kinds_leave_no_hole() {
+        assert_eq!(read(1, &msg(7, &msg(11, &msg(1, b"trop bien")))), Some(ChatBody::Text("trop bien".into())));
+        assert_eq!(read(1, &msg(7, &msg(23, &[0x08, 2]))), Some(ChatBody::Text("😂".into())));
+        assert_eq!(read(26, &msg(19, &[])), Some(ChatBody::Status(OPEN_ON_SNAPCHAT.into())));
+        assert_eq!(read(60, &[]), Some(ChatBody::Status(OPEN_ON_SNAPCHAT.into())));
+        assert_eq!(read(31, &[]), Some(ChatBody::Hidden("status")));
+    }
 
     const CONTENTS: &[u8] = b"\x12\x09\x0a\x07bonjour";
     const NONCE: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];

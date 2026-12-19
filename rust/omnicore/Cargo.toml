@@ -32,6 +32,9 @@ str0m = { version = "0.26", default-features = false, features = ["rust-crypto"]
 whatsapp-rust = { path = "../../ref/whatsapp-rust", default-features = false, features = [
     "sqlite-storage", "sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native",
     "voip-mlow", "voip-relay-native",
+    # The TLS of its HTTP client and WebSocket: since e194e9b a feature of its own, on only by
+    # default; without it the first request (WhatsApp's version, before the QR) panics.
+    "ring",
 ] }
 wacore = { path = "../../ref/whatsapp-rust/wacore" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
@@ -70,6 +73,8 @@ brotli = "9"
 qrcode = { version = "0.14", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 getrandom = "0.2"
+# Compressed SDPs of Meta's call server to the app's sessions (zstd; already in the tree through wreq).
+zstd = "0.14"
 tokio-websockets = { version = "0.13.3", features = ["client", "rustls-webpki-roots", "rustls-bring-your-own-connector", "ring", "rand"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rsa = "0.9"
@@ -146,3 +151,7 @@ incremental = false
 [profile.test]
 debug = 0
 incremental = false
+
+[dev-dependencies]
+# The live video call checks encode a plain test picture (H.264), as the desktop app does.
+openh264 = "0.9"

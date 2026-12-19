@@ -8,6 +8,10 @@
 //!   good, 0 to unmute), `useIGDPinThreadMutation` and `useIGDUnpinThreadMutation`,
 //!   `IGDThreadListActionsMarkUnreadOptionOffMsysMutation` (`marked`).
 //!
+//! Logged in as the app, the same go out on its private API (ig/native/threads.rs: `mute/`,
+//! `unmute/`, `mark_unread/`, the GraphQL `IGPinThreadMutation`) and come back with its inbox
+//! (`muted`, `is_pin`, `marked_as_unread`, native_sync.rs).
+//!
 //! Instagram has no archive for chats: an archived chat stays archived here only.
 
 use serde_json::{Value, json};
@@ -93,6 +97,10 @@ impl Ig {
 
     /// Mutes a chat in Instagram too (`until_ms`: 0 not muted, -1 for good, else its end).
     pub async fn push_mute(&self, portal: &str, until_ms: i64) -> R<()> {
+        // Logged in as the app: its own calls (ig/native/threads.rs).
+        if let Some(n) = self.native_api() {
+            return n.mute_thread(Self::thread_long(portal), mute_seconds(until_ms, crate::inbox::now_ms())).await;
+        }
         let vars = json!({
             "thread_fbid": self.thread_fbid(portal),
             "mute_seconds": mute_seconds(until_ms, crate::inbox::now_ms()),
@@ -103,12 +111,18 @@ impl Ig {
 
     /// Pins or unpins a chat in Instagram too.
     pub async fn push_pin(&self, portal: &str, on: bool) -> R<()> {
+        if let Some(n) = self.native_api() {
+            return n.pin_thread(Self::thread_long(portal), on).await;
+        }
         let doc = if on { DOC_PIN_THREAD } else { DOC_UNPIN_THREAD };
         self.graphql(doc, json!({ "thread_fbid": self.thread_fbid(portal), "pin": on })).await.map(|_| ())
     }
 
     /// "Mark as unread" (or its end) in Instagram too.
     pub async fn push_unread_mark(&self, portal: &str, on: bool) -> R<()> {
+        if let Some(n) = self.native_api() {
+            return n.mark_thread_unread(Self::thread_long(portal), on).await;
+        }
         self.graphql(DOC_MARK_UNREAD, json!({ "thread_fbid": self.thread_fbid(portal), "marked": on })).await.map(|_| ())
     }
 }

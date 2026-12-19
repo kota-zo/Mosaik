@@ -359,6 +359,24 @@ const WEBSOCKET_ORDER: &[&str] = &[
     "Sec-WebSocket-Key",
 ];
 
+/// The same with the subprotocols a page asked for (`new WebSocket(url, protocols)`): Chrome
+/// sends them last.
+const WEBSOCKET_PROTOCOL_ORDER: &[&str] = &[
+    "Host",
+    "Connection",
+    "Pragma",
+    "Cache-Control",
+    "User-Agent",
+    "Upgrade",
+    "Origin",
+    "Sec-WebSocket-Version",
+    "Accept-Encoding",
+    "Accept-Language",
+    "Cookie",
+    "Sec-WebSocket-Key",
+    "Sec-WebSocket-Protocol",
+];
+
 fn order(names: &[&'static str]) -> OrigHeaderMap {
     let mut o = OrigHeaderMap::with_capacity(names.len());
     for n in names {
@@ -593,12 +611,29 @@ pub type Ws = tokio_websockets::WebSocketStream<wreq::Upgraded>;
 /// account's cookies when it has any. Within 30 s in all (TCP, TLS, upgrade): a server that
 /// takes the connection and then says nothing must not hold a reconnect loop forever.
 pub async fn websocket(b: Browser, url: &str, origin: &str, cookies: Option<&str>) -> Result<Ws, String> {
-    tokio::time::timeout(Duration::from_secs(30), open_websocket(b, url, origin, cookies))
+    websocket_with_protocols(b, url, origin, cookies, &[]).await
+}
+
+/// `websocket` for a page that names subprotocols. As Chrome, the socket fails when the server
+/// does not choose one of them. The values may carry a credential: they never appear in errors.
+pub async fn websocket_with_protocols(
+    b: Browser,
+    url: &str,
+    origin: &str,
+    cookies: Option<&str>,
+    protocols: &[&str],
+) -> Result<Ws, String> {
+    tokio::time::timeout(Duration::from_secs(30), open_websocket(b, url, origin, cookies, protocols))
         .await
         .map_err(|_| "the server did not answer in time".to_string())?
 }
 
-async fn open_websocket(b: Browser, url: &str, origin: &str, cookies: Option<&str>) -> Result<Ws, String> {
+/// The HTTP status of a refused upgrade, from `websocket`'s error.
+pub fn refused_status(error: &str) -> Option<u16> {
+    error.strip_prefix("the server refused the socket (HTTP ")?.strip_suffix(')')?.parse().ok()
+}
+
+async fn open_websocket(b: Browser, url: &str, origin: &str, cookies: Option<&str>, protocols: &[&str]) -> Result<Ws, String> {
     use base64::Engine as _;
     let http_url = if let Some(rest) = url.strip_prefix("wss://") {
         format!("https://{rest}")
@@ -620,7 +655,7 @@ async fn open_websocket(b: Browser, url: &str, origin: &str, cookies: Option<&st
         .get(&http_url)
         .version(http::Version::HTTP_11)
         .default_headers(false)
-        .orig_headers(order(WEBSOCKET_ORDER))
+        .orig_headers(order(if protocols.is_empty() { WEBSOCKET_ORDER } else { WEBSOCKET_PROTOCOL_ORDER }))
         .header("connection", "Upgrade")
         .header("pragma", "no-cache")
         .header("cache-control", "no-cache")
@@ -633,13 +668,26 @@ async fn open_websocket(b: Browser, url: &str, origin: &str, cookies: Option<&st
     if let Some(c) = cookies.filter(|c| !c.is_empty()) {
         rb = rb.header("cookie", c);
     }
-    let resp = rb.header("sec-websocket-key", &key).send().await.map_err(|e| e.to_string())?;
+    rb = rb.header("sec-websocket-key", &key);
+    if !protocols.is_empty() {
+        let mut v = HeaderValue::from_str(&protocols.join(", ")).map_err(|_| "bad socket protocol".to_string())?;
+        v.set_sensitive(true);
+        rb = rb.header("sec-websocket-protocol", v);
+    }
+    // No error below names the request: its subprotocols may carry a credential.
+    let resp = rb.send().await.map_err(|e| if protocols.is_empty() { e.to_string() } else { "could not reach the server".to_string() })?;
     if resp.status() != http::StatusCode::SWITCHING_PROTOCOLS {
         return Err(format!("the server refused the socket (HTTP {})", resp.status().as_u16()));
     }
     let accept = resp.headers().get("sec-websocket-accept").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     if accept != accept_key(&key) {
         return Err("the server answered the socket wrongly".into());
+    }
+    if !protocols.is_empty() {
+        let chosen = resp.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        if !protocols.contains(&chosen.trim()) {
+            return Err("the server chose no socket protocol".into());
+        }
     }
     let io = resp.upgrade().await.map_err(|e| e.to_string())?;
     Ok(tokio_websockets::ClientBuilder::new().take_over(io))
@@ -731,6 +779,53 @@ mod tests {
             assert!(head.contains(&format!("User-Agent: {}\r\n", b.user_agent())));
             assert!(head.contains("Origin: https://discord.com\r\n") && head.contains("Cookie: a=1\r\n"));
         });
+    }
+
+    /// With subprotocols (Snapchat's duplex socket: its bearer rides there): sent last, as Chrome
+    /// does, and the socket fails when the server chooses none of them, as in Chrome.
+    #[test]
+    fn websocket_subprotocols_are_sent_last_and_one_must_be_chosen() {
+        async fn upgrade(chosen: Option<&'static str>) -> (Result<Ws, String>, String) {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    s.read_exact(&mut b).await.unwrap();
+                    head.push(b[0]);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let key = head.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap().to_string();
+                let protocol = chosen.map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n")).unwrap_or_default();
+                let answer = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{protocol}\r\n",
+                    accept_key(&key)
+                );
+                s.write_all(answer.as_bytes()).await.unwrap();
+                head
+            });
+            let b = Browser::current(Platform::Windows);
+            let url = format!("ws://127.0.0.1:{port}/snapchat.gateway.Gateway/WebSocketConnect");
+            let ws = websocket_with_protocols(b, &url, "https://www.snapchat.com", None, &["snap-ws-auth", "tok.en-1"]).await;
+            (ws, server.await.unwrap())
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (ws, head) = upgrade(Some("snap-ws-auth")).await;
+            assert!(ws.is_ok(), "{:?}", ws.err());
+            let names: Vec<&str> = head.lines().skip(1).filter_map(|l| l.split_once(": ").map(|(n, _)| n)).collect();
+            let expected: Vec<&str> = WEBSOCKET_PROTOCOL_ORDER.iter().copied().filter(|n| *n != "Cookie").collect();
+            assert_eq!(names, expected, "{head}");
+            assert!(head.contains("Sec-WebSocket-Protocol: snap-ws-auth, tok.en-1\r\n"));
+            let (ws, _) = upgrade(None).await;
+            let err = ws.err().expect("no protocol chosen");
+            assert_eq!(err, "the server chose no socket protocol");
+            assert!(!err.contains("tok.en-1"));
+        });
+        assert_eq!(refused_status("the server refused the socket (HTTP 401)"), Some(401));
+        assert_eq!(refused_status("the server did not answer in time"), None);
     }
 
     /// The head of the one request a local server receives from `send` (sent to its address).

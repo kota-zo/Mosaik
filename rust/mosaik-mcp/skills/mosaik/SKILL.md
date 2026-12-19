@@ -76,7 +76,10 @@ Nothing connected yet (`get_status` says so): ask the user which network, then `
   block exactly as returned (it is also attached as an image); it changes about every minute,
   `login_status` returns the new one.
 - **Discord**: username/email and password, then the 2FA code if asked.
-- **Instagram, Messenger**: `login_start` opens instagram.com or messenger.com in a browser window on the user's computer
+- **Instagram**: username and password, then the code Instagram asks for (its recommended method,
+  as Instagram's Android app). If a check can't be finished there, a window opens on instagram.com:
+  then as for Messenger.
+- **Messenger**: `login_start` opens messenger.com in a browser window on the user's computer
   (its result says `browser_open: true`). Tell them to sign in there as usual, then call
   `login_status`: it waits, and the window closes by itself. Ask for cookies only if no window
   could open (no browser or no display: the step then lists them).

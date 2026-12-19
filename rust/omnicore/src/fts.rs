@@ -136,6 +136,11 @@ pub struct Hit {
 /// Messages matching `query` (FTS5 syntax, see [`fts_query`]), newest first; in one chat when
 /// `room` is not empty, older than `before` when it is not 0.
 pub fn find(db: &Connection, query: &str, room: &str, before: i64, limit: i64) -> rusqlite::Result<Vec<Hit>> {
+    find_in(db, query, room, before, limit, ("", "", false))
+}
+
+pub fn find_in(db: &Connection, query: &str, room: &str, before: i64, limit: i64, scope: (&str, &str, bool)) -> rusqlite::Result<Vec<Hit>> {
+    let (network, login, links) = scope;
     let mut st = db.prepare(
         "SELECT ev.room_id, r.name, r.network, ev.event_id, ev.ts, ev.sender, msg_fts.body,
                 snippet(msg_fts, 0, ?2, ?3, '…', 16), snippet(msg_fts, 1, ?2, ?3, '…', 16)
@@ -143,9 +148,11 @@ pub fn find(db: &Connection, query: &str, room: &str, before: i64, limit: i64) -
          WHERE msg_fts MATCH ?1 AND r.kind = 'chat' AND ev.redacted = 0
            AND (?4 = '' OR ev.room_id = ?4) AND (?5 = 0 OR ev.ts < ?5)
            AND ev.event_id NOT IN (SELECT event_id FROM hidden)
+           AND (?7 = '' OR r.network = ?7) AND (?8 = '' OR r.login_id = ?8)
+           AND (?9 = 0 OR msg_fts.body LIKE '%https://%' OR msg_fts.body LIKE '%http://%')
          ORDER BY ev.ts DESC LIMIT ?6",
     )?;
-    let rows = st.query_map(params![query, MARK_START, MARK_END, room, before, limit], |r| {
+    let rows = st.query_map(params![query, MARK_START, MARK_END, room, before, limit, network, login, links], |r| {
         let body_snip: String = r.get::<_, Option<String>>(7)?.unwrap_or_default();
         let tr_snip: String = r.get::<_, Option<String>>(8)?.unwrap_or_default();
         let in_transcript = !body_snip.contains(MARK_START) && tr_snip.contains(MARK_START);
@@ -167,6 +174,11 @@ pub fn find(db: &Connection, query: &str, room: &str, before: i64, limit: i64) -
 /// The same search without the index, for what it does not keep as words (emoji alone,
 /// punctuation): the body contains the text as it is typed.
 pub fn find_plain(db: &Connection, text: &str, room: &str, before: i64, limit: i64) -> rusqlite::Result<Vec<Hit>> {
+    find_plain_in(db, text, room, before, limit, ("", "", false))
+}
+
+pub fn find_plain_in(db: &Connection, text: &str, room: &str, before: i64, limit: i64, scope: (&str, &str, bool)) -> rusqlite::Result<Vec<Hit>> {
+    let (network, login, links) = scope;
     let like = format!("%{}%", text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let mut st = db.prepare(
         "SELECT ev.room_id, r.name, r.network, ev.event_id, ev.ts, ev.sender, json_extract(ev.content, '$.body')
@@ -174,9 +186,11 @@ pub fn find_plain(db: &Connection, text: &str, room: &str, before: i64, limit: i
          WHERE r.kind = 'chat' AND ev.redacted = 0 AND ev.type = 'm.room.message' AND json_extract(ev.content, '$.body') LIKE ?1 ESCAPE '\\'
            AND (?2 = '' OR ev.room_id = ?2) AND (?3 = 0 OR ev.ts < ?3)
            AND ev.event_id NOT IN (SELECT event_id FROM hidden)
+           AND (?5 = '' OR r.network = ?5) AND (?6 = '' OR r.login_id = ?6)
+           AND (?7 = 0 OR json_extract(ev.content, '$.body') LIKE '%https://%' OR json_extract(ev.content, '$.body') LIKE '%http://%')
          ORDER BY ev.ts DESC LIMIT ?4",
     )?;
-    let rows = st.query_map(params![like, room, before, limit], |r| {
+    let rows = st.query_map(params![like, room, before, limit, network, login, links], |r| {
         let body: String = r.get::<_, Option<String>>(6)?.unwrap_or_default();
         Ok(Hit {
             room: r.get(0)?,
@@ -312,6 +326,21 @@ mod tests {
 
     fn ids(db: &Connection, q: &str) -> Vec<String> {
         find(db, &fts_query(q).unwrap(), "", 0, 50).unwrap().into_iter().map(|h| h.event).collect()
+    }
+
+    #[test]
+    fn filters_account_and_links_before_the_result_limit() {
+        let db = db();
+        db.execute("UPDATE room SET login_id='a'", []).unwrap();
+        db.execute("INSERT INTO room (room_id, network, login_id, name, created_ts) VALUES ('!s', 'telegram', 'b', 'Friends', 0)", []).unwrap();
+        add(&db, "$1", json!({"msgtype":"m.text", "body":"hello https://example.org"}), 1);
+        add(&db, "$2", json!({"msgtype":"m.text", "body":"hello"}), 2);
+        add(&db, "$3", json!({"msgtype":"m.text", "body":"hello https://example.org"}), 3);
+        db.execute("UPDATE event SET room_id='!s' WHERE event_id='$3'", []).unwrap();
+        let scope = ("telegram", "a", true);
+        assert_eq!(find_in(&db, "hello", "", 0, 1, scope).unwrap()[0].event, "$1");
+        assert_eq!(find_plain_in(&db, "hello", "", 0, 1, scope).unwrap()[0].event, "$1");
+        assert!(find_in(&db, "hello", "", 0, 1, ("discord", "", false)).unwrap().is_empty());
     }
 
     #[test]

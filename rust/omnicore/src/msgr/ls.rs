@@ -352,6 +352,15 @@ impl Thread {
     pub fn unread(&self) -> bool {
         self.last_activity_ms > self.last_read_watermark_ms
     }
+    /// Whether the thread's folder says it is archived (Some(false): in the inbox; None: a
+    /// folder that says neither, or none given).
+    pub fn archived(&self) -> Option<bool> {
+        match self.folder.as_deref()? {
+            "archived" | "e2ee_cutover_archived" => Some(true),
+            "inbox" | "e2ee_cutover" => Some(false),
+            _ => None,
+        }
+    }
 }
 
 /// A person, from `verifyContactRowExists` / `deleteThenInsertContact`.
@@ -391,8 +400,121 @@ pub struct Message {
     pub reply_to_message_id: Option<String>,
     pub sticker_id: Option<i64>,
     pub edit_count: i64,
+    /// The people (or the whole chat) named in the text, by where they are in it.
+    pub mentions: Vec<Mention>,
     /// Its photos, videos, files… (`insert*Attachment`, joined by message ID in `State`).
     pub attachments: Vec<Attachment>,
+}
+
+/// A mention in a message's text: who, and where (in UTF-16 code units, as Messenger counts).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mention {
+    /// The person's fbid ("p"), or the chat's thread key for "@everyone" ("t").
+    pub id: i64,
+    pub offset: usize,
+    pub length: usize,
+    /// "p" a person, "s" silent, "t" / "a" the whole chat, others rarer.
+    pub kind: String,
+}
+
+/// The mentions of a message from its four comma-separated lists (ids, offsets, lengths,
+/// types); none when the lists don't line up. Sorted by offset.
+pub fn parse_mentions(ids: Option<&str>, offsets: Option<&str>, lengths: Option<&str>, types: Option<&str>) -> Vec<Mention> {
+    let split = |s: Option<&str>| -> Vec<String> { s.filter(|s| !s.is_empty()).map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_default() };
+    let (ids, offsets, lengths, types) = (split(ids), split(offsets), split(lengths), split(types));
+    if ids.is_empty() || ids.len() != offsets.len() || ids.len() != lengths.len() || ids.len() != types.len() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    for i in 0..ids.len() {
+        let (Ok(id), Ok(offset), Ok(length)) = (ids[i].parse(), offsets[i].parse(), lengths[i].parse()) else { return Vec::new() };
+        out.push(Mention { id, offset, length, kind: types[i].clone() });
+    }
+    out.sort_by_key(|m| m.offset);
+    out
+}
+
+/// The mentions as Messenger's send task takes them (`mention_data`).
+pub fn mention_data(mentions: &[Mention]) -> Json {
+    let join = |f: &dyn Fn(&Mention) -> String| mentions.iter().map(f).collect::<Vec<_>>().join(",");
+    serde_json::json!({
+        "mention_ids": join(&|m| m.id.to_string()),
+        "mention_offsets": join(&|m| m.offset.to_string()),
+        "mention_lengths": join(&|m| m.length.to_string()),
+        "mention_types": join(&|m| m.kind.clone()),
+    })
+}
+
+/// The procedures of a sync transaction that only say where the stream is.
+const SYNC_BOOKKEEPING: &[&str] = &[
+    "executeFirstBlockForSyncTransaction",
+    "executeFirstBlockForSyncTransactionV4",
+    "executeFinallyBlockForSyncTransaction",
+    "upsertSequenceId",
+    "disableSyncForSyncGroup",
+];
+
+/// A sync transaction's first block: its database, the cursor it starts from and the next one.
+pub fn first_blocks(calls: &[Call]) -> Vec<(i64, Option<String>, Option<String>)> {
+    calls
+        .iter()
+        .filter(|c| c.name.starts_with("executeFirstBlockForSyncTransaction"))
+        .filter_map(|c| Some((c.i64(0)?, c.string(2), c.string(3))))
+        .collect()
+}
+
+/// `syncStatus` of a sync transaction's first block when the server wants the database synced
+/// again from the block's next cursor (a "sync reset" on a live connection).
+pub const SYNC_STATUS_RESYNC: i64 = 3;
+
+/// The databases the web client follows to their end: when a sync answer's next cursor moved
+/// on, it asks again from there until it stops moving (mailbox, contacts, encrypted chats).
+pub const CATCH_UP_DATABASES: &[i64] = &[1, 2, 95];
+
+/// A sync transaction's first block (`executeFirstBlockForSyncTransactionV4`): database 0,
+/// epoch 1, current cursor 2, next cursor 3, sequence ID 4, sync status 5, send sync params 6.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncBlock {
+    pub database: i64,
+    pub current: Option<String>,
+    pub next: Option<String>,
+    pub status: i64,
+    pub send_sync_params: bool,
+}
+
+impl SyncBlock {
+    /// The cursor to ask from again when this answer to a request sent from `sent` leaves
+    /// more to take: its next cursor, when it is a real one that moved on from both the
+    /// block's own and the one sent.
+    pub fn more_after(&self, sent: Option<&str>) -> Option<&str> {
+        let next = self.next.as_deref().filter(|n| !n.is_empty() && *n != "dummy_cursor")?;
+        (Some(next) != self.current.as_deref() && Some(next) != sent).then_some(next)
+    }
+
+    /// The server asks for this database to be synced again (from `next`).
+    pub fn is_reset(&self) -> bool {
+        self.status == SYNC_STATUS_RESYNC
+    }
+}
+
+/// Every sync transaction's first block of an answer.
+pub fn sync_blocks(calls: &[Call]) -> Vec<SyncBlock> {
+    calls
+        .iter()
+        .filter(|c| c.name.starts_with("executeFirstBlockForSyncTransaction"))
+        .filter_map(|c| Some(SyncBlock { database: c.i64(0)?, current: c.string(2), next: c.string(3), status: c.i64_or0(5), send_sync_params: c.bool(6) }))
+        .collect()
+}
+
+/// A mailbox transaction that only bumps the sequence ID (`upsertSequenceId`) and carries no
+/// rows: what the socket sends for a new message when Meta's "open write" experiment keeps the
+/// message itself off the web stream. Gives the cursor the transaction starts from.
+pub fn sequence_bump(calls: &[Call]) -> Option<Option<String>> {
+    let blocks = first_blocks(calls);
+    if blocks.len() != 1 || blocks[0].0 != 1 || !calls.iter().any(|c| c.name == "upsertSequenceId") {
+        return None;
+    }
+    calls.iter().all(|c| SYNC_BOOKKEEPING.contains(&c.name.as_str())).then(|| blocks[0].1.clone())
 }
 
 /// What an attachment is (`attachmentType`; 7 = a card with a link, "XMA").
@@ -474,10 +596,46 @@ pub enum Proc {
     /// The chat is (`deleteThenInsertMessageRequest`) or isn't anymore (`deleteMessageRequest`)
     /// a message request.
     MessageRequest { thread_key: i64, pending: bool },
+    /// The chat went to the archived folder (`moveThreadToArchivedFolder`), or back to the
+    /// inbox (`moveThreadToInboxAndUpdateParent`), on another device or by a new message.
+    Archived { thread_key: i64, archived: bool },
     /// A sync transaction begins: database, the cursor to resume from next time.
     SyncCursor { database: i64, cursor: Option<String> },
     /// A task answered (its id); tasks are retried until removed.
     TaskDone { task_id: i64 },
+    /// A page of a chat's messages was given (`insertNewMessageRange`: thread 0, oldest
+    /// message's time 5, whether older ones exist 7), or a page asked for brought nothing
+    /// new (`updateExistingMessageRange`: thread 0, time 1; `has_more_before` None).
+    MessageRange { thread_key: i64, min_timestamp_ms: i64, has_more_before: Option<bool> },
+}
+
+impl Proc {
+    /// The chat a procedure is about, for the ones that name one.
+    pub fn thread_key(&self) -> Option<i64> {
+        match self {
+            Proc::Thread(t) => Some(t.thread_key),
+            Proc::Participant(p) => Some(p.thread_key),
+            Proc::Message(m) => Some(m.thread_key),
+            Proc::Attachment(a) => Some(a.thread_key),
+            Proc::DeleteThread { thread_key }
+            | Proc::ThreadName { thread_key, .. }
+            | Proc::ThreadSnippet { thread_key, .. }
+            | Proc::ThreadRead { thread_key, .. }
+            | Proc::RemoveParticipant { thread_key, .. }
+            | Proc::ReadReceipt { thread_key, .. }
+            | Proc::DeleteMessage { thread_key, .. }
+            | Proc::Reaction { thread_key, .. }
+            | Proc::RemoveReaction { thread_key, .. }
+            | Proc::Typing { thread_key, .. }
+            | Proc::Poll { thread_key, .. }
+            | Proc::ThreadImage { thread_key, .. }
+            | Proc::MessageRequest { thread_key, .. }
+            | Proc::Archived { thread_key, .. }
+            | Proc::MessageRange { thread_key, .. } => Some(*thread_key),
+            Proc::PollOption { thread_key, .. } | Proc::PollVote { thread_key, .. } => *thread_key,
+            Proc::Contact(_) | Proc::EditMessage { .. } | Proc::SyncCursor { .. } | Proc::TaskDone { .. } => None,
+        }
+    }
 }
 
 /// The typed form of a call, when it is one of the procedures used here.
@@ -566,6 +724,8 @@ pub fn typed(c: &Call) -> Option<Proc> {
             is_unsent: c.bool(17),
             reply_to_message_id: c.string(23),
             edit_count: c.i64_or0(68),
+            // mentionOffsets 19, mentionLengths 20, mentionIds 21, mentionTypes 22.
+            mentions: parse_mentions(c.id_string(21).as_deref(), c.id_string(19).as_deref(), c.id_string(20).as_deref(), c.id_string(22).as_deref()),
             attachments: Vec::new(),
         }),
         // threadKey 32, messageId 37, attachmentFbid 39, attachmentType 34; filename 1,
@@ -710,6 +870,10 @@ pub fn typed(c: &Call) -> Option<Proc> {
         // threadKey 0, status 2 (1: waiting for an answer).
         "deleteThenInsertMessageRequest" => Proc::MessageRequest { thread_key: c.i64(0)?, pending: c.i64_or0(2) == 1 },
         "deleteMessageRequest" => Proc::MessageRequest { thread_key: c.i64(0)?, pending: false },
+        // threadKey 0 (`LSMoveThreadToArchivedFolder`; `LSMoveThreadToInboxAndUpdateParent`,
+        // whose arg 1 is the new parent).
+        "moveThreadToArchivedFolder" => Proc::Archived { thread_key: c.i64(0)?, archived: true },
+        "moveThreadToInboxAndUpdateParent" => Proc::Archived { thread_key: c.i64(0)?, archived: false },
         // threadKey 0, messageId 1 (`LSDeleteMessage`).
         "deleteMessage" => Proc::DeleteMessage { thread_key: c.i64(0)?, message_id: c.string(1)? },
         // messageId 0, authority 1, text 2, editCount 3 (`LSEditMessage`).
@@ -728,6 +892,8 @@ pub fn typed(c: &Call) -> Option<Proc> {
             Proc::SyncCursor { database: c.i64(0)?, cursor: c.string(3).filter(|s| s != "dummy_cursor") }
         }
         "removeTask" => Proc::TaskDone { task_id: c.i64(0)? },
+        "insertNewMessageRange" => Proc::MessageRange { thread_key: c.i64(0)?, min_timestamp_ms: c.i64_or0(5), has_more_before: Some(c.bool(7)) },
+        "updateExistingMessageRange" => Proc::MessageRange { thread_key: c.i64(0)?, min_timestamp_ms: c.i64_or0(1), has_more_before: None },
         _ => return None,
     })
 }
@@ -785,6 +951,72 @@ mod tests {
     }
 
     #[test]
+    fn mentions_of_a_message() {
+        use LsValue::{I64, Str};
+        let m = call("insertMessage", &[
+            (0, Str("Hi @Ann and @Bob".into())), (3, I64(7)), (8, Str("mid.1".into())),
+            (19, Str("12,3".into())), (20, Str("4,4".into())), (21, Str("200,100".into())), (22, Str("p,p".into())),
+        ]);
+        let Some(Proc::Message(m)) = typed(&m) else { panic!() };
+        assert_eq!(m.mentions, vec![
+            Mention { id: 100, offset: 3, length: 4, kind: "p".into() },
+            Mention { id: 200, offset: 12, length: 4, kind: "p".into() },
+        ]);
+        // Lists that don't line up: no mentions rather than wrong ones.
+        assert!(parse_mentions(Some("1,2"), Some("0"), Some("1"), Some("p")).is_empty());
+        assert!(parse_mentions(Some("x"), Some("0"), Some("1"), Some("p")).is_empty());
+        assert!(parse_mentions(None, None, None, None).is_empty());
+        let data = mention_data(&m.mentions);
+        assert_eq!(data, serde_json::json!({ "mention_ids": "100,200", "mention_offsets": "3,12", "mention_lengths": "4,4", "mention_types": "p,p" }));
+    }
+
+    #[test]
+    fn sequence_bumps() {
+        use LsValue::{Bool, I64, Str};
+        let first = |db: i64| call("executeFirstBlockForSyncTransactionV4", &[(0, I64(db)), (1, I64(0)), (2, Str("CUR".into())), (3, Str("NEXT".into()))]);
+        let seq = call("upsertSequenceId", &[(0, I64(5501))]);
+        let fin = call("executeFinallyBlockForSyncTransaction", &[(0, Bool(true)), (1, I64(1))]);
+        assert_eq!(sequence_bump(&[first(1), seq.clone(), fin.clone()]), Some(Some("CUR".into())));
+        // Another database, rows with it, or no sequence: not a bump.
+        assert_eq!(sequence_bump(&[first(2), seq.clone(), fin.clone()]), None);
+        assert_eq!(sequence_bump(&[first(1), seq.clone(), call("insertMessage", &[(3, I64(1)), (8, Str("m".into()))]), fin.clone()]), None);
+        assert_eq!(sequence_bump(&[first(1), fin.clone()]), None);
+        assert_eq!(sequence_bump(&[first(1), first(1), seq]), None);
+        assert_eq!(first_blocks(&[first(1)]), vec![(1, Some("CUR".into()), Some("NEXT".into()))]);
+    }
+
+    #[test]
+    fn message_ranges() {
+        use LsValue::{Bool, I64, Str};
+        let r = call("insertNewMessageRange", &[(0, I64(77)), (3, Str("mid.a".into())), (5, I64(1_700_000_000_000)), (7, Bool(false))]);
+        assert_eq!(typed(&r), Some(Proc::MessageRange { thread_key: 77, min_timestamp_ms: 1_700_000_000_000, has_more_before: Some(false) }));
+        let r = call("insertNewMessageRange", &[(0, I64(77)), (5, I64(5)), (7, Bool(true))]);
+        assert_eq!(typed(&r), Some(Proc::MessageRange { thread_key: 77, min_timestamp_ms: 5, has_more_before: Some(true) }));
+        let u = call("updateExistingMessageRange", &[(0, I64(77)), (1, I64(9)), (2, Bool(true)), (3, Bool(false))]);
+        assert_eq!(typed(&u), Some(Proc::MessageRange { thread_key: 77, min_timestamp_ms: 9, has_more_before: None }));
+        assert_eq!(typed(&u).and_then(|p| p.thread_key()), Some(77));
+    }
+
+    #[test]
+    fn sync_blocks_and_what_is_left() {
+        use LsValue::{Bool, I64, Str};
+        let b = |cur: Option<&str>, next: &str, status: i64| {
+            let mut args = vec![(0, I64(1)), (1, I64(0)), (3, Str(next.into())), (5, I64(status)), (6, Bool(false))];
+            if let Some(c) = cur {
+                args.push((2, Str(c.into())));
+            }
+            sync_blocks(&[call("executeFirstBlockForSyncTransactionV4", &args)]).remove(0)
+        };
+        assert_eq!(b(Some("A"), "B", 2).more_after(Some("A")), Some("B"));
+        assert_eq!(b(None, "B", 2).more_after(None), Some("B"));
+        assert_eq!(b(Some("B"), "B", 2).more_after(Some("A")), None);
+        assert_eq!(b(Some("A"), "B", 2).more_after(Some("B")), None);
+        assert_eq!(b(Some("A"), "dummy_cursor", 2).more_after(Some("A")), None);
+        assert!(b(Some("A"), "B", SYNC_STATUS_RESYNC).is_reset());
+        assert!(!b(Some("A"), "B", 2).is_reset());
+    }
+
+    #[test]
     fn thread_reads_in_both_forms() {
         use LsValue::I64;
         let old = call("markThreadRead", &[(0, I64(1_764_000_000_000)), (1, I64(556))]);
@@ -815,6 +1047,28 @@ mod tests {
         assert_eq!(typed(&r), Some(Proc::MessageRequest { thread_key: 5, pending: true }));
         let r = call("deleteMessageRequest", &[(0, I64(5))]);
         assert_eq!(typed(&r), Some(Proc::MessageRequest { thread_key: 5, pending: false }));
+    }
+
+    /// A chat archived or brought back on another device, and a thread row's folder.
+    #[test]
+    fn archive_moves_and_folders() {
+        use LsValue::{I64, Str};
+        let a = call("moveThreadToArchivedFolder", &[(0, I64(5))]);
+        assert_eq!(typed(&a), Some(Proc::Archived { thread_key: 5, archived: true }));
+        let b = call("moveThreadToInboxAndUpdateParent", &[(0, I64(5)), (1, I64(-1))]);
+        assert_eq!(typed(&b), Some(Proc::Archived { thread_key: 5, archived: false }));
+        assert_eq!(typed(&a).unwrap().thread_key(), Some(5));
+        let row = |folder: &str| {
+            let t = call("updateOrInsertThread", &[(7, I64(5)), (9, I64(1)), (10, Str(folder.into()))]);
+            let Some(Proc::Thread(t)) = typed(&t) else { panic!() };
+            t.archived()
+        };
+        assert_eq!(row("archived"), Some(true));
+        assert_eq!(row("e2ee_cutover_archived"), Some(true));
+        assert_eq!(row("inbox"), Some(false));
+        assert_eq!(row("e2ee_cutover"), Some(false));
+        assert_eq!(row("pending"), None, "a request says nothing of the archive");
+        assert_eq!(Thread::default().archived(), None);
     }
 
     #[test]

@@ -359,3 +359,15 @@ fn plans_grid_is_the_same_everywhere() {
         assert!(text.contains(&table), "{doc}: the grid differs from omnicore::mcp_tools_table(); paste it again:\n{table}");
     }
 }
+
+/// `mosaik-mcp --help | head -1`: no panic when the reader leaves before the end.
+#[cfg(unix)]
+#[test]
+fn a_closed_output_ends_quietly() {
+    use std::process::{Command, Stdio};
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_mosaik-mcp")).arg("--help").stdout(writer).stderr(Stdio::piped()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
+}

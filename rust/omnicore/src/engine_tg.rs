@@ -15,6 +15,16 @@ fn msg(e: impl std::fmt::Display) -> EngineError {
     EngineError::msg(e.to_string())
 }
 
+/// Only look up a member of this room, never an arbitrary Telegram ID.
+fn photo_member(db: &rusqlite::Connection, room: &str, user: &str) -> Option<String> {
+    let id = groups::user_remote(user)?;
+    let joined: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM member WHERE room_id=? AND user_id=? AND membership='join')",
+        [room, user], |r| r.get(0),
+    ).ok()?;
+    joined.then_some(id)
+}
+
 impl Engine {
     /// The Telegram chat of a room, or None for another network's.
     pub(crate) fn tg_portal(&self, room: &str) -> Option<String> {
@@ -32,14 +42,32 @@ impl Engine {
         self.rt.block_on(f(tg, portal))
     }
 
+    /// A viewer requests the large version explicitly. Keep the thumbnail on failure.
+    pub(crate) fn tg_profile_photo(&self, room_id: &str, user_id: &str) -> R<String> {
+        let member = if user_id.is_empty() {
+            None
+        } else {
+            let Some(id) = photo_member(&self.inbox.db(), room_id, user_id) else { return Ok(String::new()) };
+            Some(id)
+        };
+        let photo = self.tg_call(room_id, |tg, portal| async move {
+            let load = tg.large_picture(member.as_deref().unwrap_or(&portal));
+            let uri = tokio::time::timeout(std::time::Duration::from_secs(10), load).await;
+            Ok(uri.ok().and_then(Result::ok).unwrap_or_default())
+        })?;
+        self.private_guard(room_id)?;
+        Ok(photo)
+    }
+
     /// "Mark as unread" (or read) here goes to Telegram too, so its apps show the same.
     /// A chat's state set here, sent to the networks whose own module takes it (Telegram,
-    /// Instagram, Messenger…; WhatsApp, Signal and LinkedIn above have their own way).
+    /// Instagram, Messenger, Google Messages…; WhatsApp, Signal and LinkedIn above have their own way).
     pub(crate) fn push_chat_state(&self, room: &str, s: crate::inbox::NetChatState) {
         let Some((network, ..)) = self.inbox.portal(room) else { return };
         match network.as_str() {
             crate::tg::NET => self.tg_push_state(room, s),
             crate::ig::NET => self.ig_push_state(room, s),
+            crate::gm::NET => self.gm_push_state(room, s),
             crate::linkedin::NET => {
                 let Some((_, _, portal)) = self.inbox.portal(room) else { return };
                 let li = self.li_of(room);
@@ -435,6 +463,21 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_member_requires_a_joined_telegram_user_in_this_room() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE member (room_id TEXT, user_id TEXT, membership TEXT);
+             INSERT INTO member VALUES ('!a', '@telegram_42:omni.local', 'join'),
+                                       ('!a', '@telegram_43:omni.local', 'leave'),
+                                       ('!a', '@whatsapp_44:omni.local', 'join');",
+        ).unwrap();
+        assert_eq!(photo_member(&db, "!a", "@telegram_42:omni.local").as_deref(), Some("42"));
+        assert_eq!(photo_member(&db, "!b", "@telegram_42:omni.local"), None);
+        assert_eq!(photo_member(&db, "!a", "@telegram_43:omni.local"), None);
+        assert_eq!(photo_member(&db, "!a", "@whatsapp_44:omni.local"), None);
+    }
 
     #[test]
     fn forum_topics_listed_under_their_forum() {

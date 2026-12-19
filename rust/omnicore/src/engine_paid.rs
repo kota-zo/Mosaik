@@ -276,7 +276,10 @@ impl Engine {
     /// Gives back a credit taken for something that then failed (nothing was sent).
     pub fn mcp_credit_give_back(&self, kind: McpCredit) {
         self.credit_give_back_here(kind);
-        let _ = self.trial_on_server(kind, "give_back");
+        // Refused (given back too often): what the server counts holds.
+        if let Ok(Some((false, left))) = self.trial_on_server(kind, "give_back") {
+            self.credit_used_at_least(kind, kind.total().saturating_sub(left));
+        }
     }
 
     /// The fingerprints of the messaging accounts connected: PBKDF2 of the network and the

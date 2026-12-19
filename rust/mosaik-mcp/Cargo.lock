@@ -4106,6 +4106,7 @@ dependencies = [
  "whisper-rs",
  "wreq",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]

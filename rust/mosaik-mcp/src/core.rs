@@ -332,7 +332,9 @@ mod stdio_tests {
             std::fs::write(&pcm, vec![0u8; 16_000 * 4]).unwrap();
             let feed = Arc::new(Feed::default());
             let calls = Arc::new(CallBoard::default());
+            eprintln!("step: engine");
             let engine = Engine::open(dir.join("engine").to_string_lossy().to_string(), Arc::new(Listener { feed, calls, raw: std::sync::mpsc::channel().0 })).expect("engine");
+            eprintln!("step: whisper");
             let r = engine.mcp_transcribe(model.to_string_lossy().to_string(), pcm.to_string_lossy().to_string(), String::new());
             eprintln!("supported: {}; whisper said: {:?}", engine.transcribe_supported(), r.as_ref().err().map(|e| e.to_string()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -345,6 +347,8 @@ mod stdio_tests {
             .output()
             .unwrap();
         let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        // How the child ended (a signal shows as such on Unix): said in every failure below.
+        let err = format!("{err}\n[child: {:?}]", o.status);
         // The test harness's own first words ("running 1 test", "test <name> ... ") are printed
         // before the child takes stdout.
         let ours: Vec<&str> = out

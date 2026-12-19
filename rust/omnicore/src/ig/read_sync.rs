@@ -63,8 +63,13 @@ pub(super) fn read_deltas(text: &str) -> Vec<(String, ReadDelta)> {
 }
 
 impl Ig {
-    /// A read delta of the sync socket, applied to its chat here.
+    /// A read delta of the sync socket, applied to its chat here. Logged in as the app there
+    /// is no web sync socket (`live_sync` stops without a web session): read state comes with
+    /// the app's inbox and realtime (native_sync.rs), so a delta is never applied then.
     pub(super) fn apply_read_delta(&self, room: &str, what: ReadDelta) {
+        if self.native_mode() {
+            return;
+        }
         match what {
             // Read there: the chat itself was read (a "Mark as unread" ends too).
             ReadDelta::Read(ts) => {

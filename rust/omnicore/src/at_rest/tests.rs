@@ -295,3 +295,24 @@ fn whatsapp_store_is_converted_and_keyed() {
     drop(rt);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// A WhatsApp connection opened while another holds the database waits for it, instead of
+/// failing with "database is locked".
+#[test]
+fn a_whatsapp_connection_waits_for_a_busy_database() {
+    use diesel::Connection as _;
+    let d = temp_dir("busy");
+    let p = d.join("whatsapp.sqlite");
+    let c = open_db_with(&p, Some(&keys(3))).unwrap();
+    c.execute_batch("CREATE TABLE t (n INTEGER); BEGIN EXCLUSIVE; INSERT INTO t VALUES (1);").unwrap();
+    let held = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        c.execute_batch("COMMIT;").unwrap();
+    });
+    let mut conn = diesel::SqliteConnection::establish(&p.to_string_lossy()).unwrap();
+    let r = key_whatsapp_connection(&mut conn, &keys(3));
+    held.join().unwrap();
+    assert!(r.is_ok(), "{:?}", r.err());
+    drop(conn);
+    let _ = std::fs::remove_dir_all(d);
+}

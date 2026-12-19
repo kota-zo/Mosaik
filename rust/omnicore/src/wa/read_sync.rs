@@ -106,6 +106,26 @@ mod tests {
         assert_eq!(state(&inbox, &room), (0, false));
     }
 
+    /// "Clear chat" on the phone removes the messages it covers and keeps the chat where it
+    /// was; "Delete for me" hides that one message.
+    #[test]
+    fn the_phone_clearing_a_chat_or_deleting_for_me() {
+        let (inbox, wa, chat, room) = setup();
+        let shown = |i: &Inbox| -> i64 { i.db().query_row("SELECT COUNT(*) FROM event WHERE room_id=? AND state_key IS NULL AND event_id NOT IN (SELECT event_id FROM hidden)", [&room], |r| r.get(0)).unwrap() };
+        assert_eq!(shown(&inbox), 3);
+        wa.on_delete_for_me(&chat, "A3");
+        assert_eq!(shown(&inbox), 2);
+        wa.on_delete_for_me(&chat, "UNKNOWN");
+        wa.on_clear_chat(&chat, Some(1_700_000_100));
+        assert_eq!(shown(&inbox), 1);
+        let last_ts: i64 = inbox.db().query_row("SELECT last_ts FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+        // The message deleted for me gave the chat back its previous line's time; clearing keeps it.
+        assert_eq!(last_ts, 1_700_000_200_000, "the chat keeps its place in the list");
+        // Without a range nothing goes.
+        wa.on_clear_chat(&chat, None);
+        assert_eq!(shown(&inbox), 1);
+    }
+
     #[test]
     fn own_receipts_read_up_to_their_messages() {
         let (inbox, wa, _, room) = setup();

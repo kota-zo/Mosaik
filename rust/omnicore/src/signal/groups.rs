@@ -499,7 +499,7 @@ impl Signal {
                 continue;
             }
             if let Some(pk) = m.profile_key {
-                self.learn_profile_key(&aci, &pk);
+                self.learn_profile_key_if_missing(&aci, &pk);
             }
             let user = Inbox::user_id(NET, &aci);
             let avatar = self.store.contact(&aci)["avatar"].as_str().unwrap_or_default().to_string();
@@ -733,6 +733,12 @@ impl Signal {
     }
 
     /// What a group's chat allows here, from our role in it.
+    /// Whether we are an admin of a group (who may delete others' messages for everyone).
+    pub fn is_group_admin(&self, portal: &str) -> bool {
+        let me = self.me().unwrap_or_default();
+        !self.store.group(portal)["left"].as_bool().unwrap_or(false) && self.group_state(portal).is_some_and(|s| s.is_admin(&me))
+    }
+
     pub fn group_caps(&self, portal: &str) -> Value {
         let me = self.me().unwrap_or_default();
         let left = self.store.group(portal)["left"].as_bool().unwrap_or(false);
@@ -745,6 +751,8 @@ impl Signal {
             "send_file": send, "send_voice": send, "send_sticker": send, "location": send, "view_once": send,
             "reply": send, "edit": send, "react": send, "unsend": send, "polls": false,
             "rename": edit, "topic": edit, "avatar": edit, "disappear": edit, "members": admin, "leave": s.is_some(),
+            // An admin may delete anyone's message for everyone (AdminDelete).
+            "delete_others": admin,
         })
     }
 }
@@ -858,6 +866,19 @@ mod tests {
         assert!(s.may_edit(&a) && !s.may_edit(&b));
         assert!(s.may_add(&b));
         assert_eq!(State::from_json(&s.to_json()).unwrap(), s);
+    }
+
+    /// A group without a description has none to decrypt (37d3329): an empty field is no
+    /// description, not an error, and the rest of the group still reads.
+    #[test]
+    fn empty_description_is_not_decrypted() {
+        let p = GroupParams::derive(&[9u8; 32]).unwrap();
+        assert_eq!(attribute(&p, &[], 4).unwrap(), None);
+        let mut g = Vec::new();
+        pb::bytes(&mut g, 2, &encrypt_attribute(&p, 1, b"No topic"));
+        pb::num(&mut g, 6, 3);
+        let s = parse_group(&p, &g);
+        assert_eq!((s.title.as_str(), s.description.as_str(), s.revision), ("No topic", "", 3));
     }
 
     #[test]

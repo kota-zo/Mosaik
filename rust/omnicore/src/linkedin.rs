@@ -32,6 +32,9 @@ use config::Config;
 use types::{Collection, Conversation, Message, Participant};
 
 pub const NET: &str = "linkedin";
+/// The portal of a chat made here and not on LinkedIn yet ("new:<profile ID>,<profile ID>…"):
+/// LinkedIn's web client too creates a chat with its first message.
+pub const DRAFT: &str = "new:";
 /// The login page; the session is ready once linkedin.com leaves it for the feed.
 pub const LOGIN_URL: &str = "https://www.linkedin.com/login";
 const BASE: &str = "https://www.linkedin.com";
@@ -156,6 +159,71 @@ fn mention_spans(text: &str, mentions: &[(String, String)]) -> Vec<Value> {
         }
     }
     out
+}
+
+/// The portal of a chat made here with these people (in a fixed order).
+pub fn draft_portal(ids: &[String]) -> String {
+    let mut ids: Vec<&str> = ids.iter().map(String::as_str).filter(|i| !i.is_empty()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    format!("{DRAFT}{}", ids.join(","))
+}
+
+/// The people of a chat made here, None for a chat on LinkedIn.
+pub fn draft_ids(portal: &str) -> Option<Vec<String>> {
+    let rest = portal.strip_prefix(DRAFT)?;
+    Some(rest.split(',').filter(|i| !i.is_empty()).map(str::to_string).collect())
+}
+
+pub fn is_draft(portal: &str) -> bool {
+    portal.starts_with(DRAFT)
+}
+
+/// The SDUI request of linkedin.com's "Block" button.
+const BLOCK_REQUEST: &str = "com.linkedin.sdui.requests.trustReporting.block";
+
+/// The body of a block: who blocks whom (numeric member IDs), the name the screen showed, and
+/// a new workflow ID; the request names its arguments twice, as the web client does.
+fn block_body(target: &str, own: &str, name: &str, workflow: &str) -> Value {
+    let args = json!({
+        "$type": "proto.sdui.actions.requests.RequestedArguments",
+        "requestedStateKeys": [],
+        "payload": {
+            "blockeeMemberUrn": { "memberId": target },
+            "blockerMemberUrn": { "memberId": own },
+            "blockeeName": name,
+            "buttonDisabledBinding": { "key": "blockButton", "namespace": "MemoryNamespace" },
+            "loadingBinding": { "key": "reportPageLoadingSpinner", "namespace": "MemoryNamespace" },
+            "blockScreenId": "com.linkedin.sdui.flagshipnav.trustreporting.BlockLanding",
+            "workflowId": format!("BLOCKING_WORKFLOW_{workflow}"),
+        },
+        "requestMetadata": { "$type": "proto.sdui.common.RequestMetadata" },
+    });
+    let mut outer = args.clone();
+    outer["states"] = json!([]);
+    outer["screenId"] = json!("com.linkedin.sdui.flagshipnav.trustreporting.MemberBlockSubmission");
+    outer["knownTemplateIds"] = json!([]);
+    json!({
+        "requestId": BLOCK_REQUEST,
+        "states": [],
+        "requestedArguments": outer,
+        "serverRequest": { "requestId": BLOCK_REQUEST, "requestedArguments": args, "isApfcEnabled": false, "isStreaming": false, "rumPageKey": "" },
+    })
+}
+
+/// A video as a message's part: played in the chat, not a file to download. LinkedIn makes
+/// the streams and the thumbnail itself; the web client names the asset and the local copy it
+/// played from (a `blob:` link), sizes left at 0.
+fn video_union(asset: &str, mime: &str, size: i64) -> Value {
+    json!({ "video": {
+        "media": asset,
+        "thumbnail": { "rootUrl": "", "artifacts": [ { "width": 0, "height": 0 } ] },
+        "trackingId": asset,
+        "progressiveStreams": [ {
+            "bitRate": 0, "height": 0, "width": 0, "mediaType": mime, "size": size,
+            "streamingLocations": [ { "url": format!("blob:https://www.linkedin.com/{}", uuid4()) } ],
+        } ],
+    } })
 }
 
 /// Pictures and files of LinkedIn's CDN (avatars are fetched from there).
@@ -389,6 +457,11 @@ impl Li {
                 return Err(e.into());
             }
         };
+        // Another account in this slot (the last one's session ended): its sync state isn't
+        // this one's.
+        if self.me().is_some_and(|before| before != me) {
+            self.forget_sync();
+        }
         let header = self.lock().jar.header();
         self.inbox.set_setting(&self.key("cookies"), &header);
         self.inbox.set_setting(&self.key("me"), &me);
@@ -444,6 +517,25 @@ impl Li {
             }
         }
         self.forget_here();
+    }
+
+    /// Takes the session of a new login of this same account: its cookies, X-LI-Track, page
+    /// instance and browser. What this account has synced stays (sync token, last inbox walk),
+    /// so logging in again only catches up instead of reading the whole inbox again.
+    pub fn adopt_session(&self, other: &Li) {
+        for name in ["cookies", "track", "page", "browser"] {
+            if let Some(v) = other.inbox.setting(&other.key(name)).filter(|v| !v.is_empty()) {
+                self.inbox.set_setting(&self.key(name), &v);
+            }
+        }
+        self.lock().error.clear();
+    }
+
+    /// Forgets where the inbox was synced to: the next catch-up reads it from the top.
+    fn forget_sync(&self) {
+        for name in ["sync", "walked"] {
+            self.inbox.set_setting(&self.key(name), "");
+        }
     }
 
     /// Stops and forgets this account's settings here, nothing sent to LinkedIn (a second
@@ -637,6 +729,14 @@ impl Li {
         } else {
             others.iter().take(3).map(|p| p.name()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ")
         };
+        // A chat made here, now on LinkedIn: its room becomes this conversation's.
+        if self.room_of(&c.entity_urn).is_none() {
+            let ids: Vec<String> = others.iter().map(|p| p.id()).collect();
+            let _ = self.inbox.db().execute(
+                "UPDATE room SET portal_id=? WHERE network=? AND login_id=? AND portal_id=?",
+                rusqlite::params![c.entity_urn, NET, me, draft_portal(&ids)],
+            );
+        }
         let (room, _) = self.inbox.room_for(NET, &me, &c.entity_urn, dm, &name);
         if dm && let Some(pic) = others.first().and_then(|p| p.picture()) {
             self.inbox.set_room_field(&room, "avatar", &pic);
@@ -646,6 +746,10 @@ impl Li {
             let (n, pic) = (p.name(), p.picture().unwrap_or_default());
             self.inbox.set_member(&room, &user, &n, &pic);
             self.inbox.set_profile(&user, &n, &pic);
+        }
+        // A group's list is complete: whoever isn't in it any more left or was removed.
+        if !dm && !people.is_empty() {
+            self.sync_members(&room, &others);
         }
         let mut msgs = c.messages();
         msgs.sort_by_key(|m| m.delivered_at);
@@ -660,19 +764,17 @@ impl Li {
             Some("ACCEPTED") => self.inbox.set_request(&room, false),
             _ => {}
         }
-        match c.notification_status.as_deref() {
-            Some("MUTE") => {
-                let _ = self.inbox.db().execute("UPDATE room SET muted_until=-1 WHERE room_id=? AND muted_until=0", [&room]);
-            }
-            Some("ACTIVE") => {
-                let _ = self.inbox.db().execute("UPDATE room SET muted_until=0 WHERE room_id=? AND muted_until=-1", [&room]);
-            }
-            _ => {}
-        }
-        // Starred (pinned here) and archived there, as the conversation's categories say.
+        // Starred (pinned here) and archived there, as the conversation's categories say, and
+        // muted there or not (LinkedIn's mute has no end: muted for good). As a list: only what
+        // changed there since is applied, so a mute with an end set here stays.
         self.inbox.chat_state_from_network(
             &room,
-            &crate::inbox::NetChatState { pinned: Some(c.has_category("STARRED")), archived: Some(c.has_category("ARCHIVE")), ..Default::default() },
+            &crate::inbox::NetChatState {
+                pinned: Some(c.has_category("STARRED")),
+                archived: Some(c.has_category("ARCHIVE")),
+                muted_until: mute_of(c.notification_status.as_deref()),
+                ..Default::default()
+            },
             false,
         );
         // What LinkedIn turned off in this chat (edits, reactions…): the chat's menus follow.
@@ -704,6 +806,23 @@ impl Li {
         }
         self.inbox.emit("room", &room, "", NET, None);
         Some(room)
+    }
+
+    /// Brings a group's members in line with LinkedIn's full list of the others in it: gone
+    /// ones leave, ones added back join again.
+    fn sync_members(&self, room: &str, others: &[&Participant]) {
+        let present: HashSet<String> = others.iter().map(|p| Inbox::user_id(NET, &p.id())).collect();
+        let db = self.inbox.db();
+        let current: Vec<(String, String)> = db
+            .prepare("SELECT user_id, membership FROM member WHERE room_id=? AND user_id<>?")
+            .and_then(|mut st| st.query_map(rusqlite::params![room, crate::inbox::ME], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default();
+        for (user, membership) in current {
+            let want = if present.contains(&user) { "join" } else { "leave" };
+            if membership != want {
+                let _ = db.execute("UPDATE member SET membership=? WHERE room_id=? AND user_id=?", rusqlite::params![want, room, user]);
+            }
+        }
     }
 
     /// Writes one message: new, edited, taken back; its reactions.
@@ -848,7 +967,11 @@ impl Li {
     pub fn room_caps(&self, conv: &str) -> Value {
         let off: Vec<String> = self.inbox.setting(&self.key(&format!("off.{conv}"))).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let mut caps = serde_json::Map::new();
-        for (feature, cap) in [("REACTIONS", "react"), ("EDIT_MESSAGE", "edit"), ("DELETE_MESSAGE", "unsend"), ("REPLY_TO_MESSAGE", "reply"), ("SEND_VOICE_MESSAGE", "send_voice")] {
+        // Adding and removing are one "members" here: adding, the main use, decides.
+        for (feature, cap) in [
+            ("REACTIONS", "react"), ("EDIT_MESSAGE", "edit"), ("DELETE_MESSAGE", "unsend"), ("REPLY_TO_MESSAGE", "reply"), ("SEND_VOICE_MESSAGE", "send_voice"),
+            ("ADD_PARTICIPANT", "members"), ("RENAMED_CONVERSATION", "rename"),
+        ] {
             if off.iter().any(|o| o == feature) {
                 caps.insert(cap.to_string(), json!(false));
             }
@@ -861,6 +984,9 @@ impl Li {
     /// Scrolled up to the oldest message here: the page before it, in the background (one at
     /// a time per chat).
     pub fn want_older(&self, room: &str, conv: &str) {
+        if is_draft(conv) {
+            return;
+        }
         static BUSY: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
         let busy = BUSY.get_or_init(Default::default);
         if self.inbox.setting(&format!("li.older.{room}")).is_some_and(|c| c.is_empty()) || !busy.lock().unwrap_or_else(|e| e.into_inner()).insert(room.to_string()) {
@@ -1188,6 +1314,17 @@ impl Li {
             "trackingId": tracking_id(),
             "dedupeByClientGeneratedToken": false,
         });
+        // A chat made here: this first message creates it, naming its people (and a group's
+        // title) instead of a conversation.
+        let draft = draft_ids(conv);
+        if let Some(ids) = &draft {
+            body["message"].as_object_mut().map(|m| m.remove("conversationUrn"));
+            body["hostRecipientUrns"] = json!(ids.iter().map(|id| urn::profile(id)).collect::<Vec<_>>());
+            let (name, dm): (String, bool) = self.inbox.db().query_row("SELECT name, is_dm FROM room WHERE room_id=?", [room], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or_default();
+            if !dm && !name.trim().is_empty() {
+                body["conversationTitle"] = json!(name.trim());
+            }
+        }
         let request = self.inbox.is_request(room);
         if request {
             body["conversationState"] = json!("ACCEPTED");
@@ -1199,6 +1336,12 @@ impl Li {
         let urn = v.pointer("/value/entityUrn").or_else(|| v.pointer("/data/value/entityUrn")).and_then(Value::as_str).unwrap_or_default();
         if urn.is_empty() {
             return Err(LiError::Decode("the sent message has no ID".into()));
+        }
+        if draft.is_some() {
+            let made = v.pointer("/value/conversationUrn").or_else(|| v.pointer("/data/value/conversationUrn")).and_then(Value::as_str).unwrap_or_default();
+            if !made.is_empty() {
+                self.draft_made(room, conv, made);
+            }
         }
         Ok(urn.to_string())
     }
@@ -1215,8 +1358,11 @@ impl Li {
             return Err(LiError::BadRequest("file too large (20 MB at most)".into()));
         }
         let voice = voice && mime.starts_with("audio/mp4");
+        let video = !voice && mime.starts_with("video/");
         let kind = if voice {
             "VOICE_MESSAGE"
+        } else if video {
+            "MESSAGING_VIDEO_ATTACHMENT"
         } else if mime.starts_with("image/") {
             "MESSAGING_PHOTO_ATTACHMENT"
         } else {
@@ -1226,6 +1372,8 @@ impl Li {
         let asset = self.upload(kind, data, name, mime).await?;
         let union = if voice {
             json!({ "audio": { "assetUrn": asset, "byteSize": size, "duration": duration_ms } })
+        } else if video {
+            video_union(&asset, mime, size)
         } else {
             json!({ "file": { "assetUrn": asset, "byteSize": size, "mediaType": mime, "name": name } })
         };
@@ -1274,6 +1422,9 @@ impl Li {
 
     /// Marks a chat read (or unread): LinkedIn keeps one flag per chat.
     pub async fn mark_read(&self, conv: &str, read: bool) -> R<()> {
+        if is_draft(conv) {
+            return Ok(());
+        }
         let mut entities = serde_json::Map::new();
         entities.insert(conv.to_string(), json!({ "patch": { "$set": { "read": read } } }));
         let v = self.post(&format!("{CONVS}?ids={}", urn::list(&[conv])), &json!({ "entities": entities }), JSON).await?;
@@ -1285,29 +1436,197 @@ impl Li {
 
     /// "Typing…" (LinkedIn has no "stopped": it fades by itself).
     pub async fn typing(&self, conv: &str) -> R<()> {
+        if is_draft(conv) {
+            return Ok(());
+        }
         self.post(&format!("{CONVS}?action=typing"), &json!({ "conversationUrn": conv }), JSON).await.map(|_| ())
     }
 
     /// Adds or takes away a chat's category: "STARRED" (pinned here) or "ARCHIVE" (archived), as
     /// linkedin.com's messaging does.
     pub async fn set_category(&self, conv: &str, category: &str, on: bool) -> R<()> {
+        if is_draft(conv) {
+            return Ok(());
+        }
         let action = if on { "addCategory" } else { "removeCategory" };
         let body = json!({ "conversationUrns": [conv], "category": category });
         self.post(&format!("{CONVS}?action={action}"), &body, JSON).await.map(|_| ())
     }
 
     pub async fn set_muted(&self, conv: &str, muted: bool) -> R<()> {
+        if is_draft(conv) {
+            return Ok(());
+        }
         let body = json!({ "patch": { "$set": { "notificationStatus": if muted { "MUTE" } else { "ACTIVE" } } } });
         self.post(&format!("{CONVS}/{}", urn::enc(conv)), &body, JSON).await.map(|_| ())
     }
 
-    /// Deletes a chat for the user (how a message request is declined).
+    /// Deletes a chat for the user (how a message request is declined). Several deleted in a
+    /// row get throttled (429, or 500): tried again with growing waits (api::delete_retry_wait).
     pub async fn delete_conversation(&self, conv: &str) -> R<()> {
-        let rb = self.http.delete(format!("{BASE}{CONVS}/{}", urn::enc(conv))).headers(self.headers(JSON)?);
-        match self.exec(rb, true).await {
-            Ok(_) | Err(LiError::NotFound) => Ok(()),
-            Err(e) => Err(e),
+        if is_draft(conv) {
+            return Ok(());
         }
+        let mut attempt = 0;
+        loop {
+            let rb = self.http.delete(format!("{BASE}{CONVS}/{}", urn::enc(conv))).headers(self.headers(JSON)?);
+            match self.exec(rb, true).await {
+                Ok(_) | Err(LiError::NotFound) => return Ok(()),
+                Err(e) => match api::delete_retry_wait(&e, attempt) {
+                    Some(w) if self.lock().session.is_some() => {
+                        log::info!("linkedin chat delete: {e}, again in {}s", w.as_secs());
+                        tokio::time::sleep(w).await;
+                        attempt += 1;
+                    }
+                    _ => return Err(e),
+                },
+            }
+        }
+    }
+
+    // ---- New chats, groups, people ----
+
+    /// The people LinkedIn's messaging search finds for a text (connections first).
+    pub async fn search(&self, q: &str) -> R<Vec<types::Found>> {
+        let cfg = self.cfg();
+        let path = format!(
+            "/voyager/api/graphql?includeWebMetadata=true&variables=(keyword:{},types:List(CONNECTIONS,GROUP_THREADS,PEOPLE,COWORKERS))&queryId={}",
+            urn::enc(q.trim()),
+            cfg.q_typeahead
+        );
+        let b = self.get(&path, NORMALIZED).await?;
+        let v: Value = serde_json::from_slice(&b).map_err(|e| LiError::Decode(e.to_string()))?;
+        let found = types::parse_typeahead(&v);
+        for f in &found {
+            self.inbox.set_profile(&Inbox::user_id(NET, &f.id), &f.name, f.picture.as_deref().unwrap_or(""));
+        }
+        Ok(found)
+    }
+
+    /// The room of the one-to-one chat with a member: the one LinkedIn already has, else a new
+    /// one here, made on LinkedIn by its first message.
+    pub async fn open_dm(&self, id: &str) -> R<String> {
+        let me = self.my_id()?;
+        let cfg = self.cfg();
+        let vars = urn::record(&[("mailboxUrn", urn::enc(&urn::mailbox(&me))), ("recipients", format!("List({})", urn::enc(&urn::profile(id))))]);
+        match self.graphql(&cfg.q_by_recipients, &vars, "messengerConversationsByRecipients").await {
+            Ok(c) => {
+                if let Some(room) = c.parse::<Conversation>().iter().filter(|c| !c.group_chat).find_map(|c| self.apply_conversation(c, false)) {
+                    return Ok(room);
+                }
+            }
+            // Not found: a new chat all the same (as the bridge does).
+            Err(e) => log::info!("linkedin chat lookup: {e}"),
+        }
+        self.draft_room(&[id.to_string()], "", true).ok_or(LiError::LoggedOut)
+    }
+
+    /// A chat made here (a group, or a first chat with someone): it shows at once, and its first
+    /// message creates it on LinkedIn.
+    pub fn draft_room(&self, ids: &[String], name: &str, dm: bool) -> Option<String> {
+        let me = self.me()?;
+        let (room, _) = self.inbox.room_for(NET, &me, &draft_portal(ids), dm, name);
+        for id in ids {
+            let user = Inbox::user_id(NET, id);
+            let (n, pic): (String, String) = self
+                .inbox
+                .db()
+                .query_row("SELECT displayname, avatar FROM profile WHERE user_id=?", [&user], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap_or_default();
+            self.inbox.set_member(&room, &user, &n, &pic);
+            if dm {
+                if !n.is_empty() && name.is_empty() {
+                    let _ = self.inbox.db().execute("UPDATE room SET name=? WHERE room_id=? AND name=''", rusqlite::params![n, room]);
+                }
+                if !pic.is_empty() {
+                    self.inbox.set_room_field(&room, "avatar", &pic);
+                }
+            }
+        }
+        self.inbox.emit("room", &room, "", NET, None);
+        Some(room)
+    }
+
+    /// A chat made here now exists on LinkedIn as `conv` (unless its conversation came in first).
+    fn draft_made(&self, room: &str, draft: &str, conv: &str) {
+        if self.room_of(conv).is_some() {
+            return;
+        }
+        let _ = self.inbox.db().execute("UPDATE room SET portal_id=? WHERE room_id=? AND portal_id=?", rusqlite::params![conv, room, draft]);
+        self.inbox.emit("room", room, "", NET, None);
+    }
+
+    /// Renames a group.
+    pub async fn rename(&self, conv: &str, title: &str) -> R<()> {
+        if is_draft(conv) {
+            return Ok(());
+        }
+        let body = json!({ "patch": { "$set": { "title": title } } });
+        self.post(&format!("{CONVS}/{}", urn::enc(conv)), &body, JSON).await.map(|_| ())
+    }
+
+    /// Adds people to a group (by profile ID).
+    pub async fn add_people(&self, conv: &str, ids: &[String]) -> R<()> {
+        let people: Vec<String> = ids.iter().map(|id| urn::profile(id)).collect();
+        self.post(&format!("{CONVS}?action=addParticipants"), &json!({ "conversationUrn": conv, "participants": people }), JSON).await.map(|_| ())
+    }
+
+    /// Removes people from a group (the user too: leaving). They are named as participants here.
+    pub async fn remove_people(&self, conv: &str, ids: &[String]) -> R<()> {
+        let people: Vec<String> = ids.iter().map(|id| urn::participant(id)).collect();
+        self.post(&format!("{CONVS}?action=removeParticipants"), &json!({ "conversationUrn": conv, "participants": people }), JSON).await.map(|_| ())
+    }
+
+    /// A read of the settings API (JSON, Rest.li 2.0).
+    async fn settings_get(&self, url: &str) -> R<Value> {
+        let rb = self.http.get(url).headers(self.headers(JSON)?).header("x-restli-protocol-version", "2.0.0");
+        let b = self.exec(rb, true).await?;
+        serde_json::from_slice(&b).map_err(|e| LiError::Decode(e.to_string()))
+    }
+
+    /// The profile IDs the user blocked.
+    async fn blocked(&self) -> R<Vec<String>> {
+        let v = self.settings_get(&format!("{BASE}/mysettings-api/settingsApiMemberBlocking/?q=currentMember")).await?;
+        types::parse_block_list(&v).ok_or_else(|| LiError::Decode("no block list".into()))
+    }
+
+    /// A profile's numeric member ID (what blocking names people with).
+    async fn member_id(&self, profile_id: &str) -> R<String> {
+        let url = format!(
+            "{BASE}/voyager/api/identity/dash/profiles?q=memberIdentity&memberIdentity={}&decorationId=com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-35",
+            urn::enc(profile_id)
+        );
+        let v = self.settings_get(&url).await?;
+        types::member_id_of(&v, profile_id).ok_or_else(|| LiError::Decode("no member ID".into()))
+    }
+
+    /// Blocks a member, as linkedin.com's "Block" screen does; done when LinkedIn's block list
+    /// then names them. LinkedIn has no unblock outside its settings page.
+    pub async fn block(&self, profile_id: &str, name: &str) -> R<()> {
+        let me = self.my_id()?;
+        if !types::is_profile_id(profile_id) || profile_id == me {
+            return Err(LiError::BadRequest("not someone to block".into()));
+        }
+        if self.blocked().await?.iter().any(|b| b == profile_id) {
+            return Ok(());
+        }
+        let target = self.member_id(profile_id).await?;
+        let own = self.member_id(&me).await?;
+        if target == own {
+            return Err(LiError::BadRequest("not someone to block".into()));
+        }
+        let mut h = self.headers("*/*")?;
+        h.insert("x-li-rsc-stream", HeaderValue::from_static("true"));
+        // Sent once: a block whose answer got lost isn't sent again (the list below tells).
+        let rb = self
+            .http
+            .post(format!("{BASE}/flagship-web/rsc-action/actions/server-request?sduiid={BLOCK_REQUEST}"))
+            .headers(h)
+            .header("content-type", JSON)
+            .header("origin", BASE)
+            .body(block_body(&target, &own, name, &uuid4()).to_string());
+        self.exec(rb, true).await?;
+        if self.blocked().await?.iter().any(|b| b == profile_id) { Ok(()) } else { Err(LiError::Decode("the block wasn't confirmed".into())) }
     }
 
     // ---- Media ----
@@ -1411,6 +1730,16 @@ impl crate::accounts::Account for Li {
     }
 }
 
+/// A conversation's `notificationStatus` as the inbox keeps a mute: "MUTE" for good,
+/// "ACTIVE" not muted, None when it isn't said.
+pub(crate) fn mute_of(status: Option<&str>) -> Option<i64> {
+    match status? {
+        "MUTE" => Some(-1),
+        "ACTIVE" => Some(0),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1461,6 +1790,29 @@ mod tests {
     }
 
     #[test]
+    fn logging_in_again_renews_the_session_and_keeps_the_sync_state() {
+        let li = account();
+        li.inbox.set_setting("li.cookies", "li_at=old; JSESSIONID=\"ajax:1\"");
+        li.inbox.set_setting("li.sync", "token-1");
+        li.inbox.set_setting("li.walked", "1764950000000");
+        li.lock().error = "LinkedIn wants a security check".into();
+        // The new login, made in another slot of the same account.
+        let again = Li::new(li.inbox.clone(), 1);
+        li.inbox.set_setting("li#1.me", ME);
+        li.inbox.set_setting("li#1.cookies", "li_at=new; JSESSIONID=\"ajax:2\"");
+        li.inbox.set_setting("li#1.track", "{\"clientVersion\":\"1.13.2\"}");
+        li.inbox.set_setting("li#1.sync", "token-of-the-copy");
+        li.adopt_session(&again);
+        assert_eq!(li.inbox.setting("li.cookies").as_deref(), Some("li_at=new; JSESSIONID=\"ajax:2\""));
+        assert_eq!(li.inbox.setting("li.track").as_deref(), Some("{\"clientVersion\":\"1.13.2\"}"));
+        assert_eq!(li.inbox.setting("li.sync").as_deref(), Some("token-1"), "the sync token is the account's own");
+        assert_eq!(li.inbox.setting("li.walked").as_deref(), Some("1764950000000"));
+        assert!(li.lock().error.is_empty());
+        li.forget_sync();
+        assert_eq!(li.inbox.setting("li.sync").as_deref(), Some(""));
+    }
+
+    #[test]
     fn a_conversation_becomes_a_chat_with_its_people_and_messages() {
         let li = account();
         let room = li.apply_conversation(&conv("2-AbCd==", json!({})), false).unwrap();
@@ -1487,7 +1839,7 @@ mod tests {
         assert_eq!(li.apply_conversation(&left, false), None);
         let mut stranger = person("ACoAAada", "Ada", "Lovelace");
         stranger["participantType"]["member"]["distance"] = json!("DISTANCE_3");
-        let req = li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "MUTE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger] })), false).unwrap();
+        let req = li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "MUTE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger.clone()] })), false).unwrap();
         assert!(li.inbox.is_request(&req));
         // Pending, but with a connection: nothing to accept.
         let known = li.apply_conversation(&conv("2-known", json!({ "state": "PENDING" })), false).unwrap();
@@ -1495,11 +1847,44 @@ mod tests {
         // Another mailbox's conversation is not this account's.
         let other = conv("2-x", json!({ "entityUrn": "urn:li:msg_conversation:(urn:li:fsd_profile:ACoAAother,2-x)" }));
         assert_eq!(li.apply_conversation(&other, false), None);
-        let muted: i64 = li.inbox.db().query_row("SELECT muted_until FROM room WHERE room_id=?", [&req], |r| r.get(0)).unwrap();
-        assert_eq!(muted, -1);
+        let muted = |room: &str| -> i64 { li.inbox.db().query_row("SELECT muted_until FROM room WHERE room_id=?", [room], |r| r.get(0)).unwrap() };
+        assert_eq!(muted(&req), -1);
+        // Unmuted on LinkedIn, muted again there: both follow here.
+        li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "ACTIVE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger.clone()] })), false);
+        assert_eq!(muted(&req), 0);
+        li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "MUTE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger.clone()] })), false);
+        assert_eq!(muted(&req), -1);
+        // Muted here for a while (sent there as muted): LinkedIn's "MUTE" leaves its end as it is.
+        let later = crate::inbox::now_ms() + 3_600_000;
+        li.inbox.db().execute("UPDATE room SET muted_until=? WHERE room_id=?", rusqlite::params![later, req]).unwrap();
+        li.inbox.note_network_state(&req, &crate::inbox::NetChatState { muted_until: Some(-1), ..Default::default() });
+        li.apply_conversation(&conv("2-req", json!({ "state": "PENDING", "notificationStatus": "MUTE", "conversationParticipants": [person(ME, "Me", "Myself"), stranger.clone()] })), false);
+        assert_eq!(muted(&req), later);
+        assert_eq!((mute_of(Some("MUTE")), mute_of(Some("ACTIVE")), mute_of(None), mute_of(Some("?"))), (Some(-1), Some(0), None, None));
         let group = li.apply_conversation(&conv("2-grp", json!({ "groupChat": true, "title": "Project X" })), false).unwrap();
         let (name, dm): (String, bool) = li.inbox.db().query_row("SELECT name, is_dm FROM room WHERE room_id=?", [&group], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((name.as_str(), dm), ("Project X", false));
+    }
+
+    #[test]
+    fn a_groups_name_and_members_follow_linkedin() {
+        let li = account();
+        let everyone = json!([person(ME, "Me", "Myself"), person("ACoAAada", "Ada", "Lovelace"), person("ACoAAbob", "Bob", "Smith")]);
+        let room = li.apply_conversation(&conv("2-g", json!({ "groupChat": true, "title": "Team", "conversationParticipants": everyone })), false).unwrap();
+        let membership = |user: &str| -> String {
+            li.inbox.db().query_row("SELECT membership FROM member WHERE room_id=? AND user_id=?", [&room, &Inbox::user_id(NET, user)], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((membership("ACoAAada").as_str(), membership("ACoAAbob").as_str()), ("join", "join"));
+        // Renamed, and Bob removed.
+        let fewer = json!([person(ME, "Me", "Myself"), person("ACoAAada", "Ada", "Lovelace")]);
+        li.apply_conversation(&conv("2-g", json!({ "groupChat": true, "title": "Team 2", "conversationParticipants": fewer })), true);
+        let name: String = li.inbox.db().query_row("SELECT name FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+        assert_eq!(name, "Team 2");
+        assert_eq!((membership("ACoAAada").as_str(), membership("ACoAAbob").as_str()), ("join", "leave"));
+        // Added back.
+        let again = json!([person(ME, "Me", "Myself"), person("ACoAAada", "Ada", "Lovelace"), person("ACoAAbob", "Bob", "Smith")]);
+        li.apply_conversation(&conv("2-g", json!({ "groupChat": true, "title": "Team 2", "conversationParticipants": again })), true);
+        assert_eq!(membership("ACoAAbob"), "join");
     }
 
     #[test]
@@ -1547,6 +1932,54 @@ mod tests {
         let voice = content_of(&li, &room, &format!("{}/1", m.entity_urn));
         assert_eq!((voice["msgtype"].as_str(), voice["body"].as_str()), (Some("m.audio"), Some("Voice message")));
         assert!(voice.get("org.matrix.msc3245.voice").is_some());
+    }
+
+    #[test]
+    fn a_block_names_both_members() {
+        let b = block_body("111", "222", "Ada Lovelace", "w-1");
+        assert_eq!(b["requestId"], BLOCK_REQUEST);
+        assert_eq!(b["serverRequest"]["requestId"], BLOCK_REQUEST);
+        let inner = &b["serverRequest"]["requestedArguments"]["payload"];
+        assert_eq!((inner["blockeeMemberUrn"]["memberId"].as_str(), inner["blockerMemberUrn"]["memberId"].as_str()), (Some("111"), Some("222")));
+        assert_eq!(inner["blockeeName"], "Ada Lovelace");
+        assert_eq!(inner["workflowId"], "BLOCKING_WORKFLOW_w-1");
+        assert_eq!(b["requestedArguments"]["screenId"], "com.linkedin.sdui.flagshipnav.trustreporting.MemberBlockSubmission");
+        assert_eq!(b["requestedArguments"]["payload"], *inner);
+        assert!(b["serverRequest"]["requestedArguments"].get("screenId").is_none());
+    }
+
+    #[test]
+    fn a_video_goes_as_a_video() {
+        let v = video_union("urn:li:digitalmediaAsset:D4", "video/mp4", 1234);
+        assert_eq!(v["video"]["media"], "urn:li:digitalmediaAsset:D4");
+        assert_eq!(v["video"]["trackingId"], "urn:li:digitalmediaAsset:D4");
+        let stream = &v["video"]["progressiveStreams"][0];
+        assert_eq!((stream["mediaType"].as_str(), stream["size"].as_i64()), (Some("video/mp4"), Some(1234)));
+        assert!(stream["streamingLocations"][0]["url"].as_str().unwrap().starts_with("blob:https://www.linkedin.com/"));
+        assert_eq!(v["video"]["thumbnail"]["artifacts"][0]["width"], 0);
+    }
+
+    #[test]
+    fn a_chat_made_here_becomes_the_conversation_its_first_message_made() {
+        let li = account();
+        li.inbox.set_profile(&Inbox::user_id(NET, "ACoAAada"), "Ada Lovelace", "");
+        let room = li.draft_room(&["ACoAAada".into()], "", true).unwrap();
+        assert_eq!(li.inbox.portal(&room).unwrap().2, "new:ACoAAada");
+        let name: String = li.inbox.db().query_row("SELECT name FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+        assert_eq!(name, "Ada Lovelace");
+        assert_eq!(draft_portal(&["b".into(), "a".into(), "b".into()]), "new:a,b");
+        assert_eq!(draft_ids("new:a,b"), Some(vec!["a".to_string(), "b".to_string()]));
+        assert!(draft_ids("urn:li:msg_conversation:(x,y)").is_none());
+        // Its conversation comes in (realtime or sync): the same room, now with LinkedIn's ID.
+        let got = li.apply_conversation(&conv("2-new", json!({})), true).unwrap();
+        assert_eq!(got, room);
+        assert_eq!(li.inbox.portal(&room).unwrap().2, urn::conversation(ME, "2-new"));
+        // A group made here, answered by the send first.
+        let group = li.draft_room(&["ACoAAada".into(), "ACoAAbob".into()], "Team", false).unwrap();
+        li.draft_made(&group, "new:ACoAAada,ACoAAbob", &urn::conversation(ME, "2-grp"));
+        assert_eq!(li.inbox.portal(&group).unwrap().2, urn::conversation(ME, "2-grp"));
+        let members: i64 = li.inbox.db().query_row("SELECT COUNT(*) FROM member WHERE room_id=?", [&group], |r| r.get(0)).unwrap();
+        assert!(members >= 2);
     }
 
     #[test]

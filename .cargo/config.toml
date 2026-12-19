@@ -4,3 +4,7 @@
 # SQLCipher's crypto: the engine's own provider (rust/omnicore/src/at_rest/sqlcipher.rs) instead
 # of OpenSSL. Without it the build stops (OpenSSL's headers are missing): never a silent change.
 LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=mosaik_sqlcipher_provider"
+# whisper.cpp (local speech to text) built for any AVX2 processor, not only the machine that builds
+# it: built "native" on a newer CPU (a CI machine, a cache from one) it stops on others with an
+# illegal instruction. ggml then targets AVX, AVX2, FMA and F16C.
+GGML_NATIVE = "OFF"

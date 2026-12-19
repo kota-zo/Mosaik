@@ -20,7 +20,10 @@
 //! - Or, without a QR code, pairing with the phone's Google account (gaia.rs): the same
 //!   requests then go to the `clients6.google.com` host with the Google session's cookies.
 
+mod errors;
 mod gaia;
+mod media;
+mod msg;
 mod pblite;
 
 use std::collections::{BTreeMap, HashMap};
@@ -60,8 +63,13 @@ const LIST_CONVERSATIONS: u64 = 1;
 const LIST_MESSAGES: u64 = 2;
 const SEND_MESSAGE: u64 = 3;
 const MESSAGE_READ: u64 = 10;
+const TYPING_UPDATES: u64 = 12;
 const GET_UPDATES: u64 = 16;
 const ACK_BROWSER_PRESENCE: u64 = 17;
+const DELETE_MESSAGE: u64 = 23;
+const SEND_REACTION: u64 = 38;
+const UPDATE_CONVERSATION: u64 = 15;
+const GET_CONVERSATION: u64 = 43;
 // Routes of what comes from the relay.
 const ROUTE_DATA: i64 = 19;
 const ROUTE_PAIR: i64 = 14;
@@ -70,6 +78,71 @@ const BUGLE_MESSAGE: i64 = 2;
 const BUGLE_ANNOTATION: i64 = 16;
 /// Conversation types: only RCS chats come here.
 const TYPE_RCS: u64 = 2;
+/// Conversation statuses that are not chats to show (deleted, spam, blocked, trash).
+const HIDDEN_STATUSES: [u64; 4] = [3, 5, 6, 8];
+/// Conversation statuses: in the inbox, archived, archived and kept so ("Keep archived").
+const STATUS_ACTIVE: u64 = 1;
+const STATUS_ARCHIVED: u64 = 2;
+const STATUS_KEEP_ARCHIVED: u64 = 4;
+/// Folders of ListConversations: the inbox, the archive.
+const FOLDER_INBOX: u64 = 1;
+const FOLDER_ARCHIVE: u64 = 2;
+/// Actions of UpdateConversation that mute or unmute a conversation.
+const ACTION_MUTE: u64 = 5;
+const ACTION_UNMUTE: u64 = 6;
+
+/// Whether a conversation's status says it is archived on the phone (None: a status that
+/// says neither, such as deleted or spam).
+pub(crate) fn status_archived(status: u64) -> Option<bool> {
+    match status {
+        STATUS_ARCHIVED | STATUS_KEEP_ARCHIVED => Some(true),
+        STATUS_ACTIVE => Some(false),
+        _ => None,
+    }
+}
+
+/// An UpdateConversation request that archives a conversation or brings it back to the inbox:
+/// its update (1: the conversation 1 and its new status 12), the conversation again in 3.
+pub(crate) fn archive_request(conv: &str, on: bool) -> Vec<u8> {
+    let mut data = vec![];
+    pb::bytes(&mut data, 1, conv.as_bytes());
+    pb::num(&mut data, 12, if on { STATUS_ARCHIVED } else { STATUS_ACTIVE });
+    let mut req = vec![];
+    pb::bytes(&mut req, 1, &data);
+    pb::bytes(&mut req, 3, conv.as_bytes());
+    req
+}
+
+/// An UpdateConversation request that mutes or unmutes a conversation: the action (2), the
+/// conversation (3), and the conversation again in its data (6).
+pub(crate) fn mute_request(conv: &str, on: bool) -> Vec<u8> {
+    let mut data = vec![];
+    pb::bytes(&mut data, 1, conv.as_bytes());
+    let mut req = vec![];
+    pb::num(&mut req, 2, if on { ACTION_MUTE } else { ACTION_UNMUTE });
+    pb::bytes(&mut req, 3, conv.as_bytes());
+    pb::bytes(&mut req, 6, &data);
+    req
+}
+
+/// How a mute set here goes to the phone: on for good, off, or not at all for a mute with an
+/// end (Google Messages has none: the phone would stay muted after it ended here).
+pub(crate) fn mute_for_phone(until: i64) -> Option<bool> {
+    match until {
+        0 => Some(false),
+        u if u < 0 => Some(true),
+        _ => None,
+    }
+}
+
+/// A conversation's ID: newer phones leave it out of item 1 and give it in item 31.
+fn conversation_id(c: &Msg) -> String {
+    Some(c.str(1)).filter(|i| !i.is_empty()).unwrap_or_else(|| c.msg(31).str(1))
+}
+
+/// Answers of SendMessage: sent, or refused for a moment (worth trying again).
+const SEND_OK: u64 = 1;
+const SEND_RETRY: [u64; 2] = [2, 3];
 
 type R<T> = Result<T, EngineError>;
 
@@ -265,6 +338,40 @@ pub enum PairEvent {
     Failed(String),
 }
 
+/// A conversation, as sending to it and reading its events need it.
+#[derive(Clone, Debug, Default)]
+struct Conv {
+    group: bool,
+    /// Our participant ID in it (the one that sends) and its SIM payload.
+    mine: String,
+    sim: Vec<u8>,
+    /// The others: (participant ID, phone number).
+    people: Vec<(String, String)>,
+}
+
+impl Conv {
+    /// The participant of a phone number (typing events name people by number).
+    fn participant_of(&self, number: &str) -> Option<&str> {
+        let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+        let n = digits(number);
+        self.people.iter().find(|(_, num)| *num == number || (!n.is_empty() && digits(num) == n)).map(|(p, _)| p.as_str())
+    }
+
+    /// The one other person's number of a one-to-one chat (its identity across conversation
+    /// IDs: Google gives a chat a new ID when it moves, from SMS to RCS for one).
+    fn other_phone(&self) -> Option<&str> {
+        if self.group {
+            return None;
+        }
+        let mut numbers: Vec<&str> = self.people.iter().map(|(_, n)| n.as_str()).filter(|n| !n.is_empty()).collect();
+        numbers.dedup();
+        match numbers.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     auth: Option<Auth>,
@@ -273,8 +380,8 @@ struct State {
     live: bool,
     /// Our sends waiting for their echo: tmp ID → event ID.
     sending: HashMap<String, String>,
-    /// Conversations: ID → (is group, our participant ID for sending, its SIM payload).
-    convs: HashMap<String, (bool, String, Vec<u8>)>,
+    /// Conversations: ID → what sending and reading them needs.
+    convs: HashMap<String, Conv>,
     /// Messages of the long poll still to take as old (the relay replays what this computer
     /// hadn't acknowledged when it connects, and says how many first): no notification.
     replayed: u32,
@@ -518,8 +625,12 @@ impl Gm {
         const KEEP: i64 = 300_000_000;
         let answer = match self.rpc(gaia::ACTION_INIT, Some(hs.init_request(&bd)), true, gaia::GAIA_2, None, Some(KEEP), Some(Duration::from_secs(20))).await {
             Ok(a) => a.unwrap_or_default(),
-            Err(_) => {
+            Err(e) => {
                 self.cancel_google_pair(&hs).await;
+                // Google itself may have refused this account (error 49 and the like): said as is.
+                if errors::is_refusal(&e.to_string()) {
+                    return Err(e);
+                }
                 return Err(err("The phone didn't answer. Open Google Messages on it, check it's online, and try again."));
             }
         };
@@ -610,6 +721,11 @@ impl Gm {
         };
         let body = gaia::sign_in_body(&uuid(), &device, &spki, config_pl());
         let (status, resp) = self.post("Registration/SignInGaia", body.to_string().into_bytes(), PBLITE).await?;
+        // A refusal Google explains (an account that can't pair, a security check it wants)
+        // comes first: it is a 403 too, and signing in again wouldn't help.
+        if let Some(text) = errors::pairing_refusal(&resp) {
+            return Err(err(text));
+        }
         if status == 401 || status == 403 {
             return Err(err("Google didn't accept this session: sign in to the Google account again."));
         }
@@ -978,6 +1094,9 @@ impl Gm {
         for m in u.msg(3).all(2) {
             self.message_in(m, !old);
         }
+        if !old && !u.bytes(4).is_empty() {
+            self.typing_in(u.bytes(4));
+        }
         // The phone asks whether this computer is still there: it answers, as the web
         // client does (or the phone stops sending it updates).
         if u.0.iter().any(|(f, _)| *f == 7) && !old {
@@ -1051,6 +1170,9 @@ impl Gm {
         let (status, body) = self.post("Messaging/SendMessage", w.done().to_string().into_bytes(), PBLITE).await?;
         if status != 200 {
             self.0.waiters.lock().unwrap().remove(&request_id);
+            if let Some(text) = errors::pairing_refusal(&body) {
+                return Err(err(text));
+            }
             return Err(err(format!("Google Messages answered {status}: {}", String::from_utf8_lossy(&body).chars().take(200).collect::<String>())));
         }
         let Some(rx) = rx else { return Ok(None) };
@@ -1075,10 +1197,14 @@ impl Gm {
         let first = !std::mem::replace(&mut self.lock().listed, true);
         let mut req = vec![];
         pb::num(&mut req, 2, 50);
-        pb::num(&mut req, 4, 1); // INBOX
+        pb::num(&mut req, 4, FOLDER_INBOX);
         let b = self.request(LIST_CONVERSATIONS, Some(req), if first { BUGLE_ANNOTATION } else { BUGLE_MESSAGE }, None, true, true).await?.unwrap_or_default();
         let resp = Msg::parse(&b);
         let ids: Vec<String> = resp.all(2).into_iter().filter_map(|c| self.conversation_in(c)).collect();
+        // The phone's archive: the chats known here that were archived there meanwhile.
+        if let Err(e) = self.list_archived().await {
+            log::info!("google messages archive: {e}");
+        }
         for id in ids.into_iter().take(30) {
             if let Err(e) = self.list_messages(&id).await {
                 log::info!("google messages history: {e}");
@@ -1087,11 +1213,42 @@ impl Gm {
         Ok(())
     }
 
+    /// The phone's archived chats: those that have a chat here take their status (archived);
+    /// the others are not made here (their messages were never read).
+    async fn list_archived(&self) -> R<()> {
+        let mut req = vec![];
+        pb::num(&mut req, 2, 50);
+        pb::num(&mut req, 4, FOLDER_ARCHIVE);
+        let b = self.request(LIST_CONVERSATIONS, Some(req), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        for c in Msg::parse(&b).all(2) {
+            if self.room(&conversation_id(&Msg::parse(c))).is_some() {
+                self.conversation_in(c);
+            }
+        }
+        Ok(())
+    }
+
+    /// Archives a chat on the phone, or brings it back to its inbox.
+    pub async fn set_archived(&self, conv: &str, on: bool) -> R<()> {
+        let b = self.request(UPDATE_CONVERSATION, Some(archive_request(conv, on)), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        if Msg::parse(&b).num(1) == 0 {
+            return Err(err("The phone couldn't archive it."));
+        }
+        Ok(())
+    }
+
+    /// Mutes a chat's notifications on the phone, or turns them back on.
+    pub async fn set_muted(&self, conv: &str, on: bool) -> R<()> {
+        let b = self.request(UPDATE_CONVERSATION, Some(mute_request(conv, on)), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        if Msg::parse(&b).num(1) == 0 {
+            return Err(err("The phone couldn't mute it."));
+        }
+        Ok(())
+    }
+
     /// A chat's latest messages.
     pub async fn list_messages(&self, conv: &str) -> R<()> {
-        let mut req = vec![];
-        pb::bytes(&mut req, 2, conv.as_bytes());
-        pb::num(&mut req, 3, 25);
+        let req = list_messages_request(conv, 25, None);
         let b = self.request(LIST_MESSAGES, Some(req), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
         let list = Msg::parse(&b);
         for m in list.all(2) {
@@ -1102,47 +1259,272 @@ impl Gm {
 
     /// Sends a text (its event shown pending here; the phone's echo confirms it).
     pub async fn send_text(&self, event: &str, conv: &str, text: &str, reply_to: Option<String>) -> R<()> {
-        let tmp = format!("tmp_{}", now_ms() % 1_000_000_000_000);
-        let (participant, sim) = self.lock().convs.get(conv).map(|c| (c.1.clone(), c.2.clone())).unwrap_or_default();
-        self.lock().sending.insert(tmp.clone(), event.to_string());
         let mut content = vec![];
         pb::bytes(&mut content, 1, text.as_bytes());
         let mut info = vec![];
         pb::bytes(&mut info, 2, &content);
-        let mut payload = vec![];
-        pb::bytes(&mut payload, 1, tmp.as_bytes());
-        pb::bytes(&mut payload, 7, conv.as_bytes());
-        if !participant.is_empty() {
-            pb::bytes(&mut payload, 9, participant.as_bytes());
+        self.send_parts(event, conv, vec![info], reply_to).await
+    }
+
+    /// Sends a photo, video, audio or file (put up encrypted first), its caption in the same
+    /// message as the web client does.
+    pub async fn send_media(&self, event: &str, conv: &str, data: Vec<u8>, name: &str, mime: &str, caption: &str, reply_to: Option<String>) -> R<()> {
+        let content = self.upload(&data, name, mime).await?;
+        let mut info = vec![];
+        pb::bytes(&mut info, 3, &content);
+        let mut parts = vec![info];
+        if !caption.is_empty() {
+            let mut c = vec![];
+            pb::bytes(&mut c, 1, caption.as_bytes());
+            let mut t = vec![];
+            pb::bytes(&mut t, 2, &c);
+            parts.push(t);
         }
-        pb::bytes(&mut payload, 10, &info);
-        pb::bytes(&mut payload, 12, tmp.as_bytes());
+        self.send_parts(event, conv, parts, reply_to).await
+    }
+
+    /// Sends a message of these parts (MessageInfo). A refusal the phone says is passing is
+    /// tried again a few times (after 3, 8 and 20 s), as the web client does.
+    async fn send_parts(&self, event: &str, conv: &str, parts: Vec<Vec<u8>>, reply_to: Option<String>) -> R<()> {
+        let tmp = format!("tmp_{}", now_ms() % 1_000_000_000_000);
+        let c = self.conv(conv);
+        self.lock().sending.insert(tmp.clone(), event.to_string());
+        let req = send_request(conv, &tmp, &c, &parts, reply_to.as_deref());
+        let mut tries = [3u64, 8, 20].into_iter();
+        let res = loop {
+            let b = self.request(SEND_MESSAGE, Some(req.clone()), BUGLE_MESSAGE, None, true, true).await;
+            let status = b.as_ref().ok().and_then(|b| b.as_ref()).map(|b| Msg::parse(b).num(3)).unwrap_or(0);
+            match b {
+                Ok(_) if status == SEND_OK => break Ok(()),
+                Ok(_) if SEND_RETRY.contains(&status) => match tries.next() {
+                    Some(wait) => tokio::time::sleep(Duration::from_secs(wait)).await,
+                    None => break Err(err("The phone couldn't send it.")),
+                },
+                Ok(_) => break Err(err("The phone couldn't send it.")),
+                Err(e) => break Err(e),
+            }
+        };
+        if res.is_err() {
+            self.lock().sending.remove(&tmp);
+        }
+        res
+    }
+
+    fn conv(&self, conv: &str) -> Conv {
+        self.lock().convs.get(conv).cloned().unwrap_or_default()
+    }
+
+    /// Puts a file up on Google's server, encrypted with a new key: its MediaContent.
+    async fn upload(&self, data: &[u8], name: &str, mime: &str) -> R<Vec<u8>> {
+        let mut key = vec![0u8; 32];
+        getrandom::getrandom(&mut key).map_err(err)?;
+        let sealed = media::encrypt(&key, data);
+        let (auth, mobile) = self.media_auth()?;
+        let size = sealed.len().to_string();
+        let up = |rb: reqwest::RequestBuilder| {
+            rb.header("sec-ch-ua", SEC_UA)
+                .header("x-goog-upload-header-content-length", &size)
+                .header("sec-ch-ua-mobile", "?1")
+                .header("user-agent", UA)
+                .header("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
+                .header("sec-ch-ua-platform", "\"Android\"")
+                .header("accept", "*/*")
+                .header("origin", "https://messages.google.com")
+                .header("sec-fetch-site", "cross-site")
+                .header("sec-fetch-mode", "cors")
+                .header("sec-fetch-dest", "empty")
+                .header("referer", "https://messages.google.com/")
+                .header("accept-language", crate::client_id::accept_language())
+        };
+        let r = up(self.0.http.post(media::UPLOAD_URL))
+            .header("x-goog-upload-protocol", "resumable")
+            .header("x-goog-upload-header-content-type", mime)
+            .header("x-goog-upload-command", "start")
+            .timeout(Duration::from_secs(30))
+            .body(media::upload_start_body(&auth, &mobile))
+            .send()
+            .await
+            .map_err(err)?;
+        let url = r.headers().get("x-goog-upload-url").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let (status, Some(url)) = (r.status().as_u16(), url) else { return Err(err("Google didn't take the file.")) };
+        if status != 200 {
+            return Err(err(format!("upload start answered {status}")));
+        }
+        let r = up(self.0.http.post(url))
+            .header("x-goog-upload-command", "upload, finalize")
+            .header("x-goog-upload-offset", "0")
+            .header("x-goog-upload-header-content-type", mime)
+            .timeout(Duration::from_secs(300))
+            .body(sealed)
+            .send()
+            .await
+            .map_err(err)?;
+        let status = r.status().as_u16();
+        let body = r.bytes().await.map_err(err)?;
+        if status != 200 {
+            return Err(err(format!("upload answered {status}")));
+        }
+        let id = media::uploaded_id(&body).ok_or_else(|| err("Google didn't take the file."))?;
+        Ok(media::content(&id, &key, name, data.len(), mime))
+    }
+
+    /// The auth message and the phone's device, as the upload server takes them (protobuf).
+    fn media_auth(&self) -> R<(Vec<u8>, Vec<u8>)> {
+        let s = self.lock();
+        let a = s.auth.as_ref().filter(|a| a.signed_in()).ok_or_else(|| err("Google Messages isn't paired"))?;
+        let mut auth = vec![];
+        pb::bytes(&mut auth, 1, uuid().as_bytes());
+        if a.google() {
+            pb::bytes(&mut auth, 3, gaia::NETWORK.as_bytes());
+        }
+        pb::bytes(&mut auth, 6, &a.token);
+        config_pb(&mut auth);
+        let m = a.mobile.clone().unwrap_or_default();
+        let mut mobile = vec![];
+        pb::num(&mut mobile, 1, m.user_id as u64);
+        pb::bytes(&mut mobile, 2, m.source_id.as_bytes());
+        pb::bytes(&mut mobile, 3, m.network.as_bytes());
+        Ok((auth, mobile))
+    }
+
+    /// Downloads a message's file (its source as message_in kept it) and opens it.
+    pub async fn download(&self, source: &Value) -> R<Vec<u8>> {
+        let id = source["id"].as_str().unwrap_or_default();
+        let key = source["key"].as_str().and_then(|k| B64.decode(k).ok()).unwrap_or_default();
+        let (auth, _) = self.media_auth()?;
+        let r = self
+            .0
+            .http
+            .get(media::UPLOAD_URL)
+            .header("x-goog-download-metadata", media::download_metadata(id, &auth))
+            .header("sec-ch-ua", SEC_UA)
+            .header("sec-ch-ua-mobile", "?1")
+            .header("user-agent", UA)
+            .header("sec-ch-ua-platform", "\"Android\"")
+            .header("accept", "*/*")
+            .header("origin", "https://messages.google.com")
+            .header("sec-fetch-site", "cross-site")
+            .header("sec-fetch-mode", "cors")
+            .header("sec-fetch-dest", "empty")
+            .header("referer", "https://messages.google.com/")
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(err)?;
+        let status = r.status().as_u16();
+        let body = r.bytes().await.map_err(err)?;
+        if !(200..300).contains(&status) {
+            return Err(err(format!("download answered {status}")));
+        }
+        media::decrypt(&key, &body).ok_or_else(|| err("The file couldn't be opened."))
+    }
+
+    /// Reacts to a message (`emoji` empty: takes back `old`), as the phone sends reactions.
+    pub async fn react(&self, conv: &str, message_id: &str, emoji: &str, old: &str) -> R<()> {
+        // Add, switch from another one, or remove.
+        let (action, key) = match (emoji.is_empty(), old.is_empty()) {
+            (true, _) => (2, old),
+            (false, true) => (1, emoji),
+            (false, false) => (3, emoji),
+        };
         let mut req = vec![];
-        pb::bytes(&mut req, 2, conv.as_bytes());
-        pb::bytes(&mut req, 3, &payload);
-        // The SIM the chat goes through (a phone with two SIMs sends with the chat's own).
+        pb::bytes(&mut req, 1, message_id.as_bytes());
+        pb::bytes(&mut req, 2, &msg::reaction_data(key));
+        pb::num(&mut req, 3, action);
+        let sim = self.conv(conv).sim;
         if !sim.is_empty() {
             pb::bytes(&mut req, 4, &sim);
         }
-        pb::bytes(&mut req, 5, tmp.as_bytes());
-        if let Some(r) = reply_to.filter(|r| !r.is_empty()) {
-            let mut rp = vec![];
-            pb::bytes(&mut rp, 1, r.as_bytes());
-            pb::bytes(&mut req, 8, &rp);
+        let b = self.request(SEND_REACTION, Some(req), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        if Msg::parse(&b).num(1) == 0 {
+            return Err(err("The phone couldn't react to it."));
         }
-        let b = self.request(SEND_MESSAGE, Some(req), BUGLE_MESSAGE, None, true, true).await;
-        let status = b.as_ref().ok().and_then(|b| b.as_ref()).map(|b| Msg::parse(b).num(3)).unwrap_or(0);
-        match b {
-            Ok(_) if status == 1 => Ok(()),
-            Ok(_) => {
-                self.lock().sending.remove(&tmp);
-                Err(err("The phone couldn't send it."))
-            }
-            Err(e) => {
-                self.lock().sending.remove(&tmp);
-                Err(e)
-            }
+        Ok(())
+    }
+
+    /// Deletes a message on the phone (Google Messages deletes for the user only).
+    pub async fn delete_message(&self, message_id: &str) -> R<()> {
+        let mut req = vec![];
+        pb::bytes(&mut req, 2, message_id.as_bytes());
+        let b = self.request(DELETE_MESSAGE, Some(req), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        if Msg::parse(&b).num(2) == 0 {
+            return Err(err("The phone couldn't delete it."));
         }
+        Ok(())
+    }
+
+    /// Tells the chat the user is typing (or stopped).
+    pub async fn typing(&self, conv: &str, on: bool) {
+        let mut data = vec![];
+        pb::bytes(&mut data, 1, conv.as_bytes());
+        pb::num(&mut data, 3, on as u64);
+        let mut req = vec![];
+        pb::bytes(&mut req, 2, &data);
+        let sim = self.conv(conv).sim;
+        if !sim.is_empty() {
+            pb::bytes(&mut req, 3, &sim);
+        }
+        if let Err(e) = self.request(TYPING_UPDATES, Some(req), BUGLE_MESSAGE, None, true, false).await {
+            log::info!("google messages typing: {e}");
+        }
+    }
+
+    /// Someone typing (or stopped): named by their number, found among the chat's people.
+    fn typing_in(&self, b: &[u8]) {
+        let t = Msg::parse(b).msg(2);
+        let conv = t.str(1);
+        let number = t.msg(2).str(2);
+        let Some(room) = self.room(&conv) else { return };
+        let Some(pid) = self.conv(&conv).participant_of(&number).map(str::to_string) else { return };
+        let timeout = if t.num(3) == 1 { 15_000 } else { 0 };
+        self.0.inbox.emit("typing", &room, "", NET, Some(json!({ "user_id": Inbox::user_id(NET, &pid), "timeout_ms": timeout, "type": "text" })));
+    }
+
+    /// Scrolled up to the oldest message here: the page before it, in the background (one at
+    /// a time per chat; the phone's cursor kept until there is no more).
+    pub fn want_older(&self, room: &str, conv: &str) {
+        static BUSY: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+        let busy = BUSY.get_or_init(Default::default);
+        let key = format!("rcs.older.{room}");
+        if self.0.inbox.setting(&key).is_some_and(|c| c == "end") || !self.paired() || !busy.lock().unwrap_or_else(|e| e.into_inner()).insert(room.to_string()) {
+            return;
+        }
+        let (me, room, conv) = (self.clone(), room.to_string(), conv.to_string());
+        tokio::spawn(async move {
+            if let Err(e) = me.load_older(&room, &conv, &key).await {
+                log::info!("google messages older messages: {e}");
+            }
+            busy.lock().unwrap_or_else(|e| e.into_inner()).remove(&room);
+        });
+    }
+
+    async fn load_older(&self, room: &str, conv: &str, key: &str) -> R<()> {
+        // The cursor: the phone's last one, or the oldest message here.
+        let saved = self.0.inbox.setting(key).and_then(|c| serde_json::from_str::<(String, i64)>(&c).ok());
+        let cursor = match saved {
+            Some(c) => c,
+            None => self
+                .0
+                .inbox
+                .db()
+                .query_row(
+                    "SELECT m.remote_id, e.ts FROM rs_message m JOIN event e ON e.event_id=m.event_id WHERE m.room_id=? AND m.remote_id NOT LIKE '%/%' AND m.remote_id NOT LIKE 'pending-%' ORDER BY e.ts LIMIT 1",
+                    [room],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? * 1000)),
+                )
+                .map_err(|_| err("no message here yet"))?,
+        };
+        let req = list_messages_request(conv, 25, Some(&cursor));
+        let b = self.request(LIST_MESSAGES, Some(req), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        let list = Msg::parse(&b);
+        let msgs = list.all(2);
+        for m in &msgs {
+            self.message_in(m, false);
+        }
+        let next = list.msg(5);
+        let value = if msgs.is_empty() || next.str(1).is_empty() { "end".to_string() } else { json!([next.str(1), next.num(2) as i64]).to_string() };
+        self.0.inbox.set_setting(key, &value);
+        Ok(())
     }
 
     /// Marks a chat read up to a message (the phone sends the read receipt, as RCS does).
@@ -1171,80 +1553,363 @@ impl Gm {
         if c.num(22) != TYPE_RCS {
             return None;
         }
-        // Newer phones leave the chat's ID out of item 1 and give it in item 31.
-        let id = Some(c.str(1)).filter(|i| !i.is_empty()).unwrap_or_else(|| c.msg(31).str(1));
+        let id = conversation_id(&c);
         if id.is_empty() {
             return None;
         }
         let group = c.num(10) != 0;
-        let name = c.str(2);
-        let (room, _) = self.0.inbox.room_for(NET, LOGIN, &id, !group, &name);
-        if !name.is_empty() {
-            self.0.inbox.set_room_field(&room, "name", &name);
-        }
-        let mut mine = c.str(11);
-        let mut sim = Vec::new();
+        let mut conv = Conv { group, mine: c.str(11), ..Default::default() };
+        let mut names = vec![];
         for p in c.all(20) {
             let p = Msg::parse(p);
             let pid = p.msg(1).str(3);
             if p.num(6) != 0 {
                 // Ours: the participant that sends, and its SIM.
-                if mine.is_empty() || mine == pid {
-                    mine = pid;
-                    sim = p.bytes(7).to_vec();
+                if conv.mine.is_empty() || conv.mine == pid {
+                    conv.mine = pid;
+                    conv.sim = p.bytes(7).to_vec();
                 }
                 continue;
             }
-            let shown = Some(p.str(3)).filter(|n| !n.is_empty()).or_else(|| Some(p.str(2)).filter(|n| !n.is_empty())).unwrap_or_else(|| p.msg(1).str(2));
-            if !pid.is_empty() {
-                self.0.inbox.set_member(&room, &Inbox::user_id(NET, &pid), &shown, "");
+            let number = p.msg(1).str(2);
+            let shown = Some(p.str(3)).filter(|n| !n.is_empty()).or_else(|| Some(p.str(2)).filter(|n| !n.is_empty())).unwrap_or_else(|| number.clone());
+            // Hidden participants (an old number of a contact) are not the chat's people.
+            if !pid.is_empty() && (p.num(8) != 0 || group) {
+                conv.people.push((pid.clone(), number));
+                names.push((pid, shown));
             }
         }
-        self.lock().convs.insert(id.clone(), (group, mine, sim));
         let last_us = c.num(5) as i64;
+        let status = c.num(12);
+        let known = self.room(&id);
+        // A chat deleted, in spam or blocked on the phone: not one to show (or create) here.
+        if known.is_none() && HIDDEN_STATUSES.contains(&status) {
+            return None;
+        }
+        // One chat per person: a one-to-one chat that moved to a new ID takes its chat here
+        // along, and an older ID of a person whose newer chat is here isn't shown again.
+        if known.is_none()
+            && let Some(phone) = conv.other_phone()
+            && !self.dedup_dm(&id, phone, last_us)
+        {
+            return None;
+        }
+        if let Some(phone) = conv.other_phone() {
+            self.note_dm(&id, phone, last_us);
+        }
+        let name = c.str(2);
+        let (room, _) = self.0.inbox.room_for(NET, LOGIN, &id, !group, &name);
+        if !name.is_empty() {
+            self.0.inbox.set_room_field(&room, "name", &name);
+        }
+        for (pid, shown) in names {
+            self.0.inbox.set_member(&room, &Inbox::user_id(NET, &pid), &shown, "");
+        }
+        self.lock().convs.insert(id.clone(), conv);
         if last_us > 0 {
             self.0.inbox.server_bump(&room, last_us / 1000, false, false);
+        }
+        // Archived on the phone, or back in its inbox (as a list: only a change is applied,
+        // so what was set here alone stays).
+        if let Some(archived) = status_archived(status) {
+            self.0.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { archived: Some(archived), ..Default::default() }, false);
         }
         Some(id)
     }
 
-    /// A message: shown in its chat (a send of ours confirmed by its echo).
-    fn message_in(&self, b: &[u8], live: bool) {
-        let m = Msg::parse(b);
-        // Newer phones leave items 1 and 7 out: the IDs are then in items 24 and 23.
-        let id = Some(m.str(1)).filter(|i| !i.is_empty()).unwrap_or_else(|| m.msg(24).str(1));
-        let conv = Some(m.str(7)).filter(|i| !i.is_empty()).unwrap_or_else(|| m.msg(23).str(1));
-        let Some(room) = self.room(&conv) else { return };
-        let status = m.msg(4).num(2);
-        // Tombstones (joined, renamed, protocol changes…): not shown.
-        if status >= 200 {
-            return;
-        }
-        let mine = status < 100;
-        let text: Vec<String> = m.all(10).into_iter().map(|i| Msg::parse(i).msg(2).str(1)).filter(|t| !t.is_empty()).collect();
-        let has_media = m.all(10).into_iter().any(|i| !Msg::parse(i).msg(3).0.is_empty());
-        let body = if text.is_empty() && has_media { "Photo or file: open Google Messages to see it".to_string() } else { text.join("\n") };
-        if body.is_empty() {
-            return;
-        }
-        let tmp = m.str(12);
-        if mine && let Some(ev) = self.lock().sending.remove(&tmp) {
-            self.0.inbox.sent(&ev, Some(&id), None);
-            return;
-        }
-        let ts = (m.num(5) as i64 / 1000).max(1);
-        let sender = if mine { String::new() } else { m.str(9) };
-        self.0.inbox.add_message(NET, NewMessage {
-            room: &room,
-            remote_id: &id,
-            remote_sender: &sender,
-            mine,
-            ts,
-            content: json!({ "msgtype": "m.text", "body": body }),
-            status: "sent",
-            live: live && !mine,
-        });
+    /// The one-to-one chats known here: phone number → (conversation ID, its last message, µs).
+    fn dms(&self) -> HashMap<String, (String, i64)> {
+        self.0.inbox.setting("rcs.dms").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
+
+    fn set_dms(&self, dms: &HashMap<String, (String, i64)>) {
+        self.0.inbox.set_setting("rcs.dms", &serde_json::to_string(dms).unwrap_or_default());
+    }
+
+    /// Keeps a one-to-one chat's latest message time (the newer of two IDs for a person wins).
+    fn note_dm(&self, conv: &str, phone: &str, last_us: i64) {
+        let mut dms = self.dms();
+        let changed = match dms.get_mut(phone) {
+            None => {
+                dms.insert(phone.to_string(), (conv.to_string(), last_us));
+                true
+            }
+            Some(e) if e.0 == conv && last_us > e.1 => {
+                e.1 = last_us;
+                true
+            }
+            Some(_) => false,
+        };
+        if changed {
+            self.set_dms(&dms);
+        }
+    }
+
+    /// A one-to-one chat seen under a conversation ID that has no chat here yet: when the same
+    /// person's chat is here under another ID, it moves to the new one (its messages with it)
+    /// if the new one is more recent; an older ID is not shown (false).
+    fn dedup_dm(&self, conv: &str, phone: &str, last_us: i64) -> bool {
+        let mut dms = self.dms();
+        // This ID was another number's: that number's chat lost it.
+        dms.retain(|p, (c, _)| c != conv || p == phone);
+        let decision = match dms.get(phone).cloned() {
+            None => true,
+            Some((old, _)) if old == conv => true,
+            Some((old, old_us)) if last_us > old_us => {
+                let moved = self
+                    .0
+                    .inbox
+                    .db()
+                    .execute("UPDATE room SET portal_id=? WHERE network=? AND login_id=? AND portal_id=?", rusqlite::params![conv, NET, LOGIN, old])
+                    .unwrap_or(0);
+                if moved > 0 {
+                    log::info!("google messages: a one-to-one chat moved to a new conversation ID");
+                    let conv_info = self.lock().convs.remove(&old);
+                    if let Some(c) = conv_info {
+                        self.lock().convs.insert(conv.to_string(), c);
+                    }
+                }
+                true
+            }
+            Some(_) => false,
+        };
+        if decision {
+            dms.insert(phone.to_string(), (conv.to_string(), last_us));
+        }
+        self.set_dms(&dms);
+        decision
+    }
+
+    /// Asks the phone for one conversation (a message came for a chat not seen yet).
+    async fn get_conversation(&self, conv: &str) -> R<Option<String>> {
+        let mut req = vec![];
+        pb::bytes(&mut req, 1, conv.as_bytes());
+        let b = self.request(GET_CONVERSATION, Some(req), BUGLE_MESSAGE, None, true, true).await?.unwrap_or_default();
+        let c = Msg::parse(&b).bytes(1).to_vec();
+        Ok(if c.is_empty() { None } else { self.conversation_in(&c) })
+    }
+
+    /// A message: shown in its chat (a send of ours confirmed by its echo), or the changes
+    /// to one shown already (its status, reactions, a file now downloaded, deleted). A message
+    /// for a chat not seen yet fetches that chat first (`live`: as it comes, not history).
+    fn message_in(&self, b: &[u8], live: bool) {
+        let m = msg::Message::parse(b);
+        if m.id.is_empty() || m.conv.is_empty() {
+            return;
+        }
+        if self.room(&m.conv).is_none() {
+            if live && !m.deleted() && !m.tombstone() {
+                let (me, b) = (self.clone(), b.to_vec());
+                tokio::spawn(async move {
+                    match me.get_conversation(&m.conv).await {
+                        Ok(Some(_)) => me.message_in_room(&b, live),
+                        Ok(None) => {}
+                        Err(e) => log::info!("google messages: chat of a new message: {e}"),
+                    }
+                });
+            }
+            return;
+        }
+        self.message_in_room(b, live);
+    }
+
+    fn message_in_room(&self, b: &[u8], live: bool) {
+        let m = msg::Message::parse(b);
+        let Some(room) = self.room(&m.conv) else { return };
+        let conv = self.lock().convs.get(&m.conv).cloned().unwrap_or_default();
+        if m.deleted() {
+            self.0.inbox.redact(&room, &m.id);
+            for p in m.media().into_iter().skip(1) {
+                self.0.inbox.redact(&room, &part_id(&m.id, &p.action_id));
+            }
+            return;
+        }
+        // Tombstones (joined, renamed, protocol changes…): not shown.
+        if m.tombstone() {
+            return;
+        }
+        let mine = m.mine();
+        if mine && let Some(ev) = self.lock().sending.remove(&m.tmp_id) {
+            self.0.inbox.sent(&ev, Some(&m.id), None);
+        }
+        let reply = Some(&m.reply_to).filter(|r| !r.is_empty()).and_then(|r| self.0.inbox.event_of(&room, r));
+        let ts = (m.ts_us / 1000).max(1);
+        let sender = if mine { String::new() } else { m.sender.clone() };
+        let contents = self.contents(&room, &m);
+        let existed = self.0.inbox.event_of(&room, &m.id).is_some();
+        for (i, (remote, mut content)) in contents.into_iter().enumerate() {
+            if self.0.inbox.event_of(&room, &remote).is_some() {
+                // A file the phone was still downloading is there now.
+                let ready = content.get(PENDING_MEDIA).is_none();
+                self.0.inbox.update_content(&room, &remote, |c| {
+                    if c.get(PENDING_MEDIA).is_some() && ready {
+                        let rel = c.get("m.relates_to").cloned();
+                        *c = content;
+                        if let Some(rel) = rel {
+                            c["m.relates_to"] = rel;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                });
+                continue;
+            }
+            if i == 0 && let Some(ev) = &reply {
+                content["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": ev } });
+            }
+            self.0.inbox.add_message(NET, NewMessage {
+                room: &room,
+                remote_id: &remote,
+                remote_sender: &sender,
+                mine,
+                ts,
+                content,
+                status: "sent",
+                live: live && !mine && !existed,
+            });
+        }
+        if mine {
+            match msg::outgoing(m.status) {
+                msg::Outgoing::Delivered => self.0.inbox.set_status(&room, &m.id, "delivered"),
+                msg::Outgoing::Read => self.0.inbox.set_status(&room, &m.id, "read"),
+                msg::Outgoing::Failed(why) => {
+                    if let Some(ev) = self.0.inbox.event_of(&room, &m.id) {
+                        self.0.inbox.sent(&ev, None, Some(why));
+                    }
+                }
+                msg::Outgoing::Sent | msg::Outgoing::Pending => {}
+            }
+        }
+        self.reactions_in(&room, &conv, &m, live);
+    }
+
+    /// What a message shows as: (its ID here, content), the first under the message's own ID;
+    /// a second photo or file of the same message under `<id>/<part>`.
+    fn contents(&self, room: &str, m: &msg::Message) -> Vec<(String, Value)> {
+        let text = m.text();
+        let media = m.media();
+        let mut out = vec![];
+        for (i, p) in media.iter().enumerate() {
+            let Some(md) = &p.media else { continue };
+            let caption = if i == 0 && media.len() == 1 { text.as_str() } else { "" };
+            let id = if i == 0 { m.id.clone() } else { part_id(&m.id, &p.action_id) };
+            out.push((id, self.media_content(room, md, caption)));
+        }
+        if media.len() > 1 && !text.is_empty() {
+            out.push((part_id(&m.id, "text"), json!({ "msgtype": "m.text", "body": text })));
+        }
+        if out.is_empty() && !text.is_empty() {
+            out.push((m.id.clone(), json!({ "msgtype": "m.text", "body": text })));
+        }
+        out
+    }
+
+    /// A photo, video or file: downloaded on first view (media_path), or, while the phone
+    /// hasn't put it up yet, a line saying so (filled in when it has).
+    fn media_content(&self, room: &str, md: &msg::Media, caption: &str) -> Value {
+        if !md.ready() {
+            let mut c = json!({ "msgtype": "m.notice", "body": WAITING_MEDIA, PENDING_MEDIA: true });
+            if !caption.is_empty() {
+                c["body"] = json!(format!("{WAITING_MEDIA}\n{caption}"));
+            }
+            return c;
+        }
+        let source = json!({ "type": "gm", "id": md.id, "key": B64.encode(&md.key), "mime": md.mime, "name": md.name });
+        let uri = self.0.inbox.media_later(room, &source);
+        let mut info = json!({ "mimetype": md.mime });
+        if md.size > 0 {
+            info["size"] = json!(md.size);
+        }
+        if md.w > 0 && md.h > 0 {
+            info["w"] = json!(md.w);
+            info["h"] = json!(md.h);
+        }
+        let mut c = json!({ "msgtype": md.msgtype(), "url": uri, "info": info, "body": md.name });
+        if !md.name.is_empty() {
+            c["filename"] = json!(md.name);
+        }
+        crate::inbox::set_caption(&mut c, caption);
+        c
+    }
+
+    /// A message's reactions as the phone has them now (all of them, each person's one).
+    fn reactions_in(&self, room: &str, conv: &Conv, m: &msg::Message, live: bool) {
+        let Some(target) = self.0.inbox.event_of(room, &m.id) else { return };
+        let mut senders = vec![];
+        for (emoji, who) in &m.reactions {
+            for pid in who {
+                let mine = !conv.mine.is_empty() && *pid == conv.mine;
+                let user = if mine { crate::inbox::ME.to_string() } else { Inbox::user_id(NET, pid) };
+                let had: Option<String> = self
+                    .0
+                    .inbox
+                    .db()
+                    .query_row("SELECT key FROM reaction WHERE target=? AND sender=?", rusqlite::params![target, user], |r| r.get(0))
+                    .ok();
+                if had.as_deref() != Some(emoji.as_str()) {
+                    if live {
+                        self.0.inbox.react(NET, room, &m.id, pid, mine, emoji, now_ms());
+                    } else {
+                        self.0.inbox.react_from_history(NET, room, &m.id, pid, mine, emoji, (m.ts_us / 1000).max(1));
+                    }
+                }
+                senders.push(user);
+            }
+        }
+        self.0.inbox.keep_reactions(room, &m.id, &senders);
+    }
+}
+
+/// Marks a message whose file the phone is still downloading (replaced once it has).
+const PENDING_MEDIA: &str = "com.mosaik.gm_pending";
+const WAITING_MEDIA: &str = "Waiting for the phone to download this file.";
+
+/// The ID here of a message's second photo or file (and its text, then).
+fn part_id(id: &str, part: &str) -> String {
+    format!("{id}/{part}")
+}
+
+/// A SendMessage request: the message's parts, from our participant, with the chat's SIM.
+fn send_request(conv: &str, tmp: &str, c: &Conv, parts: &[Vec<u8>], reply_to: Option<&str>) -> Vec<u8> {
+    let mut payload = vec![];
+    pb::bytes(&mut payload, 1, tmp.as_bytes());
+    pb::bytes(&mut payload, 7, conv.as_bytes());
+    if !c.mine.is_empty() {
+        pb::bytes(&mut payload, 9, c.mine.as_bytes());
+    }
+    for p in parts {
+        pb::bytes(&mut payload, 10, p);
+    }
+    pb::bytes(&mut payload, 12, tmp.as_bytes());
+    let mut req = vec![];
+    pb::bytes(&mut req, 2, conv.as_bytes());
+    pb::bytes(&mut req, 3, &payload);
+    // The SIM the chat goes through (a phone with two SIMs sends with the chat's own).
+    if !c.sim.is_empty() {
+        pb::bytes(&mut req, 4, &c.sim);
+    }
+    pb::bytes(&mut req, 5, tmp.as_bytes());
+    if let Some(r) = reply_to.filter(|r| !r.is_empty()) {
+        let mut rp = vec![];
+        pb::bytes(&mut rp, 1, r.as_bytes());
+        pb::bytes(&mut req, 8, &rp);
+    }
+    req
+}
+
+/// A ListMessages request: `count` messages, before a cursor (a message ID and its time, µs).
+fn list_messages_request(conv: &str, count: u64, cursor: Option<&(String, i64)>) -> Vec<u8> {
+    let mut req = vec![];
+    pb::bytes(&mut req, 2, conv.as_bytes());
+    pb::num(&mut req, 3, count);
+    if let Some((id, ts)) = cursor {
+        let mut c = vec![];
+        pb::bytes(&mut c, 1, id.as_bytes());
+        pb::num(&mut c, 2, *ts as u64);
+        pb::bytes(&mut req, 5, &c);
+    }
+    req
 }
 
 /// Splits the long poll's stream ("[[" then the messages, comma-separated, then "]]") into
@@ -1355,5 +2020,199 @@ mod tests {
         assert!(b.paired());
         assert!(b.secret().is_some());
         assert_eq!((b.aes, b.mobile, b.browser), (a.aes, a.mobile, a.browser));
+    }
+
+    struct Sink;
+    impl crate::inbox::ChangeListener for Sink {
+        fn on_change(&self, _: String) {}
+    }
+
+    fn gm(tag: &str) -> Gm {
+        let dir = std::env::temp_dir().join(format!("omni-gm-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Gm::new(Arc::new(Inbox::open(&dir, Arc::new(Sink)).unwrap()))
+    }
+
+    fn participant(pid: &str, number: &str, name: &str, me: bool) -> Vec<u8> {
+        let mut id = vec![];
+        pb::num(&mut id, 1, 1);
+        pb::bytes(&mut id, 2, number.as_bytes());
+        pb::bytes(&mut id, 3, pid.as_bytes());
+        let mut p = vec![];
+        pb::bytes(&mut p, 1, &id);
+        pb::bytes(&mut p, 3, name.as_bytes());
+        if me {
+            pb::num(&mut p, 6, 1);
+            pb::bytes(&mut p, 7, b"sim");
+        }
+        pb::num(&mut p, 8, 1);
+        p
+    }
+
+    fn conversation(id: &str, last_us: u64, other: (&str, &str)) -> Vec<u8> {
+        conversation_with_status(id, last_us, other, STATUS_ACTIVE)
+    }
+
+    fn conversation_with_status(id: &str, last_us: u64, other: (&str, &str), status: u64) -> Vec<u8> {
+        let mut c = vec![];
+        pb::bytes(&mut c, 1, id.as_bytes());
+        pb::bytes(&mut c, 2, b"Alice");
+        pb::num(&mut c, 5, last_us);
+        pb::bytes(&mut c, 11, b"me1");
+        pb::num(&mut c, 12, status);
+        pb::bytes(&mut c, 20, &participant("me1", "+15550000", "", true));
+        pb::bytes(&mut c, 20, &participant(other.0, other.1, "Alice", false));
+        pb::num(&mut c, 22, TYPE_RCS);
+        c
+    }
+
+    fn content_of(g: &Gm, room: &str, remote: &str) -> Value {
+        let ev = g.0.inbox.event_of(room, remote).expect("message stored");
+        let c: String = g.0.inbox.db().query_row("SELECT content FROM event WHERE event_id=?", [&ev], |r| r.get(0)).unwrap();
+        serde_json::from_str(&c).unwrap()
+    }
+
+    /// Archived on the phone (or kept archived) shows archived here, back in the inbox there
+    /// comes back here; what was archived here alone stays.
+    #[test]
+    fn the_phones_archive_both_ways() {
+        assert_eq!(status_archived(STATUS_ARCHIVED), Some(true));
+        assert_eq!(status_archived(STATUS_KEEP_ARCHIVED), Some(true));
+        assert_eq!(status_archived(STATUS_ACTIVE), Some(false));
+        assert_eq!(status_archived(3), None, "deleted says nothing of the archive");
+        let g = gm("archive");
+        let archived = |g: &Gm, conv: &str| -> bool {
+            let room = g.room(conv).unwrap();
+            let tags: String = g.0.inbox.db().query_row("SELECT tags FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+            tags.contains(crate::inbox::TAG_ARCHIVED)
+        };
+        g.conversation_in(&conversation("c1", 1_000, ("p2", "+15551234")));
+        assert!(!archived(&g, "c1"));
+        g.conversation_in(&conversation_with_status("c1", 1_100, ("p2", "+15551234"), STATUS_ARCHIVED));
+        assert!(archived(&g, "c1"), "archived on the phone");
+        g.conversation_in(&conversation_with_status("c1", 1_200, ("p2", "+15551234"), STATUS_ACTIVE));
+        assert!(!archived(&g, "c1"), "unarchived on the phone");
+        // Archived here only: the phone's list saying "inbox" again doesn't undo it.
+        let room = g.room("c1").unwrap();
+        g.0.inbox.tag_from_network(&room, crate::inbox::TAG_ARCHIVED, true);
+        g.conversation_in(&conversation_with_status("c1", 1_300, ("p2", "+15551234"), STATUS_ACTIVE));
+        assert!(archived(&g, "c1"));
+        // A new chat first seen archived is archived here.
+        g.conversation_in(&conversation_with_status("c3", 3_000, ("p4", "+15559999"), STATUS_KEEP_ARCHIVED));
+        assert!(archived(&g, "c3"));
+    }
+
+    /// Archiving and muting as the phone takes them (UpdateConversationRequest).
+    #[test]
+    fn archive_and_mute_requests() {
+        let (on, mute) = (archive_request("c1", true), mute_request("c1", true));
+        let a = Msg::parse(&on);
+        assert_eq!((a.msg(1).str(1).as_str(), a.msg(1).num(12), a.str(3).as_str()), ("c1", STATUS_ARCHIVED, "c1"));
+        assert_eq!(Msg::parse(&archive_request("c1", false)).msg(1).num(12), STATUS_ACTIVE);
+        let m = Msg::parse(&mute);
+        assert_eq!((m.num(2), m.str(3).as_str(), m.msg(6).str(1).as_str()), (ACTION_MUTE, "c1", "c1"));
+        assert_eq!(Msg::parse(&mute_request("c1", false)).num(2), ACTION_UNMUTE);
+        assert_eq!(mute_for_phone(-1), Some(true));
+        assert_eq!(mute_for_phone(0), Some(false));
+        assert_eq!(mute_for_phone(crate::inbox::now_ms() + 3_600_000), None, "a mute with an end stays here");
+    }
+
+    #[test]
+    fn a_moved_one_to_one_chat_keeps_its_chat_here() {
+        let g = gm("dedup");
+        assert_eq!(g.conversation_in(&conversation("c1", 1_000, ("p2", "+15551234"))).as_deref(), Some("c1"));
+        let room = g.room("c1").unwrap();
+        // The same person under a new ID, more recent: the chat moves along, no second chat.
+        assert_eq!(g.conversation_in(&conversation("c2", 2_000, ("p9", "+15551234"))).as_deref(), Some("c2"));
+        assert_eq!(g.room("c2").as_deref(), Some(room.as_str()));
+        assert!(g.room("c1").is_none());
+        // The old ID showing up again, older: not a chat again.
+        assert_eq!(g.conversation_in(&conversation("c1", 1_500, ("p2", "+15551234"))), None);
+        assert!(g.room("c1").is_none());
+        let n: i64 = g.0.inbox.db().query_row("SELECT COUNT(*) FROM room WHERE network=?", [NET], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        // Someone else is a chat of their own.
+        g.conversation_in(&conversation("c3", 3_000, ("p4", "+15559999")));
+        assert_ne!(g.room("c3"), Some(room));
+    }
+
+    #[test]
+    fn messages_their_files_reactions_replies_and_deletions() {
+        use msg::tests::*;
+        let g = gm("recv");
+        g.conversation_in(&conversation("c1", 1_000, ("p2", "+15551234")));
+        let room = g.room("c1").unwrap();
+        g.message_in(&message("m0", "c1", 100, "p2", &[text_part("first")]), false);
+        assert_eq!(content_of(&g, &room, "m0")["body"], "first");
+        // A photo still downloading on the phone, then ready: filled in, reply kept.
+        let pending = with_reply(message("m1", "c1", 105, "p2", &[media_part("a1", "", "image/jpeg")]), "m0");
+        g.message_in(&pending, true);
+        let c = content_of(&g, &room, "m1");
+        assert!(c.get(PENDING_MEDIA).is_some());
+        assert!(c["m.relates_to"]["m.in_reply_to"]["event_id"].is_string());
+        let ready = with_reply(message("m1", "c1", 100, "p2", &[media_part("a1", "media-1", "image/jpeg"), text_part("look")]), "m0");
+        g.message_in(&ready, true);
+        let c = content_of(&g, &room, "m1");
+        assert_eq!((c["msgtype"].as_str(), c["info"]["w"].as_i64()), (Some("m.image"), Some(640)));
+        assert!(c.get(PENDING_MEDIA).is_none() && c["m.relates_to"].is_object());
+        let (_, source) = g.0.inbox.media_source(c["url"].as_str().unwrap()).unwrap();
+        assert_eq!((source["type"].as_str(), source["id"].as_str()), (Some("gm"), Some("media-1")));
+        // Reactions: the whole set each time; ours (me1) as the user's.
+        let ev = g.0.inbox.event_of(&room, "m0").unwrap();
+        let reacted = |g: &Gm| -> Vec<(String, String)> {
+            let db = g.0.inbox.db();
+            let mut st = db.prepare("SELECT sender, key FROM reaction WHERE target=? ORDER BY sender").unwrap();
+            st.query_map([&ev], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+        };
+        g.message_in(&with_reaction(message("m0", "c1", 100, "p2", &[text_part("first")]), 1, "", &["p2", "me1"]), true);
+        assert_eq!(reacted(&g).len(), 2);
+        assert!(reacted(&g).iter().any(|(s, k)| s == crate::inbox::ME && k == "👍"));
+        g.message_in(&with_reaction(message("m0", "c1", 100, "p2", &[text_part("first")]), 12, "", &["p2"]), true);
+        assert_eq!(reacted(&g), vec![(Inbox::user_id(NET, "p2"), "❤️".to_string())]);
+        // Deleted on the phone.
+        g.message_in(&message("m0", "c1", 300, "", &[]), true);
+        let redacted: bool = g.0.inbox.db().query_row("SELECT redacted FROM event WHERE event_id=?", [&ev], |r| r.get(0)).unwrap();
+        assert!(redacted);
+    }
+
+    #[test]
+    fn our_sends_are_confirmed_then_delivered_and_read() {
+        use msg::tests::*;
+        let g = gm("status");
+        g.conversation_in(&conversation("c1", 1_000, ("p2", "+15551234")));
+        let room = g.room("c1").unwrap();
+        let ev = g.0.inbox.add_pending(NET, &room, json!({ "msgtype": "m.text", "body": "hi" }));
+        g.lock().sending.insert("tmp_1".into(), ev.clone());
+        let mut echo = message("m5", "c1", 5, "me1", &[text_part("hi")]);
+        pb::bytes(&mut echo, 12, b"tmp_1");
+        g.message_in(&echo, true);
+        let status = |g: &Gm| -> String { g.0.inbox.db().query_row("SELECT status FROM event WHERE event_id=?", [&ev], |r| r.get(0)).unwrap() };
+        assert_eq!(status(&g), "sent");
+        assert_eq!(g.0.inbox.event_of(&room, "m5").as_deref(), Some(ev.as_str()));
+        g.message_in(&message("m5", "c1", 2, "me1", &[text_part("hi")]), true);
+        assert_eq!(status(&g), "delivered");
+        g.message_in(&message("m5", "c1", 11, "me1", &[text_part("hi")]), true);
+        assert_eq!(status(&g), "read");
+        // Only one message for the send and its echo.
+        let n: i64 = g.0.inbox.db().query_row("SELECT COUNT(*) FROM event WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn typing_is_found_by_number_and_requests_are_built() {
+        let mut c = Conv { mine: "me1".into(), sim: b"sim".to_vec(), ..Default::default() };
+        c.people.push(("p2".into(), "+1 555 1234".into()));
+        assert_eq!(c.participant_of("+15551234"), Some("p2"));
+        assert_eq!(c.other_phone(), Some("+1 555 1234"));
+        c.group = true;
+        assert_eq!(c.other_phone(), None);
+        let mut info = vec![];
+        pb::bytes(&mut info, 2, b"x");
+        let req = Msg::parse(&send_request("c1", "tmp_1", &c, &[info], Some("m0"))).0.iter().map(|(f, _)| *f).collect::<Vec<_>>();
+        assert_eq!(req, vec![2, 3, 4, 5, 8]);
+        let r = list_messages_request("c1", 25, Some(&("m9".into(), 42)));
+        let m = Msg::parse(&r);
+        assert_eq!((m.str(2), m.num(3), m.msg(5).str(1), m.msg(5).num(2)), ("c1".to_string(), 25, "m9".to_string(), 42));
     }
 }

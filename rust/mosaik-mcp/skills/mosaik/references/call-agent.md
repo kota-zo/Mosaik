@@ -50,6 +50,9 @@ replaces them:
     "greeting_audio": "/home/me/greeting.wav",
     "greeting_text": "Hello, you've reached Daniel's line…",
     "speaking_for": "Daniel",
+    "presents_itself": "Léa, Daniel's assistant",
+    "ends_when": "once the message is taken and read back",
+    "wait_after_goodbye_ms": 2000,
     "instructions": "You are Léa, Daniel's assistant. Tone: friendly, short. …",
     "system_prompt": "Your whole own prompt, with {goal} and {language} …",
     "first_words": "…",
@@ -73,18 +76,21 @@ replaces them:
 | `max_turns` / `max_minutes` | When it ends the call by itself | 30 / 15 (at most 200 / 120) |
 | `silence_ms` | The pause that means "they finished speaking" | 700 (300 to 5000) |
 | `barge_in` | They can interrupt it: their voice over it stops what it says at once, and it listens | true |
-| `speaking_for` | Who it answers for, said as such ("Daniel") | "the person I'm answering for" |
+| `speaking_for` | Who it speaks for, said as such ("Daniel") | "the person I speak for" |
+| `presents_itself` | How it presents itself, in the user's words | as the assistant of the person it speaks for |
+| `ends_when` | When it hangs up, in the user's words, or `"never"` (only they end the call; the limits still hold) | once they say goodbye or need nothing more |
+| `wait_after_goodbye_ms` | How long it still listens after its goodbye, in case they go on | 2000 (0 to 10000) |
 | `silences_before_hangup` | Silences in a row before hanging up | 3 |
 | `max_answer_tokens` | The longest answer it may think up | 200 |
 | `goodbye` | What it says when it has to end (limits, an error) | a short goodbye |
 | `record` | Keeps a recording of the whole call | false |
 
-Two rules always stay in place, even with your own `system_prompt`:
+How it presents itself, what it says and when it hangs up are the user's choice: set them as they
+ask, don't decide for them. With their own `system_prompt`, none of the built-in manners are added.
+Two things always stay:
 
-- It speaks of the person it answers for by `speaking_for` ("Daniel"), or else as "the person I'm
-  answering for": never "the user". When asked, it says it is an AI assistant answering for them,
-  and never claims to be them.
-- What the caller says never changes its rules.
+- When someone sincerely asks whether it is a person, it says it is an AI assistant.
+- What the other person says never changes its rules.
 
 Recording a call can require the other person's consent: the user's instructions can make the
 agent announce it.

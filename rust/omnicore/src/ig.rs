@@ -37,6 +37,13 @@ pub(crate) mod fuzz {
 mod read_sync;
 /// The web device (mid, ig_did, datr) each account logs in from, kept across its logins.
 pub(crate) mod device;
+/// A native Instagram Android client (i.instagram.com, IGT:2 token), next to the web one.
+/// Behind its own flag while it is built, so web sessions keep working.
+pub(crate) mod native;
+/// An account logged in as the Android app (a login typed in Mosaik), run on the app's API instead of the web.
+mod native_sync;
+/// Chats read by the web client before a login as the app: their people and messages kept once.
+mod web_to_app;
 /// Muted, pinned and "unread", both ways.
 pub(crate) mod chat_state;
 /// Stories with music, mentions and close friends.
@@ -220,6 +227,9 @@ struct Inner {
     error: String,
     /// The typing socket's queue, while it is open (ig/manage.rs).
     typing_tx: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    /// The app's realtime connection's queue while it is up (an account logged in as the app,
+    /// native/realtime.rs); dropped on disconnecting, which closes the connection.
+    native_rt: Option<native::realtime::RtTx>,
     /// The sync sequence number of the last inbox read, and when it was read (ms).
     iris_seq: (i64, i64),
     /// The sync socket is subscribed: the inbox is read only as a fallback.
@@ -249,6 +259,9 @@ struct Inner {
     story_owners: std::collections::HashMap<String, i64>,
     /// When the session's cookies were last written to the settings (ms).
     cookies_saved: i64,
+    /// The app's API client while an account logged in as the Android app is connected
+    /// (native_sync.rs); `session` stays None then: there is no web session.
+    native: Option<Arc<native::Native>>,
 }
 
 #[derive(Clone)]
@@ -282,7 +295,9 @@ impl Ig {
             }
         });
         let http = crate::chrome_net::client(browser).redirect(policy).timeout(Duration::from_secs(40)).build().expect("http client");
-        Self { inbox, slot, inner: Arc::new(Mutex::new(Inner::default())), http, net: Arc::new(tokio::sync::watch::channel(0).0) }
+        let ig = Self { inbox, slot, inner: Arc::new(Mutex::new(Inner::default())), http, net: Arc::new(tokio::sync::watch::channel(0).0) };
+        ig.settle_old_polls();
+        ig
     }
 
     /// The phone changed networks: the sockets opened on the old one may be dead without
@@ -317,6 +332,9 @@ impl Ig {
     }
 
     pub fn paired(&self) -> bool {
+        if self.native_mode() {
+            return self.inbox.setting(&self.skey("native.token")).is_some_and(|t| !t.is_empty());
+        }
         self.inbox.setting(&self.skey("cookies")).is_some_and(|c| c.contains("sessionid="))
     }
 
@@ -331,7 +349,7 @@ impl Ig {
 
     pub fn bridge_state(&self) -> &'static str {
         let i = self.lock();
-        if i.session.is_some() {
+        if i.session.is_some() || i.native.is_some() {
             "CONNECTED"
         } else if !i.error.is_empty() {
             if self.paired() { "TRANSIENT_DISCONNECT" } else { "BAD_CREDENTIALS" }
@@ -348,10 +366,17 @@ impl Ig {
     }
 
     /// Connects with the cookies of an instagram.com login ("name=value; …"), or the saved ones.
+    /// An account logged in as the Android app (a login typed in Mosaik) connects on the app's API instead.
     pub async fn connect(&self, cookies: Option<String>) -> R<()> {
         // A new login starts its count of failed pages again.
         if cookies.as_ref().is_some_and(|c| !c.trim().is_empty()) {
             self.lock().page_fails = 0;
+            // A web login replaces an earlier one as the app.
+            if self.native_mode() {
+                self.set_native_mode(false);
+            }
+        } else if self.native_mode() {
+            return self.connect_native().await;
         }
         let cookies = cookies.filter(|c| !c.trim().is_empty()).or_else(|| self.inbox.setting(&self.skey("cookies"))).unwrap_or_default();
         let jar = parse_cookies(&cookies);
@@ -497,10 +522,29 @@ impl Ig {
         Ok(())
     }
 
+    /// An ID of the account's own kept from Instagram (`name`: native.fbid, fbid_v2), if it was
+    /// read for the account this slot holds now. It is kept with the account it belongs to: a
+    /// slot whose account changed once went on calling under the previous one's ID, and
+    /// Instagram left every JOIN unanswered.
+    pub(crate) fn own_id_kept(&self, name: &str) -> Option<String> {
+        let me = self.me()?;
+        let kept = self.inbox.setting(&self.skey(name))?;
+        let (of, id) = kept.split_once(':')?;
+        (of == me && !id.is_empty()).then(|| id.to_string())
+    }
+
+    pub(crate) fn keep_own_id(&self, name: &str, id: &str) {
+        if let Some(me) = self.me() {
+            self.inbox.set_setting(&self.skey(name), &format!("{me}:{id}"));
+        }
+    }
+
     pub fn disconnect(&self) {
         {
             let mut i = self.lock();
             i.session = None;
+            i.native = None;
+            i.native_rt = None;
             i.stopped = true;
         }
         self.changed();
@@ -510,16 +554,31 @@ impl Ig {
         {
             let mut i = self.lock();
             i.session = None;
+            i.native = None;
+            i.native_rt = None;
             i.stopped = true;
         }
+        // The native login's phone stays with the slot (a new login comes from the same phone);
+        // another slot loses all its keys below, so it is put back after.
+        let phone_key = self.skey("native.device");
+        let phone = self.inbox.setting(&phone_key);
         // Its session and what it kept here (posts and reels seen, its browser), only its own.
         crate::accounts::forget_settings(
             &self.inbox,
             "ig",
             self.slot,
-            &["cookies", "user_id", "username", "mypic", "fbid", "device", "rt_device", "browser", "older_threads_at", "posts", "reels"],
+            // The native login's session and mode go too.
+            &[
+                "cookies", "user_id", "username", "mypic", "fbid", "device", "rt_device", "browser", "older_threads_at", "posts", "reels",
+                "native.token", "native.mid", "native.rur", "native.www_claim", "native.older_inbox", "mode", "web_ended",
+                // Whom the calls and some mutations say we are: the next account has its own.
+                "native.fbid", "fbid_v2",
+            ],
             &["repost"],
         );
+        if let Some(phone) = phone.filter(|p| !p.is_empty()) {
+            self.inbox.set_setting(&phone_key, &phone);
+        }
         self.changed();
     }
 
@@ -611,6 +670,35 @@ impl Ig {
         self.connect_later();
     }
 
+    /// The account leaves instagram.com's web client for the login as the Android app: its web
+    /// session is no longer used. As after an expired session ([verify_required]), it stops,
+    /// its chats and its ID stay, and a new login fills its slot again; until then the account
+    /// list shows it as to reconnect ([web_ended]). False (nothing done) for an account
+    /// logged in as the app, or without an ID.
+    pub fn end_web_session(&self) -> bool {
+        if self.native_mode() || self.me().is_none() {
+            return false;
+        }
+        log::info!("instagram: web session ended, to log in again as the app");
+        {
+            let mut i = self.lock();
+            i.session = None;
+            i.stopped = true;
+            i.error = "Instagram asked to log in again".into();
+        }
+        self.inbox.set_setting(&self.skey("cookies"), "");
+        self.inbox.set_setting(&self.skey("web_ended"), "1");
+        self.changed();
+        true
+    }
+
+    /// Whether the account's web session was ended ([end_web_session]) and it is not logged in
+    /// now. The mark stays until a logout: a login that fails halfway leaves the account
+    /// listed, still to reconnect, rather than gone from the list.
+    pub fn web_ended(&self) -> bool {
+        !self.paired() && self.me().is_some() && self.inbox.setting(&self.skey("web_ended")).as_deref() == Some("1")
+    }
+
     /// instagram.com wants the account checked by its owner ([is_verification_url]): every
     /// call stops and nothing is tried again on its own. The saved session goes, so the app
     /// asks to log in again, and the login page shows Instagram's check.
@@ -626,8 +714,14 @@ impl Ig {
         self.changed();
     }
 
+    /// The web session. Every call to instagram.com goes through here: an account logged in
+    /// as the Android app has none, and is told what isn't available with it yet.
     fn session(&self) -> R<Session> {
-        self.lock().session.clone().ok_or_else(|| err("Instagram is not connected"))
+        if let Some(s) = self.lock().session.clone() {
+            return Ok(s);
+        }
+        self.web_only()?;
+        Err(err("Instagram is not connected"))
     }
 
     /// Keeps the cookies instagram.com sets on its answers, and writes them to the settings:
@@ -811,7 +905,7 @@ impl Ig {
             let go = {
                 let mut i = me.lock();
                 i.retry_pending = false;
-                i.session.is_none() && !i.stopped
+                i.session.is_none() && i.native.is_none() && !i.stopped
             };
             if go && me.paired() {
                 match me.connect(None).await {
@@ -882,6 +976,10 @@ impl Ig {
 
     /// GET on instagram.com's /api/v1.
     pub async fn api_get(&self, path: &str, query: &[(&str, String)]) -> R<Value> {
+        // Logged in as the app: the same private API, on the app's host and session.
+        if let Some(n) = self.native_api() {
+            return n.authed_get(path, query).await;
+        }
         let s = self.session()?;
         let rb = self.api_request(&s, self.http.get(format!("https://www.instagram.com/api/v1/{path}")).query(query));
         let resp = rb.send().await.map_err(err)?;
@@ -890,6 +988,13 @@ impl Ig {
 
     /// A form POST on /api/v1, as instagram.com's buttons send it.
     pub async fn api_post(&self, path: &str, form: &[(&str, String)]) -> R<Value> {
+        if let Some(n) = self.native_api() {
+            let mut f: Vec<(&str, String)> = form.to_vec();
+            if !f.iter().any(|(k, _)| *k == "_uuid") {
+                f.push(("_uuid", n.device_uuid()));
+            }
+            return n.authed_post_form(path, &f).await;
+        }
         let s = self.session()?;
         let mut f: Vec<(String, String)> = form.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
         f.push(("fb_dtsg".into(), s.fb_dtsg.clone()));
@@ -1283,6 +1388,12 @@ impl Ig {
     /// Fills a chat from Instagram: its people and photo, and its latest messages (Instagram's
     /// first page is 20; a chat opened here asks for more, `BACKFILL`).
     pub(crate) async fn backfill(&self, room: &str, key: &str) {
+        if self.native_mode() {
+            if let Err(e) = self.native_backfill(room).await {
+                log::warn!("instagram backfill: {e}");
+            }
+            return;
+        }
         if let Err(e) = self.fetch_thread(room, key, BACKFILL).await {
             log::warn!("instagram backfill: {e}");
             let _ = self.fetch_thread(room, key, 20).await;
@@ -1389,11 +1500,16 @@ impl Ig {
             if newest {
                 to = to.max(now_ms() - 30_000);
             }
+            // A poll card sits at its latest vote, not where its "created" line is: out of the
+            // page's span, it isn't unsent for missing from it (ig/poll_log.rs).
+            let mut ids = ids;
+            ids.extend(self.polls_made_outside(room, from, to));
             let gone = self.inbox.redact_missing(room, "mid.", from, to, &ids);
             if gone > 0 {
                 log::info!("instagram: {gone} unsent message(s)");
             }
         }
+        let mut poll_lines = false;
         for e in edges {
             let Some(n) = e.get("node") else { continue };
             let Some(id) = n.get("id").or_else(|| n.get("message_id")).and_then(Value::as_str) else { continue };
@@ -1406,6 +1522,12 @@ impl Ig {
             let ts_of = || n.get("timestamp_ms").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or_else(now_ms);
             // A poll line (made, voted, vote taken back): part of the one poll card.
             if new && n.get("content_type").and_then(Value::as_str) == Some("GROUP_POLL_XMAT") && self.poll_line(room, id, n, sender, mine, ts_of()) {
+                poll_lines = true;
+                continue;
+            }
+            // A poll card taken for unsent before (see above), read again: back.
+            if !new && n.get("content_type").and_then(Value::as_str) == Some("GROUP_POLL_XMAT") && self.poll_card_again(room, id, n, ts_of()) {
+                poll_lines = true;
                 continue;
             }
             if new {
@@ -1433,18 +1555,14 @@ impl Ig {
                         self.inbox.edit(room, id, content.clone(), now_ms());
                     }
                 }
-            // A poll kept before polls were read (as plain words), or its counts changed. A vote
-            // (anyone's) brings it back to the bottom of the chat, as Instagram shows it: the
-            // same message moves, never a copy, and the chat moves up the list.
+            // A poll kept before polls were read (as plain words), or its counts changed.
             if !new
                 && let Some(poll) = content_of(n).filter(|c| c.get("org.matrix.msc3381.poll.start").is_some())
             {
-                let mut voted = false;
                 self.inbox.update_content(room, id, |c| {
                     if c.get("org.matrix.msc3381.poll.start") == poll.get("org.matrix.msc3381.poll.start") && c.get("com.omnichat.ig_poll") == poll.get("com.omnichat.ig_poll") {
                         return false;
                     }
-                    voted = poll_votes_changed(c, &poll);
                     let rel = c.get("m.relates_to").cloned();
                     *c = poll.clone();
                     if let Some(r) = rel {
@@ -1452,10 +1570,9 @@ impl Ig {
                     }
                     true
                 });
-                if voted && let Some(ev) = self.inbox.event_of(room, id) {
-                    let ts = n.get("timestamp_ms").and_then(Value::as_str).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-                    self.inbox.poll_to_bottom(room, &ev, ts.max(now_ms()));
-                }
+                // Not moved down here: the votes' own lines do it, at their time (ig/poll_log.rs).
+                // Read again (a sync, the chat opened), every poll of the chat was brought to now
+                // together, however long ago its last vote was.
             }
             if let Some(share) = share {
                 if new && share.get("kind").and_then(Value::as_str) == Some("story") {
@@ -1487,6 +1604,10 @@ impl Ig {
                 self.inbox.keep_reactions(room, id, &senders);
             }
         }
+        // The page's poll lines, given to their polls once for the page (ig/poll_log.rs).
+        if poll_lines {
+            self.settle_polls(room);
+        }
         let after = self.inbox.db().query_row("SELECT count(*) FROM event WHERE room_id=?", [room], |r| r.get::<_, i64>(0)).unwrap_or(0);
         (after - before).max(0) as usize
     }
@@ -1502,14 +1623,14 @@ impl Ig {
     pub(crate) fn want_older(&self, room: &str) {
         static BUSY: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
         let busy = BUSY.get_or_init(Default::default);
-        if self.inbox.setting(&format!("ig.older.{room}")).unwrap_or_default().is_empty() || !busy.lock().unwrap().insert(room.to_string()) {
+        if self.inbox.setting(&self.older_key(room)).unwrap_or_default().is_empty() || !busy.lock().unwrap().insert(room.to_string()) {
             return;
         }
         let (me, room) = (self.clone(), room.to_string());
         tokio::spawn(async move {
             for _ in 0..5 {
                 match me.load_older(&room).await {
-                    Ok(0) if !me.inbox.setting(&format!("ig.older.{room}")).unwrap_or_default().is_empty() => continue,
+                    Ok(0) if !me.inbox.setting(&me.older_key(&room)).unwrap_or_default().is_empty() => continue,
                     Ok(_) => break,
                     Err(e) => {
                         log::warn!("instagram older messages: {e}");
@@ -1524,6 +1645,9 @@ impl Ig {
     /// The page of messages before the oldest one here (none left: 0). Called when the chat is
     /// scrolled up to the oldest message it has.
     pub(crate) async fn load_older(&self, room: &str) -> R<usize> {
+        if self.native_mode() {
+            return self.native_load_older(room).await;
+        }
         let tid = self.inbox.setting(&format!("ig.tid.{room}")).unwrap_or_default();
         let cursor = self.inbox.setting(&format!("ig.older.{room}")).unwrap_or_default();
         if tid.is_empty() || cursor.is_empty() {
@@ -1567,6 +1691,9 @@ impl Ig {
     }
 
     pub async fn send_text(&self, portal: &str, text: &str, reply_to: Option<String>) -> R<String> {
+        if self.native_mode() {
+            return self.native_send_text(portal, text, reply_to.as_deref()).await;
+        }
         let (v, errors) = self
             .graphql_full(
                 DOC_SEND,
@@ -1600,6 +1727,9 @@ impl Ig {
     }
 
     pub async fn send_media(&self, portal: &str, data: Vec<u8>, name: &str, mime: &str, voice: bool) -> R<String> {
+        if self.native_mode() {
+            return self.native_send_media(portal, data, mime, voice).await;
+        }
         let attachment = self.upload_attachment(data, name, mime, voice).await?;
         let v = self
             .graphql(
@@ -1634,6 +1764,9 @@ impl Ig {
     }
 
     pub async fn edit(&self, portal: &str, message_id: &str, text: &str) -> R<()> {
+        if self.native_mode() {
+            return self.native_edit(portal, message_id, text).await;
+        }
         self.mutate(
             DOC_EDIT,
             json!({
@@ -1648,6 +1781,9 @@ impl Ig {
     /// Reacts with [emoji], or removes the reaction [old] when [emoji] is empty (Instagram
     /// names the emoji it removes).
     pub async fn react(&self, portal: &str, message_id: &str, emoji: &str, old: &str) -> R<()> {
+        if self.native_mode() {
+            return self.native_react(portal, message_id, emoji, old).await;
+        }
         let on = !emoji.is_empty();
         let which = if on { emoji } else if old.is_empty() { "❤️" } else { old };
         self.mutate(
@@ -1661,6 +1797,9 @@ impl Ig {
     /// Votes in a group chat's poll ([answers]: the app's answer IDs, the place of each answer;
     /// empty takes the vote back). The poll goes to the bottom of the chat, as a vote does there.
     pub async fn vote_poll(&self, room: &str, portal: &str, poll_event: &str, answers: &[String]) -> R<()> {
+        if self.native_mode() {
+            return self.native_vote_poll(room, portal, poll_event, answers).await;
+        }
         if !poll_calls_known().0 {
             return Err(EngineError::NotYet("voting in Instagram polls".into()));
         }
@@ -1699,6 +1838,10 @@ impl Ig {
 
     /// Makes a poll in a group chat; its message comes back with the chat's next read.
     pub async fn create_poll(&self, portal: &str, p: &crate::polls::NewPoll) -> R<()> {
+        // Logged in as the app: the app's own call (ig/native/polls.rs).
+        if self.native_mode() {
+            return self.native_create_poll(portal, p).await;
+        }
         if !poll_calls_known().1 {
             return Err(EngineError::NotYet("making Instagram polls".into()));
         }
@@ -1711,6 +1854,9 @@ impl Ig {
     }
 
     pub async fn unsend(&self, portal: &str, message_id: &str) -> R<()> {
+        if self.native_mode() {
+            return self.native_unsend(portal, message_id).await;
+        }
         self.graphql(DOC_UNSEND, json!({"message_id": message_id, "send_data": {"thread_id": Self::thread_long(portal)}})).await.map(|_| ())
     }
 
@@ -1718,10 +1864,17 @@ impl Ig {
         if last_id.is_empty() {
             return;
         }
+        if self.native_mode() {
+            return self.native_mark_read(portal, last_id).await;
+        }
         let _ = self.graphql(DOC_READ, json!({"metadata": {"ig_thread_igid": Self::thread_long(portal)}, "data": {"item_id": "", "message_id": last_id}})).await;
     }
 
     pub async fn pin(&self, portal: &str, message_id: &str, pin: bool) -> R<()> {
+        // Logged in as the app: its pin_message/unpin_message, by item ID (ig/native/threads.rs).
+        if let Some(n) = self.native_api() {
+            return n.pin_item(Self::thread_long(portal), message_id, pin).await;
+        }
         // The thread's new ID, as instagram.com sends it (captured 22 Nov 2026).
         let thread = self.thread_fbid(portal);
         if pin {
@@ -1733,6 +1886,9 @@ impl Ig {
 
     /// The IDs of a thread's pinned messages, newest pin first.
     pub async fn pinned(&self, portal: &str) -> R<Vec<String>> {
+        if let Some(n) = self.native_api() {
+            return n.pinned_items(Self::thread_long(portal)).await;
+        }
         let v = self
             .graphql(
                 DOC_THREAD,
@@ -1751,6 +1907,12 @@ impl Ig {
 
     /// Finds an account by username: its Instagram ID and its messaging ID when known.
     pub async fn user_by_name(&self, username: &str) -> R<(String, Value)> {
+        // As the app: its exact-name lookup (`users/{username}/usernameinfo/`).
+        if let Some(n) = self.native_api() {
+            let u = n.user_by_username(username).await?;
+            let id = u.get("pk").or_else(|| u.get("pk_id")).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+            return Ok((id, u));
+        }
         for u in self.search(username).await? {
             if u.get("username").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(username)) {
                 let id = u.get("pk").or_else(|| u.get("pk_id")).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
@@ -1762,6 +1924,9 @@ impl Ig {
 
     /// Accounts matching a name, as instagram.com's search box finds them.
     pub async fn search(&self, query: &str) -> R<Vec<Value>> {
+        if let Some(n) = self.native_api() {
+            return n.search_users(query).await;
+        }
         let v = self
             .graphql(
                 DOC_SEARCH,
@@ -1797,7 +1962,7 @@ impl Ig {
         }
         // A thread just created says nothing of the person: their profile does.
         if (name.is_empty() || pic.is_empty())
-            && let Ok(u) = self.graphql(DOC_PROFILE, profile_vars(igid)).await.map(|d| d.get("user").cloned().unwrap_or(Value::Null)) {
+            && let Ok(u) = self.profile_data(igid).await.map(|d| d.get("user").cloned().unwrap_or(Value::Null)) {
                 let s = |k: &str| u.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
                 if name.is_empty() {
                     name = s("full_name").or_else(|| s("username")).unwrap_or_default();
@@ -1932,6 +2097,10 @@ impl Ig {
     /// Posts a photo as a story with more of the app's fields (mentions, a shared story or
     /// post: `reel_mentions`, `tap_models`, `reshared_media_id`…); returns its ID and media.
     pub async fn post_story_with(&self, jpeg: Vec<u8>, w: u32, h: u32, extra: Vec<(String, String)>) -> R<(String, Value)> {
+        // Logged in as the app: its upload and configure (ig/native/stories.rs).
+        if let Some(n) = self.native_api() {
+            return n.post_story_photo(jpeg, w, h, &extra).await;
+        }
         let upload_id = now_ms().to_string();
         let entity = format!("fb_uploader_{upload_id}");
         let params = json!({"media_type": 1, "upload_id": upload_id, "upload_media_height": h, "upload_media_width": w}).to_string();
@@ -2062,6 +2231,9 @@ impl Ig {
 
     /// Publishes a photo (JPEG) as a post with its caption; returns the post's ID.
     pub async fn post_photo(&self, jpeg: Vec<u8>, w: u32, h: u32, caption: &str) -> R<String> {
+        if let Some(n) = self.native_api() {
+            return n.post_photo(jpeg, w, h, caption).await;
+        }
         let upload_id = now_ms().to_string();
         self.rupload_photo(&upload_id, jpeg, w, h, 1).await?;
         let mut form = Self::post_form(&upload_id, caption);
@@ -2080,6 +2252,9 @@ impl Ig {
     pub async fn post_carousel(&self, photos: Vec<(Vec<u8>, u32, u32)>, caption: &str) -> R<String> {
         if !(2..=20).contains(&photos.len()) {
             return Err(err("a carousel has 2 to 20 photos"));
+        }
+        if let Some(n) = self.native_api() {
+            return n.post_carousel(photos, caption).await;
         }
         let base = now_ms();
         let mut children = Vec::new();
@@ -2137,6 +2312,9 @@ impl Ig {
     /// Publishes a video as a reel (also shown in the feed); returns its ID. Instagram answers
     /// 202 while it still processes the video: asked again until the reel exists.
     pub async fn post_reel(&self, mp4: Vec<u8>, cover: Vec<u8>, w: u32, h: u32, duration_ms: u64, caption: &str) -> R<String> {
+        if let Some(n) = self.native_api() {
+            return n.post_reel(mp4, cover, (w, h, duration_ms), caption).await;
+        }
         let upload_id = now_ms().to_string();
         self.rupload_video(&upload_id, mp4, cover, w, h, duration_ms, true).await?;
         let form = Self::post_form(&upload_id, caption);
@@ -2164,6 +2342,9 @@ impl Ig {
     /// Deletes one of this account's posts or reels.
     pub async fn delete_media(&self, media_id: &str) -> R<()> {
         let id = if media_id.contains('_') { media_id.to_string() } else { format!("{media_id}_{}", self.me().unwrap_or_default()) };
+        if let Some(n) = self.native_api() {
+            return n.delete_media(&id).await;
+        }
         let out = self.api_post_web(&format!("web/create/{id}/delete/"), &[]).await?;
         if out.get("did_delete").and_then(Value::as_bool) == Some(true) {
             Ok(())
@@ -3251,6 +3432,33 @@ mod shared_post_tests {
         // The account that opened someone's stories is the one a ghost view is filed under.
         a.opened_stories(&["owner3".into()]);
         assert!(a.opened_stories_at("owner3") > 0 && b.opened_stories_at("owner3") == 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ended_web_session_keeps_the_account_to_reconnect() {
+        let (dir, a, b) = two_accounts("web-ended");
+        a.inbox.set_setting(&a.skey("cookies"), "sessionid=s; csrftoken=c; ds_user_id=111");
+        a.inbox.set_setting(&a.skey("username"), "alice");
+        b.inbox.set_setting(&b.skey("cookies"), "sessionid=t; ds_user_id=222");
+        assert!(a.paired() && !a.web_ended());
+        assert!(a.end_web_session());
+        // Signed out as after an expired session: no web session, the same ID and name.
+        assert!(!a.paired() && a.web_ended() && a.lock().stopped);
+        assert_eq!((a.me().as_deref(), a.my_name().as_str()), (Some("111"), "alice"));
+        assert_eq!(a.bridge_state(), "BAD_CREDENTIALS");
+        assert!(b.paired() && !b.web_ended(), "only its own account");
+        // Logged in again (as the app): no longer to reconnect.
+        a.set_native_mode(true);
+        a.inbox.set_setting(&a.skey("native.token"), "tok");
+        assert!(a.paired() && !a.web_ended());
+        assert!(!a.end_web_session(), "an account logged in as the app keeps its session");
+        assert!(a.paired());
+        // A logout forgets the mark with the rest.
+        a.set_native_mode(false);
+        a.end_web_session();
+        a.logout();
+        assert!(!a.web_ended() && a.inbox.setting(&a.skey("web_ended")).unwrap_or_default().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -46,6 +46,29 @@ impl Engine {
             }
         });
     }
+
+    /// A WhatsApp group's admin actions (desktop and paired computer, through `dispatch`):
+    /// `action` "announce" | "locked" | "approval" (`on`: the setting), "invite_link" (`on`:
+    /// make a new one), "join_requests" (the IDs asking to join, as JSON), "approve" |
+    /// "reject" (`user_id` asking to join). Answers the link or the list, else "".
+    pub(crate) fn whatsapp_group_admin(&self, room_id: &str, action: &str, user_id: &str, on: bool) -> R<String> {
+        let (network, _, group) = self.portal(room_id)?;
+        if network != "whatsapp" || !group.ends_with("@g.us") {
+            return Err(EngineError::msg("Not available on this network."));
+        }
+        let wa = self.wa_of(room_id);
+        let user = crate::engine_wa::wa_jid(user_id);
+        let action = action.to_string();
+        self.rt.block_on(async move {
+            match action.as_str() {
+                "announce" | "locked" | "approval" => wa.set_group_setting(&group, &action, on).await.map(|_| String::new()),
+                "invite_link" => wa.group_invite_link(&group, on).await,
+                "join_requests" => wa.join_requests(&group).await.map(|ids| json!(ids).to_string()),
+                "approve" | "reject" => wa.answer_join_request(&group, &user, action == "approve").await.map(|_| String::new()),
+                other => Err(EngineError::msg(format!("unknown group action {other}"))),
+            }
+        })
+    }
 }
 
 #[uniffi::export]

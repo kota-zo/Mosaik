@@ -295,6 +295,7 @@ Usage:
   mosaik-mcp skill print [file]      print the skill (SKILL.md, scripting, workflows)
   mosaik-mcp connect [network] [--minutes 30] [--url https://…] | list | revoke <id>   a link to a page where someone connects an account (MCP Pro)
   mosaik-mcp webhook add <url> [types…] | list | remove|test|replay <id> events sent, signed, to your server (MCP Agent)
+  mosaik-mcp wake set '<command>' | show | test | off   a command run when a call rings (wakes an agent)
   mosaik-mcp openapi                    the REST API's OpenAPI 3.1 document
 
 Options:
@@ -354,6 +355,7 @@ Utilisation :
   mosaik-mcp skill print [file]      afficher la skill (SKILL.md, scripting, workflows)
   mosaik-mcp connect [network] [--minutes 30] [--url https://…] | list | revoke <id>   un lien vers une page où connecter un compte (MCP Pro)
   mosaik-mcp webhook add <url> [types…] | list | remove|test|replay <id> les événements envoyés, signés, à votre serveur (MCP Agent)
+  mosaik-mcp wake set '<command>' | show | test | off   une commande lancée quand un appel sonne (réveille un agent)
   mosaik-mcp openapi                    le document OpenAPI 3.1 de l'API REST
 
 Options :
@@ -413,6 +415,7 @@ Verwendung:
   mosaik-mcp skill print [file]      den Skill ausgeben (SKILL.md, scripting, workflows)
   mosaik-mcp connect [network] [--minutes 30] [--url https://…] | list | revoke <id>   ein Link zu einer Seite, auf der jemand ein Konto verbindet (MCP Pro)
   mosaik-mcp webhook add <url> [types…] | list | remove|test|replay <id> Ereignisse signiert an deinen Server (MCP Agent)
+  mosaik-mcp wake set '<command>' | show | test | off   ein Befehl, wenn ein Anruf klingelt (weckt einen Agenten)
   mosaik-mcp openapi                    das OpenAPI-3.1-Dokument der REST-API
 
 Optionen:
@@ -472,6 +475,7 @@ Uso:
   mosaik-mcp skill print [file]      mostrar la skill (SKILL.md, scripting, workflows)
   mosaik-mcp connect [network] [--minutes 30] [--url https://…] | list | revoke <id>   un enlace a una página para conectar una cuenta (MCP Pro)
   mosaik-mcp webhook add <url> [types…] | list | remove|test|replay <id> los eventos enviados, firmados, a tu servidor (MCP Agent)
+  mosaik-mcp wake set '<command>' | show | test | off   un comando cuando suena una llamada (despierta a un agente)
   mosaik-mcp openapi                    el documento OpenAPI 3.1 de la API REST
 
 Opciones:
@@ -531,6 +535,7 @@ Uso:
   mosaik-mcp skill print [file]      stampare la skill (SKILL.md, scripting, workflows)
   mosaik-mcp connect [network] [--minutes 30] [--url https://…] | list | revoke <id>   un link a una pagina per collegare un account (MCP Pro)
   mosaik-mcp webhook add <url> [types…] | list | remove|test|replay <id> gli eventi inviati, firmati, al tuo server (MCP Agent)
+  mosaik-mcp wake set '<command>' | show | test | off   un comando quando squilla una chiamata (sveglia un agente)
   mosaik-mcp openapi                    il documento OpenAPI 3.1 dell'API REST
 
 Opzioni:
@@ -590,6 +595,7 @@ Uso:
   mosaik-mcp skill print [file]      mostrar a skill (SKILL.md, scripting, workflows)
   mosaik-mcp connect [network] [--minutes 30] [--url https://…] | list | revoke <id>   um link para uma página onde conectar uma conta (MCP Pro)
   mosaik-mcp webhook add <url> [types…] | list | remove|test|replay <id> os eventos enviados, assinados, ao seu servidor (MCP Agent)
+  mosaik-mcp wake set '<command>' | show | test | off   um comando quando uma chamada toca (acorda um agente)
   mosaik-mcp openapi                    o documento OpenAPI 3.1 da API REST
 
 Opções:
@@ -871,6 +877,8 @@ const TABLE: &[(&str, [&str; 5])] = &[
     ("setup asks questions: run it in a terminal, or run setup --yes to take the simple choices.", ["setup pose des questions : lancez-le dans un terminal, ou lancez setup --yes pour prendre les choix simples.", "setup stellt Fragen: Starten Sie es in einem Terminal oder mit setup --yes für die einfachen Einstellungen.", "setup hace preguntas: ejecútalo en un terminal, o ejecuta setup --yes para tomar las opciones simples.", "setup fa domande: avvialo in un terminale, o esegui setup --yes per le scelte semplici.", "o setup faz perguntas: execute-o num terminal, ou execute setup --yes para as escolhas simples."]),
     ("Almost ready: add Mosaik to your AI app (see above), then ask it \"What did I miss today?\".", ["Presque prêt : ajoutez Mosaik à votre appli d'IA (voir plus haut), puis demandez-lui « Qu'est-ce que j'ai manqué aujourd'hui ? ».", "Fast fertig: Fügen Sie Mosaik Ihrer KI-App hinzu (siehe oben) und fragen Sie dann „Was habe ich heute verpasst?“.", "Casi listo: añade Mosaik a tu app de IA (mira arriba) y pregúntale «¿Qué me he perdido hoy?».", "Quasi pronto: aggiungi Mosaik alla tua app di IA (vedi sopra), poi chiedile «Cosa mi sono perso oggi?».", "Quase pronto: adicione o Mosaik à sua app de IA (veja acima) e pergunte-lhe «O que perdi hoje?»."]),
     ("Restart your AI app, then ask it: \"What did I miss today?\" or \"Who haven't I answered this week?\"", ["Redémarrez votre appli d'IA, puis demandez-lui : « Qu'est-ce que j'ai manqué aujourd'hui ? » ou « À qui n'ai-je pas répondu cette semaine ? »", "Starten Sie Ihre KI-App neu und fragen Sie: „Was habe ich heute verpasst?“ oder „Wem habe ich diese Woche nicht geantwortet?“", "Reinicia tu app de IA y pregúntale: «¿Qué me he perdido hoy?» o «¿A quién no he respondido esta semana?»", "Riavvia la tua app di IA, poi chiedile: «Cosa mi sono perso oggi?» o «A chi non ho risposto questa settimana?»", "Reinicie a sua app de IA e pergunte-lhe: «O que perdi hoje?» ou «A quem não respondi esta semana?»"]),
+    ("No command runs when a call rings.", ["Aucune commande n'est lancée quand un appel sonne.", "Kein Befehl läuft, wenn ein Anruf klingelt.", "Ningún comando se ejecuta cuando suena una llamada.", "Nessun comando parte quando squilla una chiamata.", "Nenhum comando é executado quando uma chamada toca."]),
+    ("This command will run each time a call rings, while mosaik-mcp runs. Try it: mosaik-mcp wake test", ["Cette commande sera lancée à chaque appel qui sonne, tant que mosaik-mcp tourne. Pour l'essayer : mosaik-mcp wake test", "Dieser Befehl läuft bei jedem klingelnden Anruf, solange mosaik-mcp läuft. Ausprobieren: mosaik-mcp wake test", "Este comando se ejecutará cada vez que suene una llamada, mientras mosaik-mcp funcione. Pruébalo: mosaik-mcp wake test", "Questo comando partirà a ogni chiamata che squilla, finché mosaik-mcp è attivo. Per provarlo: mosaik-mcp wake test", "Este comando será executado sempre que uma chamada tocar, enquanto o mosaik-mcp estiver ativo. Para testar: mosaik-mcp wake test"]),
     ("discovery pack: trial sends left", ["pack découverte : envois d'essai restants", "Startpaket: verbleibende Test-Nachrichten", "pack de descubrimiento: envíos de prueba restantes", "pacchetto di prova: invii di prova rimasti", "pacote de descoberta: envios de teste restantes"]),
     ("discovery pack: trial calls left", ["pack découverte : appels d'essai restants", "Startpaket: verbleibende Testanrufe", "pack de descubrimiento: llamadas de prueba restantes", "pacchetto di prova: chiamate di prova rimaste", "pacote de descoberta: chamadas de teste restantes"]),
     ("discovery pack: trial runs left", ["pack découverte : déclenchements d'essai restants", "Startpaket: verbleibende Testläufe", "pack de descubrimiento: ejecuciones de prueba restantes", "pacchetto di prova: esecuzioni di prova rimaste", "pacote de descoberta: execuções de teste restantes"]),

@@ -105,8 +105,34 @@ pub static ACTIVITY_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// again only when it moved.
 pub static EVENTS_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Messages changed in place (`event_update`) since the chat keeper last looked: it looks at
+/// once at those it was waiting for (a Snap opened on the phone, a message now readable) rather
+/// than at its next round. Bounded: past it, the keeper's regular round covers them.
+fn changed_events() -> &'static Mutex<std::collections::HashSet<String>> {
+    static CHANGED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(Default::default)
+}
+const CHANGED_MAX: usize = 4096;
+
+pub(crate) fn note_changed(event: &str) {
+    let mut set = changed_events().lock().unwrap_or_else(|e| e.into_inner());
+    if set.len() < CHANGED_MAX {
+        set.insert(event.to_string());
+    }
+}
+
+/// The messages changed since the last call (and forgets them).
+pub(crate) fn take_changed() -> std::collections::HashSet<String> {
+    std::mem::take(&mut *changed_events().lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 pub fn set_viewing_room(room: &str) {
     *viewing_room().lock().unwrap_or_else(|e| e.into_inner()) = room.to_string();
+}
+
+/// The chat on screen ("" for none).
+pub fn viewing_room_id() -> String {
+    viewing_room().lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn presence_map() -> &'static Mutex<std::collections::HashMap<String, Value>> {
@@ -140,6 +166,13 @@ pub struct NetChatState {
     pub unread_mark: Option<bool>,
 }
 
+/// Whether a chat's mute (`muted_until`: 0 not muted, -1 for good, else its end in ms) lets a
+/// notification through at `now`. The chat's own choice wins over it: off never notifies, on
+/// notifies even while muted.
+pub fn notify_allowed(muted_until: i64, choice: Option<bool>, now: i64) -> bool {
+    choice.unwrap_or(muted_until >= 0 && muted_until <= now)
+}
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
@@ -154,6 +187,20 @@ fn random_id(n: usize) -> String {
 /// A content's mark for what the network's own app doesn't show (a status Snapchat keeps to
 /// itself, a signal): its value says what it was, for logs and later versions.
 pub const HIDDEN: &str = "com.omnichat.hidden";
+
+/// A chat's latest shown line (event, time): what its list entry shows.
+fn last_shown(db: &rusqlite::Connection, room: &str) -> Option<(String, i64)> {
+    db.query_row(
+        "SELECT event_id, ts FROM event WHERE room_id=? AND state_key IS NULL AND redacted=0
+           AND type IN ('m.room.message', 'm.sticker', 'org.matrix.msc3381.poll.start')
+           AND event_id NOT IN (SELECT event_id FROM hidden) ORDER BY ts DESC, rowid DESC LIMIT 1",
+        [room],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
 
 /// Whether a content is one the network's app doesn't show (see [HIDDEN]).
 pub fn is_hidden_content(content: &Value) -> bool {
@@ -218,7 +265,7 @@ impl Inbox {
             log::warn!("search index: {e}");
         }
         let inbox = Self { db: Mutex::new(db), media_dir, listener, vault: Default::default(), tap: Default::default(), private: Default::default() };
-        inbox.private.load(&inbox.db());
+        inbox.private.load(&inbox.db())?;
         inbox.replay_merged_rooms();
         Ok(inbox)
     }
@@ -270,6 +317,10 @@ impl Inbox {
         }
         if kind == "event" {
             EVENTS_SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::engine_chat::nudge();
+        } else if kind == "event_update" && !event.is_empty() {
+            note_changed(event);
+            crate::engine_chat::nudge();
         }
         let mut o = json!({ "kind": kind });
         if !room.is_empty() {
@@ -580,6 +631,10 @@ impl Inbox {
             "INSERT INTO room (room_id, network, login_id, portal_id, kind, is_dm, name, created_ts) VALUES (?,?,?,?, 'chat', ?,?,?)",
             params![id, network, login, portal, is_dm, name, now_ms()],
         );
+        // The insert trigger runs before the first change or notification.
+        if crate::private_space::account_hidden(&db, network, login) {
+            self.private.set_room(&id, true);
+        }
         drop(db);
         self.emit("room", &id, "", network, None);
         (id, true)
@@ -820,6 +875,17 @@ impl Inbox {
         }
     }
 
+    /// Whether this person has a name here (as a member of the chat, or a known profile).
+    pub fn has_member_name(&self, room: &str, user: &str) -> bool {
+        self.db()
+            .query_row(
+                "SELECT 1 FROM member WHERE room_id=? AND user_id=? AND displayname<>'' UNION SELECT 1 FROM profile WHERE user_id=? AND displayname<>''",
+                params![room, user, user],
+                |_| Ok(()),
+            )
+            .is_ok()
+    }
+
     pub fn set_profile(&self, user: &str, name: &str, avatar: &str) {
         let _ = self.db().execute(
             "INSERT INTO profile (user_id, displayname, avatar) VALUES (?,?,?)
@@ -854,6 +920,35 @@ impl Inbox {
                  WHERE room_id=?1",
                 params![room, ts, poll_event],
             );
+            if tx.commit().is_err() {
+                return false;
+            }
+        }
+        self.emit("event_update", room, poll_event, "", None);
+        self.emit("room", room, "", "", None);
+        true
+    }
+
+    /// A poll put together from lines goes to the time of its own latest line, earlier as well
+    /// as later (lines once counted in it were another poll's): when it was the chat's last
+    /// line and goes up, the chat's last shown line takes its place.
+    pub fn poll_to_time(&self, room: &str, poll_event: &str, ts: i64) -> bool {
+        let Ok(Some(now)) = self.db().query_row("SELECT ts FROM event WHERE event_id=? AND room_id=? AND redacted=0", params![poll_event, room], |r| r.get::<_, i64>(0)).optional() else {
+            return false;
+        };
+        if ts >= now {
+            return ts > now && self.poll_to_bottom(room, poll_event, ts);
+        }
+        {
+            let mut db = self.db();
+            let Ok(tx) = db.transaction() else { return false };
+            if tx.execute("UPDATE event SET ts=?3 WHERE event_id=?1 AND room_id=?2", params![poll_event, room, ts]).unwrap_or(0) == 0 {
+                return false;
+            }
+            let was_last: bool = tx.query_row("SELECT last_event=? FROM room WHERE room_id=?", params![poll_event, room], |r| r.get(0)).unwrap_or(false);
+            if was_last && let Some((ev, last)) = last_shown(&tx, room) {
+                let _ = tx.execute("UPDATE room SET last_event=?2, last_ts=?3 WHERE room_id=?1", params![room, ev, last]);
+            }
             if tx.commit().is_err() {
                 return false;
             }
@@ -973,15 +1068,9 @@ impl Inbox {
         }
         self.emit("event", m.room, &event, network, None);
         if m.live && !m.mine && !quiet {
-            let (muted, read_upto): (i64, i64) =
-                self.db().query_row("SELECT muted_until, read_upto_ts FROM room WHERE room_id=?", [m.room], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((0, 0));
+            let read_upto: i64 = self.db().query_row("SELECT read_upto_ts FROM room WHERE room_id=?", [m.room], |r| r.get(0)).unwrap_or(0);
             // Already read on another device (a catch-up after it was read there): no notification.
-            // A chat's own choice wins over the app's: off never notifies, on notifies even muted.
-            let unmuted = match self.chat_choice(m.room, "notify") {
-                Some(on) => on,
-                None => muted >= 0 && muted < now_ms(),
-            };
-            if unmuted && m.ts > read_upto {
+            if self.notifies(m.room) && m.ts > read_upto {
                 self.emit("notify", m.room, &event, network, None);
             }
         }
@@ -1190,18 +1279,7 @@ impl Inbox {
                 if !last_hidden {
                     continue;
                 }
-                let shown: Option<(String, i64)> = tx
-                    .query_row(
-                        "SELECT event_id, ts FROM event WHERE room_id=? AND state_key IS NULL AND redacted=0
-                           AND type IN ('m.room.message', 'm.sticker', 'org.matrix.msc3381.poll.start')
-                           AND event_id NOT IN (SELECT event_id FROM hidden) ORDER BY ts DESC, rowid DESC LIMIT 1",
-                        [room],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()
-                    .ok()
-                    .flatten();
-                let _ = match shown {
+                let _ = match last_shown(&tx, room) {
                     Some((ev, ts)) => tx.execute("UPDATE room SET last_event=?2, last_ts=?3 WHERE room_id=?1", params![room, ev, ts]),
                     // Nothing else in it: listed as a chat without messages.
                     None => tx.execute("UPDATE room SET last_event='' WHERE room_id=?1", params![room]),
@@ -1217,6 +1295,13 @@ impl Inbox {
     }
 
     /// A chat's own choice for one of the app's settings (`None`: it follows the app's).
+    /// Whether a new message of this chat may be notified now: not while it is muted (here, or
+    /// in the network's own app, synced), unless the chat's own choice says otherwise.
+    pub fn notifies(&self, room: &str) -> bool {
+        let muted: i64 = self.db().query_row("SELECT muted_until FROM room WHERE room_id=?", [room], |r| r.get(0)).unwrap_or(0);
+        notify_allowed(muted, self.chat_choice(room, "notify"), now_ms())
+    }
+
     pub fn chat_choice(&self, room: &str, key: &str) -> Option<bool> {
         self.db().query_row("SELECT value FROM chat_setting WHERE room_id=? AND key=?", params![room, key], |r| r.get::<_, i64>(0)).optional().ok().flatten().map(|v| v != 0)
     }
@@ -1285,15 +1370,10 @@ impl Inbox {
         if (now_ms() - ts).abs() > 180_000 {
             return;
         }
-        let (author, muted): (String, i64) = {
-            let db = self.db();
-            let author = db.query_row("SELECT sender FROM event WHERE event_id=? AND redacted=0", [target], |r| r.get(0)).unwrap_or_default();
-            let muted = db.query_row("SELECT muted_until FROM room WHERE room_id=?", [room], |r| r.get(0)).unwrap_or(0);
-            (author, muted)
-        };
+        let author: String = self.db().query_row("SELECT sender FROM event WHERE event_id=? AND redacted=0", [target], |r| r.get(0)).unwrap_or_default();
         // Its name as everywhere (names.rs): "" when unknown, the app then names the chat.
         let name = self.known_name(room, sender).unwrap_or_default();
-        if author != ME || muted < 0 || muted > now_ms() {
+        if author != ME || !self.notifies(room) {
             return;
         }
         let id = format!("{target}|{sender}|{key}");
@@ -1537,7 +1617,7 @@ impl Inbox {
 
     /// A chat tag (pinned: `m.favourite`, archived: `fi.omnichat.archived`) set or taken off
     /// by the network; whether it changed here.
-    fn tag_from_network(&self, room: &str, tag: &str, on: bool) -> bool {
+    pub(crate) fn tag_from_network(&self, room: &str, tag: &str, on: bool) -> bool {
         let db = self.db();
         let n = if on {
             db.execute(
@@ -1675,6 +1755,23 @@ impl Inbox {
             params![room, user, event, ts],
         );
         self.emit("receipt", room, &event, network, Some(json!({ "user_id": user, "ts": ts })));
+    }
+
+    /// A person (`user`, as stored) read the chat up to this message. Never backwards: an older
+    /// message read again from the network (scrolling up) leaves what they read since.
+    pub fn receipt_forward(&self, network: &str, room: &str, user: &str, remote_id: &str, ts: i64) {
+        let Some(event) = self.event_of(room, remote_id) else { return };
+        let moved = self
+            .db()
+            .execute(
+                "INSERT INTO receipt (room_id, user_id, event_id, ts) VALUES (?,?,?,?)
+                 ON CONFLICT (room_id, user_id) DO UPDATE SET event_id=excluded.event_id, ts=excluded.ts WHERE excluded.ts > receipt.ts",
+                params![room, user, event, ts],
+            )
+            .unwrap_or(0);
+        if moved > 0 {
+            self.emit("receipt", room, &event, network, Some(json!({ "user_id": user, "ts": ts })));
+        }
     }
 
     /// When a person received ("delivered"), read ("read") or played ("played") one of our
@@ -2070,6 +2167,47 @@ mod tests {
         fn on_change(&self, c: String) {
             self.0.lock().unwrap().push(c);
         }
+    }
+
+    #[test]
+    fn a_mute_and_its_end_decide_notifications() {
+        let now = 1_000_000;
+        assert!(notify_allowed(0, None, now), "not muted");
+        assert!(!notify_allowed(-1, None, now), "muted for good");
+        assert!(!notify_allowed(now + 60_000, None, now), "muted for a while yet");
+        assert!(notify_allowed(now - 1, None, now), "the mute has ended");
+        assert!(notify_allowed(-1, Some(true), now), "the chat asks to be notified even muted");
+        assert!(!notify_allowed(0, Some(false), now), "the chat asks never to be notified");
+    }
+
+    /// Messages of a chat muted (here or in the network's app) bring no notification while
+    /// the mute lasts, and do again once it ended.
+    #[test]
+    fn a_muted_chat_sends_no_notification() {
+        let c = Arc::new(Collect(Mutex::new(vec![])));
+        let i = Inbox::in_memory(c.clone()).unwrap();
+        let (room, _) = i.room_for("whatsapp", "me", "33600000001@s.whatsapp.net", true, "Anna");
+        let notified = |c: &Collect| c.0.lock().unwrap().iter().filter(|t| t.contains("\"kind\":\"notify\"")).count();
+        let mut n = 0;
+        let mut say = |i: &Inbox, id: &str| {
+            n += 1;
+            i.add_message("whatsapp", NewMessage { ts: now_ms() + n, ..msg(&room, id, false) });
+        };
+        say(&i, "a");
+        assert_eq!(notified(&c), 1, "not muted: notified");
+        // Muted in WhatsApp's app for 8 hours (synced).
+        i.chat_state_from_network(&room, &NetChatState { muted_until: Some(now_ms() + 8 * 3_600_000), ..Default::default() }, true);
+        say(&i, "b");
+        assert_eq!(notified(&c), 1, "muted until later: no notification");
+        // Muted for good.
+        i.db().execute("UPDATE room SET muted_until=-1 WHERE room_id=?", [&room]).unwrap();
+        say(&i, "c");
+        assert_eq!(notified(&c), 1);
+        // A mute whose end has passed lets them through again.
+        i.db().execute("UPDATE room SET muted_until=? WHERE room_id=?", params![now_ms() - 1, room]).unwrap();
+        say(&i, "d");
+        assert_eq!(notified(&c), 2, "the mute ended: notified again");
+        assert!(i.notifies(&room));
     }
 
     fn merges_told(c: &Collect) -> Vec<(String, String)> {
