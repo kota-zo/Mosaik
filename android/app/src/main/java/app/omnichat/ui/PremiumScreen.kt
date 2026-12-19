@@ -1,13 +1,16 @@
 package app.omnichat.ui
 
+import app.omnichat.Analytics
+import app.omnichat.Analytics.CheckoutStep
 import app.omnichat.BuildConfig
+import app.omnichat.Prefs
+import kotlinx.coroutines.CancellationException
 
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,16 +24,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.animation.animateContentSize
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.WorkspacePremium
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -62,6 +61,14 @@ import app.omnichat.Repo
 import app.omnichat.shown
 import app.omnichat.tr
 import kotlinx.coroutines.launch
+
+/** Keep checkout IDs local. Only accept Stripe-hosted checkout links returned by our Worker. */
+internal fun checkoutSession(url: String): String? {
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+    if (uri.scheme != "https" || uri.rawAuthority != "checkout.stripe.com") return null
+    val id = uri.rawPath.substringAfterLast('/')
+    return id.takeIf { it.matches(Regex("cs_(?:test|live)_[A-Za-z0-9_]{1,195}")) }
+}
 
 /** A payment link opened from Stripe's page ("omnichat://premium?session=…"), waiting to be claimed. */
 object PremiumReturn {
@@ -92,14 +99,38 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
         app.omnichat.Analytics.paywallOpened(Upsell.focus.ifEmpty { "settings" })
         runCatching { repo.premiumRefresh() }
     }
+    // A deep link and a resume can both finish the same claim. Only the first matching
+    // result clears the pending checkout. A stale return must not erase a newer session.
+    suspend fun claim(session: String, fromLink: Boolean) {
+        try {
+            repo.premiumClaim(session)
+            if (Prefs.pendingCheckout(context)?.first == session) {
+                Prefs.setPendingCheckout(context, null)
+                Analytics.checkout(CheckoutStep.LICENCE_SAVED)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (fromLink) error = e.shown
+            if (Prefs.pendingCheckout(context)?.first == session) {
+                // Background checks can happen before the user has paid. These are
+                // unresolved attempts, not proof of a failed or abandoned payment.
+                Analytics.checkout(if (fromLink) CheckoutStep.CLAIM_FAILED else CheckoutStep.RESUME_PENDING)
+            }
+        }
+    }
     // Back in the app by any way after paying: claim the payment that was started here.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             val (s, at) = app.omnichat.Prefs.pendingCheckout(context) ?: return@repeatOnLifecycle
-            if (System.currentTimeMillis() - at > 24 * 3600_000L) { app.omnichat.Prefs.setPendingCheckout(context, null); return@repeatOnLifecycle }
+            if (System.currentTimeMillis() - at > 24 * 3600_000L) {
+                Prefs.setPendingCheckout(context, null)
+                Analytics.checkout(CheckoutStep.EXPIRED)
+                return@repeatOnLifecycle
+            }
             if (PremiumReturn.session.value == null && busy == null) {
-                runCatching { repo.premiumClaim(s) }.onSuccess { app.omnichat.Prefs.setPendingCheckout(context, null) }
+                claim(s, fromLink = false)
             }
         }
     }
@@ -117,7 +148,7 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
     LaunchedEffect(pending) {
         val s = pending ?: return@LaunchedEffect
         busy = tr("Unlocking premium…"); error = null
-        runCatching { repo.premiumClaim(s) }.onSuccess { app.omnichat.Prefs.setPendingCheckout(context, null) }.onFailure { error = it.shown }
+        claim(s, fromLink = true)
         PremiumReturn.session.value = null
         busy = null
     }
@@ -125,24 +156,42 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
     var yearly by remember { mutableStateOf(false) }
     LaunchedEffect(state.plansUrl) { plans = Premium.plans() }
     fun buy(plan: String) {
-        app.omnichat.Analytics.checkoutStarted(plan)
+        if (busy != null) return
+        Analytics.checkout(CheckoutStep.STARTED, plan)
         busy = tr("Opening the payment page…"); error = null
         scope.launch {
-            runCatching { repo.premiumCheckout(plan) }
-                .onSuccess { url ->
-                    // A published APK never opens Stripe's test mode: its test cards would give a
-                    // real licence for nothing. Paid plans open with the live keys.
-                    if (app.omnichat.GitHubUpdater.enabled && "cs_test_" in url) {
-                        error = tr("Paid plans open after the beta. Until then, Premium is free with your beta code.")
-                        return@onSuccess
-                    }
-                    // Remember the payment: if the browser does not bring the buyer back through
-                    // the link, it is claimed when they come back to this screen.
-                    Regex("cs_(?:test|live)_[A-Za-z0-9]+").find(url)?.let { app.omnichat.Prefs.setPendingCheckout(context, it.value) }
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            try {
+                val url = repo.premiumCheckout(plan)
+                val session = checkoutSession(url)
+                if (session == null) {
+                    Analytics.checkout(CheckoutStep.INVALID_URL, plan)
+                    error = tr("It didn't work")
+                    return@launch
                 }
-                .onFailure { error = it.shown }
-            busy = null
+                if (app.omnichat.GitHubUpdater.enabled && session.startsWith("cs_test_")) {
+                    Analytics.checkout(CheckoutStep.TEST_BLOCKED, plan)
+                    error = tr("Paid plans open after the beta. Until then, Premium is free with your beta code.")
+                    return@launch
+                }
+                Analytics.checkout(CheckoutStep.SESSION_READY, plan)
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {
+                    Analytics.checkout(CheckoutStep.LAUNCH_FAILED, plan)
+                    error = tr("It didn't work")
+                    return@launch
+                }
+                // Only replace an earlier pending checkout once Android accepts the new one.
+                Prefs.setPendingCheckout(context, session)
+                Analytics.checkout(CheckoutStep.LAUNCHED, plan)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Analytics.checkout(CheckoutStep.SESSION_FAILED, plan)
+                error = e.shown ?: tr("It didn't work")
+            } finally {
+                busy = null
+            }
         }
     }
     // Already subscribed: plan changes and the rest happen on Stripe's subscription page, which
@@ -182,13 +231,17 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
         Column(Modifier.fillMaxWidth()) {
             // A free trial from a beta code: Premium until its end, no subscription to manage.
             // The welcome Premium and the days earned by inviting friends: no subscription either.
-            val gift = state.active && state.plan == "premium_gift"
+            val gift = state.active && (state.plan.endsWith("_gift") || state.christmas)
             val trial = state.active && (state.plan.endsWith("_trial") || gift)
-            val paying = state.active && !trial
+            val paying = state.subscription.isNotEmpty()
+            val billedTier = state.subscription.substringBefore('_').let {
+                if (it == "plus" || it == "privacy") it else "premium"
+            }
             val referral by app.omnichat.Referral.state.collectAsState()
             if (state.dev || state.active) Text(
                 when {
                     state.dev -> tr("Development build: everything is unlocked.")
+                    state.christmas -> tr("Christmas gift · Extra Privacy until %1\$s. Your analytics setting stays the same.", dateOf(state.expires))
                     gift -> tr("Free Premium until %1\$s (welcome and invitations). Nothing is charged afterwards: it simply ends.",
                         dateOf(if (referral.until > 0) referral.until / 1000 else state.expires))
                     trial -> tr("Free trial of %1\$s until %2\$s. Nothing is charged afterwards: it simply ends.", planName(state.plan), dateOf(state.expires))
@@ -216,9 +269,8 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
             val hadPlan = (state.active && !gift) || state.dev || state.key.isNotEmpty()
             // Monthly or yearly, for both cards.
             Row(
-                Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(50))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), RoundedCornerShape(50)).padding(4.dp),
+                Modifier.padding(top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)).padding(3.dp),
             ) {
                 val yearLabel = when {
                     freeMonths >= 2 -> tr("Yearly · %1\$s months free", freeMonths)
@@ -238,17 +290,17 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
                     )
                     Box(
                         Modifier.weight(1f)
-                            .then(if (yearly == y) Modifier.shadow(3.dp, RoundedCornerShape(50)) else Modifier)
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(pillBg)
-                            .clickable { yearly = y }.padding(vertical = 10.dp),
+                            .then(if (yearly == y) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)) else Modifier)
+                            .clickable { yearly = y }.padding(vertical = 9.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(label, color = pillText, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             busy?.let {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -264,7 +316,7 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
             )
             TierCard(
                 name = tr("Plus"), tagline = tr("For everyday chatting"),
-                icon = Icons.Default.Bolt, gradient = PlusGradient,
+                icon = Icons.Default.Bolt,
                 plan = plans.firstOrNull { it.id == "plus_$period" }?.let { if (hadPlan) it.copy(trialDays = 0) else it },
                 lines = listOf(
                     tr("3 accounts per network"),
@@ -273,22 +325,23 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
                     tr("Quick replies with a shortcut"),
                     tr("Follow-ups: who waits for you, who never answered"),
                 ),
-                current = paying && !state.dev && state.tier == "plus",
+                current = paying && !state.dev && billedTier == "plus",
                 action = when {
                     state.dev -> null
                     !paying -> ({ buy("plus_$period") })
-                    state.tier != "plus" && state.plan.endsWith(period) -> ({ change("plus_$period") })
+                    billedTier != "plus" && state.subscription.endsWith(period) -> ({ change("plus_$period") })
                     else -> null
                 },
                 actionLabel = if (paying) tr("Switch to Plus") else null,
                 busy = busy != null,
                 // Opened from a Plus feature: that card stands out.
                 highlight = Upsell.focus == "plus",
+                recommended = Upsell.focus == "plus",
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
             TierCard(
                 name = tr("Premium"), tagline = tr("For work and several accounts"),
-                icon = Icons.Default.WorkspacePremium, gradient = PremiumGradient,
+                icon = Icons.Default.WorkspacePremium,
                 plan = plans.firstOrNull { it.id == "premium_$period" }?.let { if (hadPlan) it.copy(trialDays = 0) else it },
                 lines = listOf(
                     tr("Everything in Plus"),
@@ -303,23 +356,25 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
                     tr("Save photos, videos and stories"),
                     tr("Voice messages to text, on your phone"),
                 ),
-                current = paying && !state.dev && state.tier == "premium",
+                current = paying && !state.dev && billedTier == "premium",
                 action = when {
                     state.dev -> null
                     !paying -> ({ buy("premium_$period") })
-                    state.tier == "plus" -> ({ change("premium_$period") })
-                    state.tier == "privacy" && state.plan.endsWith(period) -> ({ change("premium_$period") })
+                    billedTier == "plus" -> ({ change("premium_$period") })
+                    billedTier == "privacy" && state.subscription.endsWith(period) -> ({ change("premium_$period") })
                     else -> null
                 },
-                actionLabel = if (!paying) null else if (state.tier == "privacy") tr("Switch to Premium") else tr("Upgrade to Premium"),
+                actionLabel = if (!paying) null else if (billedTier == "privacy") tr("Switch to Premium") else tr("Upgrade to Premium"),
                 busy = busy != null,
                 highlight = Upsell.focus != "plus" && Upsell.focus != "privacy",
+                // Only named "Recommended" when opened from a feature this plan holds.
+                recommended = Upsell.focus == "premium",
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
             val privacy = plans.firstOrNull { it.id == "privacy_$period" }
             TierCard(
-                name = tr("Extra Privacy"), tagline = tr("No one follows you, not even us"),
-                icon = Icons.Default.Shield, gradient = PrivacyGradient,
+                name = tr("Extra Privacy"), tagline = tr("Advanced privacy"),
+                icon = Icons.Default.Shield,
                 plan = privacy?.let { if (hadPlan) it.copy(trialDays = 0) else it },
                 lines = listOf(
                     tr("Everything in Premium"),
@@ -328,21 +383,22 @@ fun PremiumScreen(repo: Repo, back: () -> Unit, openInvite: () -> Unit = {}) {
                     tr("No third-party pictures in link previews, no trackers on sign-in pages"),
                     tr("Chats locked one by one with your fingerprint"),
                     tr("Scheduled clean-up of what stays on the phone"),
-                    tr("Nothing collected; what was is deleted from our server"),
+                    tr("Private space"),
                 ),
-                current = paying && !state.dev && state.tier == "privacy",
+                current = paying && !state.dev && billedTier == "privacy",
                 action = when {
                     // Offered once the licence server sells it.
                     state.dev || privacy == null -> null
                     !paying -> ({ buy("privacy_$period") })
-                    state.tier != "privacy" -> ({ change("privacy_$period") })
+                    billedTier != "privacy" -> ({ change("privacy_$period") })
                     else -> null
                 },
                 actionLabel = if (paying) tr("Upgrade to Extra Privacy") else null,
                 busy = busy != null,
                 highlight = Upsell.focus == "privacy",
+                recommended = Upsell.focus == "privacy",
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(horizontal = 4.dp)) {
                 Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(15.dp))
                 Text(
@@ -466,111 +522,103 @@ private fun LicenceKeyRow(key: String) {
 }
 
 /**
- * One offer: its mark and name, the price for the chosen period, what it adds (the first lines,
- * all of them on the card that stands out), and the button, in the offer's colours.
+ * One offer, compact and plain: its mark and name, the real price for the chosen period (and what
+ * an offer or a trial bills afterwards), its first three lines (the rest on demand), and the button.
+ * One solid accent, no gradient or glow; the card that matches the feature opened only gets an outline.
  */
 @Composable
 private fun TierCard(
-    name: String, tagline: String, icon: ImageVector, gradient: List<Color>, plan: Premium.Plan?, lines: List<String>,
-    current: Boolean, action: (() -> Unit)?, actionLabel: String?, busy: Boolean, highlight: Boolean = false,
+    name: String, tagline: String, icon: ImageVector, plan: Premium.Plan?, lines: List<String>,
+    current: Boolean, action: (() -> Unit)?, actionLabel: String?, busy: Boolean,
+    highlight: Boolean = false, recommended: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(26.dp)
-    val accent = gradient.last()
-    val short = 5
+    val shape = RoundedCornerShape(16.dp)
+    val accent = MaterialTheme.colorScheme.primary
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val short = 3
     var all by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().clip(shape)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-            // A faint wash of the offer's colour at the top, a little stronger on the one that stands out.
-            .background(Brush.verticalGradient(listOf(gradient.first().copy(alpha = if (highlight) 0.16f else 0.07f), Color.Transparent), endY = 480f))
-            .border(
-                if (highlight) 1.5.dp else 1.dp,
-                if (highlight) Brush.linearGradient(gradient) else SolidColor(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                shape,
-            )
+            .border(1.dp, if (highlight || current) accent.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape)
             .animateContentSize()
-            .padding(20.dp),
+            .padding(16.dp),
     ) {
-        if (highlight && !current) Text(
-            tr("Recommended"), color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 14.dp).clip(RoundedCornerShape(50)).background(Brush.linearGradient(gradient)).padding(horizontal = 10.dp, vertical = 4.dp),
-        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(Brush.linearGradient(gradient)),
+                Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(accent.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
-            ) { Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp)) }
-            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(tagline, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ) { Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp)) }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(tagline, style = MaterialTheme.typography.bodySmall, color = muted)
             }
+            val label = when {
+                current -> tr("Your plan")
+                recommended -> tr("Recommended")
+                else -> null
+            }
+            if (label != null) Text(
+                label, color = accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.12f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
         }
-        // With an offer: its price in large, the usual one struck through beside it.
+        // The price that is charged, for its period; with an offer, the usual one struck through beside it.
         val promo = plan != null && plan.hasPromo && !current
-        if (plan != null) Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 18.dp)) {
+        if (plan != null) Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 12.dp)) {
             Text(
                 money(if (promo) plan.firstAmount else plan.amount, plan.currency),
-                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
-                color = if (promo) accent else Color.Unspecified,
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
             )
             if (promo) Text(
                 money(plan.amount, plan.currency),
-                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium, color = muted,
                 textDecoration = TextDecoration.LineThrough,
-                modifier = Modifier.padding(start = 8.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 8.dp, bottom = 3.dp),
             )
             Text(
                 " " + (if (plan.period == "yearly") tr("per year") else tr("per month")),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 2.dp, bottom = 5.dp),
+                style = MaterialTheme.typography.bodyMedium, color = muted,
+                modifier = Modifier.padding(start = 2.dp, bottom = 3.dp),
             )
         }
-        // The first month's offer (Christmas…): that month's price, until when it is offered.
-        if (promo) PromoBadge(plan!!, accent, Modifier.padding(top = 10.dp))
-        Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)))
-        val shown = if (all || highlight || lines.size <= short + 1) lines else lines.take(short)
+        // The first month's offer (Christmas…): that month's price, then the usual one.
+        if (promo) PromoBadge(plan!!, accent, Modifier.padding(top = 8.dp))
+        Box(Modifier.padding(vertical = 12.dp).fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)))
+        val shown = if (all || lines.size <= short) lines else lines.take(short)
         shown.forEach { line ->
-            Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
-                Box(
-                    Modifier.padding(top = 1.dp).size(20.dp).clip(RoundedCornerShape(50)).background(accent.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Default.Check, contentDescription = null, tint = accent, modifier = Modifier.size(13.dp)) }
-                Text(line, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 12.dp))
+            Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
+                Icon(Icons.Default.Check, contentDescription = null, tint = accent, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+                Text(line, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 10.dp))
             }
         }
-        if (!highlight && lines.size > short + 1) Text(
+        if (lines.size > short) Text(
             if (all) tr("Show less") else tr("Show all") + " (${lines.size})",
             color = accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(8.dp)).clickable { all = !all }.padding(vertical = 6.dp, horizontal = 2.dp),
+            modifier = Modifier.padding(top = 2.dp).clip(RoundedCornerShape(8.dp)).clickable { all = !all }.padding(vertical = 6.dp, horizontal = 2.dp),
         )
-        Spacer(Modifier.height(18.dp))
         val trial = plan?.trialDays ?: 0
-        when {
-            current -> Row(
-                Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(16.dp)).background(accent.copy(alpha = 0.14f)),
-                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-                Text(tr("Your plan"), fontWeight = FontWeight.SemiBold, color = accent, modifier = Modifier.padding(start = 8.dp))
-            }
-            action != null -> Box(
-                Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp))
-                    .background(Brush.horizontalGradient(gradient), alpha = if (busy) 0.5f else 1f)
-                    .clickable(enabled = !busy, onClick = action),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    actionLabel ?: if (trial > 0) tr("Try free for %1\$s days", trial) else tr("Choose %1\$s", name),
-                    fontWeight = FontWeight.SemiBold, color = Color.White, style = MaterialTheme.typography.titleSmall,
-                )
+        if (!current && action != null) {
+            Spacer(Modifier.height(12.dp))
+            val label = actionLabel ?: if (trial > 0) tr("Try free for %1\$s days", trial) else tr("Choose %1\$s", name)
+            if (highlight) Button(
+                onClick = action, enabled = !busy,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = accent),
+            ) { Text(label, fontWeight = FontWeight.SemiBold) }
+            else AccentOutlinedButton(onClick = action, enabled = !busy, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                Text(label, fontWeight = FontWeight.SemiBold)
             }
         }
+        // What a free trial bills once it ends, in full, right under its button.
         if (trial > 0 && !current && action != null && actionLabel == null) Text(
             if (plan != null && plan.hasPromo && plan.promoMonths > 1) tr("Then %1\$s a month for %2\$s months and %3\$s a month after. Cancel before the end and nothing is charged.", money(plan.firstAmount, plan.currency), plan.promoMonths, money(plan.amount, plan.currency))
             else if (plan != null && plan.hasPromo) tr("Then %1\$s the first month and %2\$s a month after. Cancel before the end and nothing is charged.", money(plan.firstAmount, plan.currency), money(plan.amount, plan.currency))
             else tr("Then %1\$s. Cancel before the end and nothing is charged.", plan?.let { money(it.amount, it.currency) + " " + (if (it.period == "yearly") tr("per year") else tr("per month")) }.orEmpty()),
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            style = MaterialTheme.typography.bodySmall, color = muted,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         )
     }
 }
@@ -584,13 +632,13 @@ fun PromoBadge(plan: Premium.Plan, accent: Color, modifier: Modifier = Modifier)
     val off = if (plan.promoPercent > 0) "-${plan.promoPercent} %" else "-" + money(plan.amount - plan.firstAmount, plan.currency)
     Column(modifier.fillMaxWidth()) {
         Text(
-            "$name · $off", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.clip(RoundedCornerShape(50)).background(accent).padding(horizontal = 12.dp, vertical = 5.dp),
+            "$name · $off", color = accent, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 3.dp),
         )
         Text(
             if (plan.promoMonths > 1) tr("%1\$s a month for the first %2\$s months, then %3\$s a month.", money(plan.firstAmount, plan.currency), plan.promoMonths, money(plan.amount, plan.currency))
             else tr("%1\$s the first month, then %2\$s a month.", money(plan.firstAmount, plan.currency), money(plan.amount, plan.currency)),
-            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
         )
     }
 }

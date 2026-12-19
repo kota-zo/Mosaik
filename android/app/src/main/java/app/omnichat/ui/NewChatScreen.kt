@@ -47,7 +47,9 @@ import app.omnichat.Caps
 import app.omnichat.Contact
 import app.omnichat.Networks
 import app.omnichat.Repo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -76,39 +78,73 @@ class ContactsShown internal constructor(
     val shown: List<Contact>,
     val suggestions: Boolean,
     val empty: String,
+    /** Loading the contacts or searching failed (for the query typed now): not an empty list. */
+    val error: String? = null,
+    /** The network's user search for the query typed now hasn't answered yet. */
+    val searching: Boolean = false,
 )
 
 /** Loads a network's contacts and searches its users for [query] (see [ContactList]). */
 @Composable
 fun rememberContacts(repo: Repo, network: String, caps: Caps?, query: String, account: String = ""): ContactsShown {
+    // All of it belongs to one network's account: another one starts from nothing, never
+    // showing the previous one's contacts, results or error.
     var contacts by remember(network, account) { mutableStateOf<List<Contact>?>(null) }
-    var results by remember(network) { mutableStateOf<List<Contact>>(emptyList()) }
-    var error by remember(network) { mutableStateOf<String?>(null) }
+    var contactsError by remember(network, account) { mutableStateOf<String?>(null) }
+    var results by remember(network, account) { mutableStateOf<List<Contact>>(emptyList()) }
+    // The query [results] and [searchError] answer (null: none yet).
+    var searchedFor by remember(network, account) { mutableStateOf<String?>(null) }
+    var searchError by remember(network, account) { mutableStateOf<String?>(null) }
+    val typed = query.trim()
+    val remote = caps?.searchUsers == true && typed.length >= 2
     LaunchedEffect(network, caps, account) {
+        contacts = null
+        contactsError = null
         // Networks without a contact list (Instagram, Messenger): the people you already talk
         // to, as their own "new message" screen suggests them; search finds everyone else.
-        contacts = if (caps?.contacts == true) runCatching { repo.contacts(network, account) }.onFailure { error = it.shown }.getOrDefault(emptyList())
-        else runCatching { repo.rooms(network).filter { it.isDm && (account.isEmpty() || it.loginId == account) } }.getOrDefault(emptyList())
-            .map { Contact(it.id, it.name, it.avatar, emptyList(), "", it.id) }
-    }
-    LaunchedEffect(network, query, caps, account) {
-        results = emptyList()
-        if (caps?.searchUsers == true && query.trim().length >= 2) {
-            delay(400)
-            results = runCatching { repo.searchUsers(network, query, account) }.onFailure { error = it.shown }.getOrDefault(emptyList())
+        var failure: String? = null
+        val loaded = try {
+            if (caps?.contacts == true) repo.contacts(network, account)
+            else repo.rooms(network).filter { it.isDm && (account.isEmpty() || it.loginId == account) }
+                .map { Contact(it.id, it.name, it.avatar, emptyList(), "", it.id) }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            // Suggestions that didn't load are only missing; a contact list that didn't is an error.
+            if (caps?.contacts == true) failure = e.shown
+            emptyList()
         }
+        ensureActive()
+        contactsError = failure
+        contacts = loaded
     }
-    val q = query.trim().lowercase()
+    LaunchedEffect(network, caps, account, typed) {
+        if (!remote) { results = emptyList(); searchedFor = null; searchError = null; return@LaunchedEffect }
+        // The previous query's results stay on screen until this one's answer replaces them.
+        delay(400)
+        var failure: String? = null
+        val found = try { repo.searchUsers(network, typed, account) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failure = e.shown; emptyList() }
+        ensureActive()
+        results = found
+        searchError = failure
+        searchedFor = typed
+    }
+    val searching = remote && searchedFor != typed
+    val error = contactsError ?: searchError.takeIf { remote && searchedFor == typed }
+    val q = typed.lowercase()
     val local = contacts.orEmpty().filter { c ->
         q.isEmpty() || c.name.lowercase().contains(q) || c.identifiers.any { it.lowercase().contains(q) }
     }
-    val shown = (local + results.filter { r -> local.none { it.id == r.id } })
+    val shown = (local + results).distinctBy { it.id }
     return ContactsShown(
         loading = contacts == null,
         shown = shown,
         suggestions = caps != null && caps.contacts != true && local.isNotEmpty(),
+        error = error,
+        searching = searching,
         empty = when {
-            error != null -> error ?: ""
+            error != null -> error
             caps?.searchUsers == true && q.isEmpty() -> tr("Search for a name or username above.")
             caps?.contacts != true && caps?.searchUsers != true -> tr("Type a phone number or username above.")
             q.isEmpty() -> tr("No contacts yet.")
@@ -140,7 +176,19 @@ fun LazyListScope.contactItems(
             modifier = Modifier.clickable { onPick(c) },
         )
     }
-    if (!state.loading && state.shown.isEmpty()) item(key = "contacts-empty") {
+    // Discreet: the network's search is still running, its results will come below.
+    if (state.searching) item(key = "contacts-searching") {
+        Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        }
+    }
+    state.error?.let { e ->
+        item(key = "contacts-error") {
+            Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+        }
+    }
+    // Empty only once nothing is loading or searching, and nothing failed.
+    if (!state.loading && !state.searching && state.error == null && state.shown.isEmpty()) item(key = "contacts-empty") {
         Text(state.empty, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
     }
 }
@@ -177,6 +225,8 @@ private fun NewChatContent(repo: Repo, fixedNetwork: String, back: () -> Unit, o
     var logins by remember { mutableStateOf<Map<String, List<app.omnichat.Login>>>(emptyMap()) }
     var account by remember { mutableStateOf("") }
     var caps by remember { mutableStateOf<Caps?>(null) }
+    // The network [caps] are of: right after switching, they are still the previous one's.
+    var capsNetwork by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var group by remember { mutableStateOf(false) }
     val chosen = remember { mutableStateListOf<Contact>() }
@@ -198,9 +248,22 @@ private fun NewChatContent(repo: Repo, fixedNetwork: String, back: () -> Unit, o
     }
     LaunchedEffect(network) {
         caps = null
-        if (network.isNotEmpty()) caps = runCatching { repo.capabilities(network) }.onFailure { error = it.shown }.getOrNull()
+        capsNetwork = network
+        error = null
         chosen.clear()
+        if (network.isNotEmpty()) {
+            val loaded = try { repo.capabilities(network) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.shown; null }
+            ensureActive()
+            caps = loaded
+        }
     }
+    // Until the network's own capabilities and account are set, nothing is loaded or searched:
+    // never this network with the previous one's account or capabilities.
+    val networkLogins = logins[network].orEmpty()
+    val accountReady = if (networkLogins.size > 1) networkLogins.any { it.id == account } else account.isEmpty()
+    val readyCaps = caps.takeIf { capsNetwork == network && accountReady }
     val context = androidx.compose.ui.platform.LocalContext.current
     // A number typed as people write it ("079 123 45 67", "06.12…", "0041…") is sent in the
     // international form the networks look up, as WhatsApp's own field accepts it.
@@ -216,8 +279,8 @@ private fun NewChatContent(repo: Repo, fixedNetwork: String, back: () -> Unit, o
         }
     }
 
-    val contacts = rememberContacts(repo, network, caps, query, account)
-    val groupToggle: (@Composable () -> Unit)? = if (caps?.createGroup == true) {
+    val contacts = rememberContacts(repo, network, readyCaps, query, account)
+    val groupToggle: (@Composable () -> Unit)? = if (readyCaps?.createGroup == true) {
         { TextButton(onClick = { group = !group; chosen.clear() }) { Text(if (group) tr("Single chat") else tr("New group")) } }
     } else null
     LargeTitlePage(
@@ -267,7 +330,7 @@ private fun NewChatContent(repo: Repo, fixedNetwork: String, back: () -> Unit, o
                         }
                     }) { Text(tr("Create")) }
                 }
-            } else if (typed.length >= 3 && caps?.startChat == true) {
+            } else if (typed.length >= 3 && readyCaps?.startChat == true) {
                 // Anyone, even never talked to: their number (or username) is enough.
                 androidx.compose.material3.ListItem(
                     headlineContent = { Text(tr("Message %1\$s", number ?: typed)) },

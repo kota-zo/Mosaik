@@ -1,5 +1,6 @@
 package app.omnichat.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -125,13 +125,16 @@ fun PremiumHint(perk: Upsell.Perk, text: String, modifier: Modifier = Modifier) 
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, style = MaterialTheme.typography.labelMedium, color = planGradient(tier).last(), fontWeight = FontWeight.SemiBold)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.width(6.dp))
         PlanTag(tier)
     }
 }
 
-/** The colours of Extra Privacy, Plus and Premium. */
+/**
+ * The former colours of Extra Privacy, Plus and Premium. Kept for callers elsewhere; the sale
+ * screens and tags now use one solid accent (the theme's primary), without gradients.
+ */
 val PrivacyGradient = listOf(Color(0xFF0B8F6A), Color(0xFF19C37D))
 val PlusGradient = listOf(Color(0xFF3A7BFF), Color(0xFF00C2FF))
 val PremiumGradient = listOf(Color(0xFF6D5BFF), Color(0xFFB04DFF), Color(0xFFFF5A8A))
@@ -150,7 +153,7 @@ fun lockedTier(perk: Upsell.Perk): Int =
 
 /**
  * The one mark of a paid feature, the same on every screen: the name of the plan it needs
- * (PLUS, PREMIUM, EXTRA PRIVACY) in that plan's colours, right-aligned before the row's control.
+ * (PLUS, PREMIUM, EXTRA PRIVACY), a quiet tint of the accent, right-aligned before the row's control.
  * Shown only while the plan lacks the feature; [tier] 0 shows nothing.
  */
 @Composable
@@ -161,11 +164,12 @@ fun PlanTag(tier: Int, modifier: Modifier = Modifier) {
         tier == Premium.PREMIUM -> tr("PREMIUM")
         else -> tr("PLUS")
     }
+    val accent = MaterialTheme.colorScheme.primary
     Box(
         modifier.clip(RoundedCornerShape(6.dp))
-            .background(Brush.linearGradient(planGradient(tier)))
+            .background(accent.copy(alpha = 0.12f))
             .padding(horizontal = 6.dp, vertical = 1.dp),
-    ) { Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+    ) { Text(label, color = accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
 }
 
 /**
@@ -201,7 +205,9 @@ fun UpsellHost(onInbox: Boolean, hasAccount: suspend () -> Boolean, openPlans: (
     // A free trial only for a phone that never had a plan (as on the plans screen).
     val hadPlan = state.active || state.dev || state.key.isNotEmpty()
     val trial = if (hadPlan) 0 else plans.filter { it.tier == tierName }.maxOfOrNull { it.trialDays } ?: 0
-    val gradient = planGradient(p.tier)
+    val accent = MaterialTheme.colorScheme.primary
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    var allPerks by remember(p) { mutableStateOf(false) }
     // Premium for free by inviting friends (not Extra Privacy, which the gift doesn't hold): the
     // two choices side by side at most once a day, else a small link under the plans.
     val ref by app.omnichat.Referral.state.collectAsState()
@@ -221,57 +227,71 @@ fun UpsellHost(onInbox: Boolean, hasAccount: suspend () -> Boolean, openPlans: (
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
-                Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(Brush.linearGradient(gradient)),
+                Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(accent.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp)) }
-            Spacer(Modifier.height(14.dp))
-            Text(tr(p.title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            ) { Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp)) }
+            Spacer(Modifier.height(12.dp))
+            Text(tr(p.title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             if (p == Upsell.Perk.OFFER) {
                 Text(
                     tr("You've been using Mosaik for a few days. Here is what the plans add, if you need it."),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = muted,
+                    textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
                 )
-                listOf(Upsell.Perk.ACCOUNTS, Upsell.Perk.GHOST_READ, Upsell.Perk.SCHEDULED, Upsell.Perk.GHOST).forEach { item ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
-                        Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFFB04DFF), modifier = Modifier.size(20.dp))
-                        Column(Modifier.padding(start = 10.dp)) {
-                            Text(tr(item.title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                            Text(tr(item.text), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Three of them, the rest on demand.
+                val perks = listOf(Upsell.Perk.ACCOUNTS, Upsell.Perk.GHOST_READ, Upsell.Perk.SCHEDULED, Upsell.Perk.GHOST)
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .animateContentSize().padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    (if (allPerks) perks else perks.take(3)).forEach { item ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = accent, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+                            Column(Modifier.padding(start = 10.dp)) {
+                                Text(tr(item.title), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(tr(item.text), style = MaterialTheme.typography.bodySmall, color = muted)
+                            }
                         }
                     }
+                    if (perks.size > 3) Text(
+                        if (allPerks) tr("Show less") else tr("Show all") + " (${perks.size})",
+                        color = accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 2.dp).clip(RoundedCornerShape(8.dp)).clickable { allPerks = !allPerks }
+                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                    )
                 }
             } else {
                 Text(
-                    tr(p.text), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tr(p.text), style = MaterialTheme.typography.bodyMedium, color = muted,
                     textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp),
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
+            // The plan that has it and its real monthly price (with an offer, the usual one struck through).
             Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     when (p.tier) { Premium.PRIVACY -> tr("Included in Extra Privacy"); Premium.PREMIUM -> tr("Included in Premium"); else -> tr("Included in Plus") },
-                    color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Brush.linearGradient(gradient)).padding(horizontal = 12.dp, vertical = 4.dp),
+                    color = accent, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 3.dp),
                 )
                 if (monthly != null) Text(
                     tr("from %1\$s a month", money(if (monthly.hasPromo) monthly.firstAmount else monthly.amount, monthly.currency)),
                     style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 10.dp),
                 )
-                // With an offer, the usual price struck through beside it.
                 if (monthly != null && monthly.hasPromo) Text(
                     money(monthly.amount, monthly.currency),
-                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelLarge, color = muted,
                     textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
                     modifier = Modifier.padding(start = 6.dp),
                 )
             }
-            if (monthly != null && monthly.hasPromo) PromoBadge(monthly, gradient.last(), Modifier.padding(top = 10.dp))
+            if (monthly != null && monthly.hasPromo) PromoBadge(monthly, accent, Modifier.padding(top = 10.dp))
             if (trial > 0) Text(
                 tr("Free for %1\$s days, then cancel any time.", trial),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.bodySmall, color = muted, modifier = Modifier.padding(top = 8.dp),
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
             if (twoChoices) {
                 // First choice: free, by sharing the invitation link right away.
                 Button(
@@ -279,16 +299,17 @@ fun UpsellHost(onInbox: Boolean, hasAccount: suspend () -> Boolean, openPlans: (
                         app.omnichat.Analytics.track("feature_used", "invite_from_upsell")
                         dismissSheet { app.omnichat.Referral.share(context) }
                     },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PremiumGradient[1]),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
                 ) {
-                    Icon(Icons.Default.CardGiftcard, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.CardGiftcard, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(tr("Get it free by inviting friends"), color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(tr("Get it free by inviting friends"), fontWeight = FontWeight.SemiBold)
                 }
                 Text(
                     tr("%1\$s days of Premium for each friend who uses Mosaik on %2\$s days.", ref.referrerDays, ref.needDays),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall, color = muted,
                     textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
                 )
                 OutlinedButton(
@@ -296,7 +317,8 @@ fun UpsellHost(onInbox: Boolean, hasAccount: suspend () -> Boolean, openPlans: (
                         app.omnichat.Analytics.upsellClicked(p.name.lowercase())
                         dismissSheet { Upsell.focus = tierName; openPlans() }
                     },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
                 ) { Text(if (trial > 0) tr("Try it free") else tr("Buy a plan"), fontWeight = FontWeight.SemiBold) }
             } else {
                 Button(
@@ -304,14 +326,15 @@ fun UpsellHost(onInbox: Boolean, hasAccount: suspend () -> Boolean, openPlans: (
                         app.omnichat.Analytics.upsellClicked(p.name.lowercase())
                         dismissSheet { Upsell.focus = tierName; openPlans() }
                     },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = gradient.last()),
-                ) { Text(if (trial > 0) tr("Try it free") else tr("See the plans"), color = Color.White, fontWeight = FontWeight.SemiBold) }
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                ) { Text(if (trial > 0) tr("Try it free") else tr("See the plans"), fontWeight = FontWeight.SemiBold) }
                 if (free) TextButton(onClick = { dismissSheet { openInvite() } }, modifier = Modifier.padding(top = 4.dp)) {
                     Text(tr("Or get Premium free: invite friends"))
                 }
             }
-            TextButton(onClick = { dismissSheet() }, modifier = Modifier.padding(top = 4.dp)) { Text(tr("Not now")) }
+            TextButton(onClick = { dismissSheet() }, modifier = Modifier.padding(top = 4.dp)) { Text(tr("Not now"), color = MaterialTheme.colorScheme.onSurface) }
         }
     }
 }

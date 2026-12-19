@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -183,29 +185,24 @@ fun MessagePicture(repo: Repo, msg: app.omnichat.Message, maxWidth: Dp, shape: a
     // A picture that couldn't be fetched (a WhatsApp photo gone from its servers is asked from
     // the phone meanwhile): a tap on its place tries again.
     var attempt by remember(msg.mediaUrl) { mutableStateOf(0) }
-    // Photos not downloaded by themselves (the setting, or off Wi-Fi): a tap on the place
-    // downloads one. One seen before (its size kept, or still in memory), or the user's own, shows.
+    // Photos not downloaded by themselves (Media auto-download, for the connection of the
+    // moment): a tap on the place downloads one. One already on the phone, seen before (its size
+    // kept, or still in memory), or the user's own, shows.
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    var allowed by remember(msg.mediaUrl) {
-        mutableStateOf(msg.mine || app.omnichat.Prefs.photosAutoNow(ctx) || PictureSizes.of(msg.mediaUrl) != null || shownCache.get(pictureKey(msg.mediaUrl, 1080)) != null)
+    val bytes = info?.optLong("size") ?: 0L
+    var tapped by remember(msg.mediaUrl) { mutableStateOf(false) }
+    var onPhone by remember(msg.mediaUrl) {
+        mutableStateOf<Boolean?>(if (PictureSizes.of(msg.mediaUrl) != null || shownCache.get(pictureKey(msg.mediaUrl, 1080)) != null) true else null)
     }
+    val ver = app.omnichat.AutoDownload.version.intValue
+    val auto = remember(ver, msg.mediaUrl) { app.omnichat.AutoDownload.now(ctx, app.omnichat.AutoDownload.Kind.PHOTO, bytes) }
+    val allowed = msg.mine || tapped || auto || onPhone == true
     if (!allowed) {
-        Box(
-            (if (size == null) Modifier.size(220.dp, 165.dp) else place).clip(shape).background(LocalSkin.current.surfaceHigh).clickable { allowed = true },
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)).padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Download, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
-                val bytes = info?.optLong("size") ?: 0L
-                Text(
-                    if (bytes > 0) android.text.format.Formatter.formatShortFileSize(ctx, bytes) else app.omnichat.tr("Download"),
-                    color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 6.dp),
-                )
-            }
-        }
+        LaunchedEffect(msg.mediaUrl) { if (onPhone == null) onPhone = repo.mediaCached(msg.mediaUrl) != null }
+        MediaPlaceholder(
+            repo, info?.optString("thumbnail_url").orEmpty(), bytes, checking = onPhone == null,
+            modifier = (if (size == null) Modifier.size(220.dp, 165.dp) else place).clip(shape),
+        ) { tapped = true }
         return
     }
     Box(if (size == null) Modifier else place) {
@@ -213,6 +210,33 @@ fun MessagePicture(repo: Repo, msg: app.omnichat.Message, maxWidth: Dp, shape: a
             val shown = MediaImage(repo, msg.mediaUrl, 1080, place.clip(shape), ContentScale.Fit)
             if (!shown) Box((if (size == null) Modifier.size(220.dp, 165.dp) else place).clip(shape).background(LocalSkin.current.surfaceHigh).clickable { attempt++ })
         }
+    }
+}
+
+/**
+ * The place of media not downloaded by itself (Media auto-download): its thumbnail blurred when
+ * the network sent one, and a pill with its size (or "Download"); a tap downloads it. While
+ * [checking] whether it is on the phone already, the place only.
+ */
+@Composable
+fun MediaPlaceholder(repo: Repo, thumb: String, bytes: Long, checking: Boolean, modifier: Modifier, onTap: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Box(modifier.background(LocalSkin.current.surfaceHigh).clickable(enabled = !checking, onClick = onTap), contentAlignment = Alignment.Center) {
+        if (thumb.isNotEmpty()) MediaImage(repo, thumb, 240, Modifier.matchParentSize().blur(14.dp), ContentScale.Crop)
+        if (!checking) DownloadPill(if (bytes > 0) android.text.format.Formatter.formatShortFileSize(ctx, bytes) else app.omnichat.tr("Download"))
+    }
+}
+
+/** A download arrow and a label (the size) on a dark pill: media waiting for a tap. */
+@Composable
+fun DownloadPill(label: String, busy: Boolean = false) {
+    Row(
+        Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (busy) androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = androidx.compose.ui.graphics.Color.White)
+        else androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Download, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp))
+        Text(label, color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 6.dp))
     }
 }
 
@@ -310,9 +334,14 @@ fun formatTime(ts: Long): String {
  */
 @Composable
 fun NetworkIcon(network: String, size: Dp = 40.dp) {
-    val brush = if (network.isEmpty()) {
-        androidx.compose.ui.graphics.Brush.linearGradient(listOf(androidx.compose.ui.graphics.Color(0xFF6C5CE7), androidx.compose.ui.graphics.Color(0xFF00C2FF)))
-    } else networkBrush(network)
+    if (network.isEmpty()) {
+        Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.28f)).background(androidx.compose.ui.graphics.Color(0xFF271663)), contentAlignment = Alignment.Center) {
+            Image(androidx.compose.ui.res.painterResource(app.omnichat.R.drawable.ic_launcher_fg), "Mosaik",
+                Modifier.requiredSize(size * 1.42f))
+        }
+        return
+    }
+    val brush = networkBrush(network)
     Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.28f)).background(brush), contentAlignment = Alignment.Center) {
         val logo = networkLogo(network)
         val glyphTint = if (network == "snapchat") androidx.compose.ui.graphics.Color(0xFF111111) else androidx.compose.ui.graphics.Color.White
@@ -320,7 +349,7 @@ fun NetworkIcon(network: String, size: Dp = 40.dp) {
         else if (network == "tiktok") TikTokGlyph(size * 0.58f)
         else if (logo != null) androidx.compose.material3.Icon(logo, contentDescription = Networks.name(network), tint = glyphTint, modifier = Modifier.size(size * 0.58f))
         else Text(
-            if (network.isEmpty()) "◆" else Networks.name(network).take(1),
+            Networks.name(network).take(1),
             color = glyphTint, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.42f).sp,
         )
     }

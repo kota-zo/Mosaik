@@ -17,9 +17,17 @@ tr '\n' ' ' < android/app/src/main/java/app/omnichat/ui/WhatsNew.kt | grep -Eq "
   echo "refused: versionCode $code has no \"What's new\" in android/app/src/main/java/app/omnichat/ui/WhatsNew.kt" >&2; exit 1; }
 # Licences of every shipped crate (fails on one outside the allowed list).
 PATH="$HOME/.cargo/bin:$PATH" python3 tools/rust-notices.py android/app/src/rust/assets/THIRD_PARTY_NOTICES.txt
+# DEV=1: the same app (release key, installs over the published one with its data kept), built
+# fast to test on a phone: the engine without link-time optimisation (its crates' builds are
+# reused), the APK without shrinking. Never published (refused below).
+dev_gradle=""
+if [ "${DEV:-}" = 1 ]; then
+  export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_INCREMENTAL=true
+  dev_gradle="-Pdev=true"
+fi
 PREMIUM=1 RELEASE=1 OMNICORE_ABIS="arm64-v8a" sh tools/build-omnicore.sh
 cd android
-flock /tmp/omnichat-gradle.lock ./gradlew --no-daemon --max-workers=2 assembleRelease -Prelease=true
+flock /tmp/omnichat-gradle.lock ./gradlew --no-daemon --max-workers=2 assembleRelease -Prelease=true $dev_gradle
 cd "$root"
 version=$(sed -n 's/.*versionName = if (publishBuild) "\([^"]*\)".*/\1/p' android/app/build.gradle.kts)
 mkdir -p dist
@@ -54,6 +62,11 @@ if [ -s lab/identity-patterns.txt ]; then
   ids=$(mktemp); grep -v '^[[:space:]]*\(#\|$\)' lab/identity-patterns.txt > "$ids"
   if unzip -p "$apk" | grep -aqiF -f "$ids"; then rm -f "$ids"; echo "refused: the publisher's identity is in the APK" >&2; exit 1; fi
   rm -f "$ids"
+fi
+if [ "${DEV:-}" = 1 ]; then
+  cp "$apk" "dist/mosaik-$version-dev.apk"
+  echo "Built dist/mosaik-$version-dev.apk: a fast build to test, never to publish."
+  exit 0
 fi
 cp "$apk" "dist/mosaik-$version.apk"
 sha256sum "dist/mosaik-$version.apk"

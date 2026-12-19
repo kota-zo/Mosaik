@@ -70,6 +70,16 @@ object WhatsNew {
     /** Newest first. Texts are the English originals, translated when shown. */
     val releases: List<Release> = listOf(
         Release(
+            21, "1.0.0 beta 6",
+            listOf(
+                Item(Icons.AutoMirrored.Filled.Login, Color(0xFFE1306C), "Instagram now signs in as its own app, inside Mosaik. Reconnect an account still on the website to get it all."),
+                Item(Icons.Default.Videocam, Color(0xFF34C759), "Instagram calls can be answered and placed from Mosaik."),
+                Item(Icons.Default.Wifi, Color(0xFFFFB300), "Snapchat: every chat is listed, and messages and Snaps arrive in real time."),
+                Item(Icons.Default.Image, Color(0xFF25D366), "Choose what downloads by itself on mobile data, Wi-Fi and roaming."),
+                Item(Icons.Default.AutoAwesome, Color(0xFF8767FF), "A new look: the Iris icon, five other free icons and softer chat bubbles."),
+            ),
+        ),
+        Release(
             20, "1.0.0 beta 5",
             listOf(
                 Item(Icons.AutoMirrored.Filled.Login, Color(0xFF25D366), "WhatsApp: pick your country next to the number, as in WhatsApp."),

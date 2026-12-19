@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -44,7 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -137,14 +143,20 @@ fun PollMessage(repo: Repo, roomId: String, msg: Message, textColor: Color = Col
         val total = poll.answers.sumOf { it.count }.coerceAtLeast(1)
         poll.answers.forEach { a ->
             val tappable = poll.tap(a.id) != null
+            val canSeeVotes = poll.can.voters && a.count > 0
             Column(
                 Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp))
                     .combinedClickable(
-                        enabled = tappable || poll.can.voters,
-                        onClick = { if (tappable) vote(a.id) else if (poll.can.voters) votersOf = a.id },
-                        onLongClick = if (poll.can.voters) ({ votersOf = a.id }) else null,
+                        enabled = tappable || canSeeVotes,
+                        role = Role.Button,
+                        onClickLabel = if (!tappable && canSeeVotes) tr("See votes") else null,
+                        onClick = { if (tappable) vote(a.id) else if (canSeeVotes) votersOf = a.id },
+                        onLongClickLabel = if (tappable && canSeeVotes) tr("See votes") else null,
+                        onLongClick = if (tappable && canSeeVotes) ({ votersOf = a.id }) else null,
                     )
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .semantics { selected = a.mine }
+                    .heightIn(min = 48.dp).padding(4.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val mark = when {
@@ -213,43 +225,51 @@ private fun endLabel(ts: Long): String {
     return if (soon) clockTime(ts) else DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ts))
 }
 
+@Composable
 private fun voterNames(list: List<PollVoter>, max: Int): String {
-    val names = list.map { if (it.me) tr("You") else it.name.ifEmpty { tr("Unknown") } }
-    return if (names.size <= max) names.joinToString(", ") else names.take(max).joinToString(", ") + " " + tr("+%1\$s", names.size - max)
+    val members = LocalParticipants.current
+    val names = list.take(max).joinToString(", ") { participantLabel(it.id, members[it.id], it.name, it.me) }
+    return if (list.size <= max) names else names + " " + tr("+%1\$s", list.size - max)
 }
 
 /** Who voted for each answer ([only]: one answer; "" for all). Discord and Telegram are asked. */
 @Composable
 private fun PollVotersDialog(repo: Repo, roomId: String, pollId: String, poll: PollState, only: String, close: () -> Unit) {
     val answers = poll.answers.filter { only.isEmpty() || it.id == only }
-    val fetched = remember { mutableStateMapOf<String, List<PollVoter>>() }
+    val fetched = remember(pollId, only) { mutableStateMapOf<String, List<PollVoter>>() }
+    val failed = remember(pollId, only) { mutableStateMapOf<String, Boolean>() }
     LaunchedEffect(pollId, only) {
         for (a in answers) {
             if (a.count == 0) continue
-            runCatching { repo.pollVoters(roomId, pollId, a.id) }.getOrNull()?.let { fetched[a.id] = it }
+            runCatching { repo.pollVoters(roomId, pollId, a.id) }
+                .onSuccess { fetched[a.id] = it }.onFailure { failed[a.id] = true }
         }
     }
     val skin = LocalSkin.current
     MosaikSheet(title = poll.question, onDismiss = close) {
         SheetCard {
-            Column(
-                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            LazyColumn(
+                Modifier.heightIn(max = 520.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 answers.forEach { a ->
-                    Column {
+                    val voters = fetched[a.id]?.ifEmpty { a.voters } ?: a.voters
+                    item {
                         Text(
                             (if (a.emoji.isNotEmpty()) a.emoji + " " else "") + a.text + " · " + if (a.count == 1) tr("1 vote") else tr("%1\$s votes", a.count),
                             style = MaterialTheme.typography.titleSmall, color = skin.text,
+                            modifier = Modifier.padding(vertical = 6.dp).semantics { heading() },
                         )
-                        val voters = fetched[a.id] ?: a.voters
                         when {
                             a.count == 0 -> Text(tr("No votes"), style = MaterialTheme.typography.bodySmall, color = skin.textDim)
+                            voters.isEmpty() && failed[a.id] == true -> Text(tr("It didn't work"), color = skin.textDim)
+                            voters.isEmpty() && a.id !in fetched -> Text(tr("Loading…"), color = skin.textDim)
                             voters.isEmpty() -> Text(tr("Who voted isn't shown for this poll."), style = MaterialTheme.typography.bodySmall, color = skin.textDim)
-                            else -> voters.forEach { v ->
-                                Text(if (v.me) tr("You") else v.name.ifEmpty { tr("Unknown") }, style = MaterialTheme.typography.bodyMedium, color = skin.text, modifier = Modifier.padding(top = 2.dp))
-                            }
+                            else -> Unit
                         }
+                    }
+                    if (a.count > 0) items(voters) { v ->
+                        ParticipantRow(repo, v.id, v.name, v.me, close)
                     }
                 }
             }

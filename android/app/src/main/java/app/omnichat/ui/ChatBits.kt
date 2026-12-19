@@ -13,12 +13,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.text.withLink
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -35,7 +38,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
+import app.omnichat.tr
 
 /**
  * A sent message's state, drawn the way each app draws it, and animated from one state to
@@ -338,10 +347,14 @@ fun TextWithMeta(text: androidx.compose.ui.text.AnnotatedString, style: androidx
     }
 }
 
-/** The reactions under a message: one compact pill, emojis then the count. */
+/** Tap an emoji to react, or hold it / tap the count to see who reacted. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ReactionPill(repo: app.omnichat.Repo, reactions: List<app.omnichat.Reaction>, skin: Skin, onReact: (String) -> Unit) {
     val total = reactions.sumOf { it.count }
+    val details = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val available = LocalShowMember.current != null && reactions.any { r -> r.senders.any { it.isNotBlank() } }
+    if (details.value && available) ReactionMembers(repo, reactions) { details.value = false }
     val mineAny = reactions.any { it.mine }
     androidx.compose.material3.Surface(
         shape = RoundedCornerShape(50),
@@ -351,14 +364,31 @@ fun ReactionPill(repo: app.omnichat.Repo, reactions: List<app.omnichat.Reaction>
     ) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             reactions.sortedByDescending { it.count }.take(3).forEach { r ->
-                Box(Modifier.clip(CircleShape).clickable { onReact(r.key) }.padding(horizontal = 1.dp)) {
-                    ReactionEmoji(repo, r.key, 16.dp, 14f)
+                Box(
+                    Modifier.clip(CircleShape)
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClickLabel = if (r.mine) tr("Remove") else tr("Add"),
+                            onClick = { onReact(r.key) },
+                            onLongClickLabel = if (available) tr("Reactions") else null,
+                            onLongClick = if (available) ({ details.value = true }) else null,
+                        )
+                        .semantics { selected = r.mine }
+                        .size(30.dp),
+                    contentAlignment = Alignment.Center,
+                ) { ReactionEmoji(repo, r.key, 16.dp, 14f) }
+            }
+            if (total > 1 || available) {
+                val action = if (!available) Modifier else Modifier
+                    .clickable(role = Role.Button, onClickLabel = tr("Reactions")) { details.value = true }
+                    .widthIn(min = 40.dp).heightIn(min = 30.dp)
+                Box(action.padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.Text(
+                        "$total", style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                        color = if (skin.id == "telegram" && mineAny) skin.onAccent else skin.textDim,
+                    )
                 }
             }
-            if (total > 1) androidx.compose.material3.Text(
-                "$total", style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                color = if (skin.id == "telegram" && mineAny) skin.onAccent else skin.textDim, modifier = Modifier.padding(start = 3.dp, end = 1.dp),
-            )
         }
     }
 }
@@ -369,7 +399,9 @@ fun ReactionPill(repo: app.omnichat.Repo, reactions: List<app.omnichat.Reaction>
 fun ReactionEmoji(repo: app.omnichat.Repo, key: String, size: androidx.compose.ui.unit.Dp, fontSp: Float) {
     val customId = key.substringAfterLast(':', "").takeIf { ':' in key && it.isNotEmpty() && it.all(Char::isDigit) }
     if (customId != null) {
-        val shown = MediaImage(repo, "https://cdn.discordapp.com/emojis/$customId.webp?size=48", 64, Modifier.size(size), androidx.compose.ui.layout.ContentScale.Fit)
+        val shown = MediaImage(repo, "https://cdn.discordapp.com/emojis/$customId.webp?size=48", 64,
+            Modifier.size(size).clearAndSetSemantics { contentDescription = key.substringBefore(':') },
+            androidx.compose.ui.layout.ContentScale.Fit)
         if (!shown) androidx.compose.material3.Text(":${key.substringBefore(':')}:", fontSize = androidx.compose.ui.unit.TextUnit(fontSp * 0.8f, androidx.compose.ui.unit.TextUnitType.Sp), maxLines = 1, softWrap = false)
     } else {
         androidx.compose.material3.Text(key, fontSize = androidx.compose.ui.unit.TextUnit(fontSp, androidx.compose.ui.unit.TextUnitType.Sp), maxLines = 1, softWrap = false)

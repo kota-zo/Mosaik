@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -34,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
@@ -92,6 +94,8 @@ import org.json.JSONObject
 fun NotesRow(repo: Repo, notes: List<IgNote>, myPic: String = "", followRequests: Int = 0, openFollowRequests: () -> Unit = {}, changed: () -> Unit) {
     var editing by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf<IgNote?>(null) }
+    val context = LocalContext.current
+    val camera = remember(context) { instagramEntry(context, instants = true) }
     val mine = notes.firstOrNull { it.mine }
     Box(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         // The notes scroll under the heart: they run to the screen's edge and fade out
@@ -119,6 +123,22 @@ fun NotesRow(repo: Repo, notes: List<IgNote>, myPic: String = "", followRequests
             contentPadding = PaddingValues(start = 12.dp, end = 72.dp),
         ) {
             item(key = "mine") { NoteBubble(repo, mine?.label() ?: tr("+ Note"), tr("Your note"), mine?.pic?.ifEmpty { null } ?: myPic, faded = mine == null) { editing = true } }
+            if (camera != null) item(key = "instagram-instants") {
+                Column(
+                    Modifier.width(80.dp).clip(RoundedCornerShape(16.dp)).clickable { openInstagramEntry(context, camera) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.size(52.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Collections, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("Instants"), style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.width(3.dp))
+                        Icon(Icons.Default.OpenInNew, contentDescription = tr("Open in Instagram"), modifier = Modifier.size(12.dp))
+                    }
+                }
+            }
             items(notes.filter { !it.mine }, key = { it.id }) { n ->
                 NoteBubble(repo, n.label(), n.name.ifEmpty { n.username }, n.pic) { if (n.audio.isNotEmpty()) listening = n }
             }
@@ -858,4 +878,18 @@ fun TikTokViewer(repo: Repo, videoId: String, cover0: String = "", close: () -> 
         if (commenting) post?.let { p -> IgCommentsSheet(repo, p) { commenting = false } }
     }
     profileOf?.let { TikTokProfilePage(repo, it) { profileOf = null } }
+}
+
+// A handoff only. Never pass an account, chat, token or attachment to another app.
+internal fun instagramEntry(context: android.content.Context, instants: Boolean): android.content.Intent? {
+    val pm = context.packageManager
+    val route = if (instants) "instagram://quick_snap_creation_camera" else "instagram://direct-inbox"
+    val direct = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(route))
+        .setPackage("com.instagram.android")
+    if (direct.resolveActivity(pm) != null) return direct
+    return if (instants) pm.getLaunchIntentForPackage("com.instagram.moonshot") else null
+}
+
+internal fun openInstagramEntry(context: android.content.Context, intent: android.content.Intent) {
+    runCatching { context.startActivity(intent) }.onFailure { Banner.error(tr("Couldn't open")) }
 }

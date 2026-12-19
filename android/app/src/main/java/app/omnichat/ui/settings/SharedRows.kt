@@ -1,5 +1,10 @@
 package app.omnichat.ui.settings
 
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,7 +65,7 @@ fun AccentPicker(swatch: Dp = 32.dp) {
     val uiVer by Prefs.uiVersion.collectAsState()
     val accentPreset = remember(uiVer) { Prefs.accentPreset(context) }
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(swatch * 0.32f),
     ) {
         AccentOptions.forEach { opt ->
@@ -71,10 +76,11 @@ fun AccentPicker(swatch: Dp = 32.dp) {
                     .clip(CircleShape)
                     .background(c)
                     .then(if (sel) Modifier.border(swatch * 0.08f, skin.text, CircleShape) else Modifier)
-                    .clickable { Prefs.setAccentPreset(context, opt.id) },
+                    .semantics { contentDescription = opt.label }
+                    .selectable(selected = sel, role = Role.RadioButton) { Prefs.setAccentPreset(context, opt.id) },
                 contentAlignment = Alignment.Center,
             ) {
-                if (sel) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(swatch / 2))
+                if (sel) Icon(Icons.Default.Check, contentDescription = null, tint = if (skin.dark) Color(0xFF10121A) else Color.White, modifier = Modifier.size(swatch / 2))
             }
         }
     }

@@ -118,8 +118,20 @@ interface EngineApi {
     fun snapchatStorySeen(loginID: String, snapID: String, ownerID: String, createdMs: Long, expiresMs: Long, tell: Boolean): Unit = throw UnsupportedOperationException("not in this engine")
     fun markStatusSeen(roomID: String, eventID: String, tellSender: Boolean): Unit
     fun mediaPath(uri: String): String
+    /** The media's file when already on the phone, "" when not (never downloads). */
+    fun mediaCached(uri: String): String = ""
     fun tiktokVideo(itemID: String): String = throw UnsupportedOperationException("not in this engine")
     fun messageInfo(roomID: String, eventID: String): String = throw UnsupportedOperationException("not in this engine")
+    fun linkPreviews(): Boolean
+    fun setLinkPreviews(on: Boolean)
+    fun sendLiveLocation(roomId: String, lat: Double, lon: Double, minutes: UInt): String
+    fun moveLiveLocation(roomId: String, eventId: String, lat: Double, lon: Double)
+    fun stopLiveLocation(roomId: String, eventId: String)
+    fun whatsappSendEvent(roomId: String, name: String, description: String, startMs: Long, endMs: Long, place: String, asCall: Boolean): String
+    fun whatsappAnswerEvent(roomId: String, eventId: String, answer: String)
+    fun whatsappAnswerBusiness(roomId: String, eventId: String, index: UInt): String
+    fun whatsappSendGroupInvite(roomId: String, groupRoomId: String): String
+    fun profilePhoto(roomID: String, userID: String): String
     fun myProfile(network: String, loginID: String): String
     fun networkCapabilities(network: String): String
     fun networks(): String
@@ -151,6 +163,7 @@ interface EngineApi {
     fun scheduleMessage(roomID: String, text: String, path: String, replyTo: String, sendAtMS: Long): Long
     fun scheduled(roomID: String): String
     fun search(query: String, limit: Long): String
+    fun searchInbox(query: String, limit: Long, network: String, loginId: String, links: Boolean): String
     fun searchUsersAs(network: String, loginID: String, query: String): String
     fun seedDemo(): Unit
     fun sendDueNow(): Unit
@@ -193,6 +206,7 @@ interface EngineApi {
     fun setDefaultAccount(network: String, loginID: String): Unit = throw UnsupportedOperationException("not in this engine")
     /** Snapchat: reads the account's chats here again when another session took its key. */
     fun snapUseHere(loginID: String): Unit = throw UnsupportedOperationException("not in this engine")
+    fun instagramEndWebSession(loginID: String): Unit = throw UnsupportedOperationException("not in this engine")
     fun setPinned(roomID: String, pinned: Boolean): Unit
     fun setRoomAvatar(roomID: String, path: String): Unit
     fun setRoomName(roomID: String, name: String): Unit

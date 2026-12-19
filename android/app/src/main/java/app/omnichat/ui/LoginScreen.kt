@@ -124,10 +124,21 @@ private fun officialDomainOf(network: String): String = when (network) {
  * - Pairing code & QR: Clean Apple pairing cards, spaced monospace code, numbered steps & live confirmation status.
  */
 @Composable
-fun LoginScreen(repo: Repo, network: String, flow: String, done: () -> Unit) {
-    // SMS have no login: only Android's permissions.
-    if (network == "sms") return SmsLogin(done)
-    LoginFlow(repo, network, flow, done)
+fun LoginScreen(repo: Repo, network: String, flow: String, cancel: () -> Unit, done: () -> Unit) {
+    if (network == "sms") {
+        // SmsLogin has one exit for both Back and enabling SMS. Only the latter adds an account.
+        val scope = rememberCoroutineScope()
+        SmsLogin {
+            scope.launch {
+                val enabled = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.omnichat.SmsBridge.engine()?.smsEnabled() == true
+                }
+                if (enabled) done() else cancel()
+            }
+        }
+        return
+    }
+    LoginFlow(repo, network, flow, cancel, done)
 }
 
 /** Closes the keyboard, whether a Compose field or an Android view (assisted form) has it. */
@@ -148,7 +159,7 @@ internal fun rememberHideKeyboard(): () -> Unit {
 }
 
 @Composable
-private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Unit) {
+private fun LoginFlow(repo: Repo, network: String, flow: String, cancel: () -> Unit, done: () -> Unit) {
     val skin = LocalSkin.current
     val hideKeyboard = rememberHideKeyboard()
     val scope = rememberCoroutineScope()
@@ -175,6 +186,8 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
             session = res.optString("session_id", session)
             step = res.getJSONObject("step")
             inputError = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             val m = e.message ?: e.toString()
             // Where logins stop, by network, step and kind of error (the error's text stays
@@ -209,8 +222,12 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
         when (s.optString("type")) {
             "display_and_wait" -> run { repo.waitLogin(session) }
             "complete" -> {
-                hideKeyboard()
-                app.omnichat.OmniApp.instance.accountsChanged()
+                // The account is in: nothing after this point may take the app down with it.
+                runCatching { hideKeyboard() }
+                runCatching { app.omnichat.Analytics.milestone("first_account_connected") }
+                runCatching { app.omnichat.OmniApp.instance.accountsChanged() }
+                    .onFailure { android.util.Log.w("Mosaik", "login complete ($network): ${it.javaClass.simpleName} telling the screens") }
+                android.util.Log.i("Mosaik", "login complete: $network")
                 delay(350)
                 // Snapchat's own choices, once, now that it means something.
                 if (network == "snapchat" && !app.omnichat.Prefs.snapChoicesAsked(context)) snapChoices = true else done()
@@ -243,7 +260,7 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
             IosNavHeader(
                 title = "",
                 backLabel = tr("Accounts"),
-                onBack = done,
+                onBack = cancel,
                 trailing = { IosTrustBadge(tr("Local")) },
             )
         }
@@ -251,7 +268,7 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
         val err = error
         if (err != null) {
             Column(
-                Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -332,7 +349,8 @@ private fun LoginFlow(repo: Repo, network: String, flow: String, done: () -> Uni
                 network = network,
                 params = s.getJSONObject("cookies"),
                 busy = busy,
-                onCancel = done,
+                onCancel = cancel,
+                onPageGone = { error = tr("The login page stopped. Try again.") },
             ) { input ->
                 hideKeyboard()
                 scope.launch { run { repo.submitLogin(session, input) } }
@@ -755,9 +773,12 @@ private fun UserInputStep(
                     for (idx in normalIndices) {
                         val f = fields.getJSONObject(idx)
                         val id = f.getString("id")
-                        var v = (values[id] ?: f.optString("default_value")).trim()
-                        if (f.optString("type") == "phone_number") v = normalizePhone(v, country)
-                        out.put(id, v)
+                        val value = values[id] ?: f.optString("default_value")
+                        out.put(id, when (f.optString("type")) {
+                            "password" -> value
+                            "phone_number" -> normalizePhone(value.trim(), country)
+                            else -> value.trim()
+                        })
                     }
                     submit(out)
                 },
@@ -824,6 +845,7 @@ private fun CookieStep(
     params: JSONObject,
     busy: Boolean,
     onCancel: () -> Unit,
+    onPageGone: () -> Unit,
     submit: (JSONObject) -> Unit,
 ) {
     val skin = LocalSkin.current
@@ -1073,6 +1095,15 @@ private fun CookieStep(
                             if (request.isForMainFrame) android.util.Log.w("Mosaik", "login page ($network): ${error.description} on ${pageTrace(request.url.toString())}")
                         }
 
+                        // Without this, the page's process ending (killed for memory while the
+                        // new account syncs, or crashed) ended the whole app.
+                        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean =
+                            app.omnichat.WebViewGone.handle(view, detail, "login $network") {
+                                if (webView === view) webView = null
+                                // The session already went to the engine: the login goes on there.
+                                if (!submitted) onPageGone()
+                            }
+
                         override fun onPageFinished(view: WebView, pageUrl: String) {
                             currentUrl = pageUrl
                             view.evaluateJavascript(NO_AUTOCAP_JS.replace("__K__", jsKey + "n"), null)
@@ -1273,6 +1304,11 @@ private fun DiscordCaptcha(params: String, done: (String) -> Unit) {
                 )
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                // Its page's process ending doesn't end the app (WebViewGone).
+                webViewClient = object : WebViewClient() {
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean =
+                        app.omnichat.WebViewGone.handle(view, detail, "discord captcha")
+                }
                 addJavascriptInterface(object {
                     @JavascriptInterface
                     fun done(token: String) {
@@ -1309,6 +1345,9 @@ private fun SignalCaptcha(url: String, done: (String) -> Unit) {
                         }
                         return false
                     }
+
+                    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean =
+                        app.omnichat.WebViewGone.handle(view, detail, "signal captcha")
                 }
                 loadUrl(url.ifEmpty { "https://signalcaptchas.org/registration/generate.html" })
             }

@@ -139,15 +139,17 @@ g) Mises à jour. La version publiée sur GitHub demande à GitHub (GitHub, Inc.
    l'adresse IP du téléphone ; nous ne recevons rien. Environ une fois par semaine, et quand notre
    serveur ne répond pas, l'application lit aussi sur GitHub un petit fichier signé qui indique
    l'adresse actuelle de notre serveur (sans rien envoyer d'autre que la demande elle-même).
-h) Statistiques anonymes d'usage. Pour améliorer Mosaik et comprendre quelles fonctions et offres
-   sont les plus utiles, l'application envoie à notre serveur Cloudflare des compteurs anonymes,
-   additionnés sur le téléphone et envoyés au plus toutes les 6 heures (version de
-   l'application, langue, formule, version d'Android, réseaux utilisés, fonctions et écrans
-   consultés, offres vues). Aucun identifiant du téléphone ou de l'installation n'est envoyé : le
-   serveur ne garde que ces compteurs et ne peut pas relier un envoi à vous. Aucun message,
-   contact, nom d'utilisateur ni contenu privé n'est jamais envoyé. Vous pouvez vous y opposer à
-   tout moment dans Réglages → À propos (l'interrupteur est aussi sur l'écran d'accueil, avant
-   tout envoi). Conservation : 3 mois environ.
+h) Statistiques anonymes d'usage. Sur Android, ces statistiques sont désactivées par défaut.
+   Vous pouvez les activer à l'accueil ou dans Réglages → À propos, puis les désactiver à tout
+   moment. Si vous les activez, le téléphone additionne les compteurs et les envoie à Cloudflare
+   au plus toutes les 6 heures pour améliorer Mosaik. Ils décrivent la version de l'application
+   et d'Android, la langue, la formule, les réseaux et fonctions utilisés, les écrans consultés,
+   les erreurs, les offres vues et les étapes du paiement. Ces compteurs ne contiennent ni
+   identifiant d'installation ou de téléphone, ni lien de paiement, ni message, contact, nom
+   d'utilisateur ou contenu privé. Ils sont conservés environ 3 mois. Les paiements traités
+   par Stripe sont comptés séparément côté serveur, même si les statistiques sont désactivées.
+   Pour éviter les doublons, le serveur conserve une empreinte de l'événement et de la session
+   de paiement pendant quatre jours.
 i) Transcription des messages vocaux (Premium). Elle se fait entièrement sur le téléphone : ni le
    son ni le texte n'en sortent. Le modèle que vous choisissez est téléchargé depuis Hugging Face
    (Hugging Face, Inc., États-Unis), qui voit l'adresse IP du téléphone ; nous ne recevons rien.
@@ -386,14 +388,15 @@ g) Updates. The version published on GitHub asks GitHub (GitHub, Inc., United St
    IP address; we receive nothing. About once a week, and when our server does not answer, the
    app also reads a small signed file on GitHub giving our server's current address (sending
    nothing but the request itself).
-h) Anonymous usage statistics. To improve Mosaik and understand which features and plans are most
-   useful, the app sends anonymous counters to our Cloudflare server, added up on the phone and
-   sent at most every 6 hours (app version, language, plan, Android version, active networks,
-   features and screens used, offers seen). No phone or install identifier is sent: the server
-   keeps only these counters and cannot tie a batch to you. No messages, contacts, usernames or
-   private content are ever sent. You can object at any time in Settings → About (the switch is also on the welcome screen,
-   before anything is sent). Kept for about
-   3 months.
+h) Anonymous usage statistics. On Android these are off by default. You can enable them on the
+   welcome screen or in Settings → About and turn them off at any time. If enabled, the phone
+   adds up counters and sends them to Cloudflare at most every 6 hours to improve Mosaik.
+   These cover app and Android versions, language, plan, networks and features used, screens
+   visited, errors, offers viewed and checkout steps. Counters include no phone or install ID,
+   payment link, messages, contacts, usernames or private content. They are kept for about
+   3 months. Stripe checkout outcomes are counted separately on the server even when app
+   statistics are off. To avoid duplicates the server keeps a hash of the outcome and checkout
+   session for four days.
 i) Voice message transcription (Premium). It happens entirely on the phone: neither the sound nor the
    text leaves it. The model you choose is downloaded from Hugging Face (Hugging Face, Inc.,
    United States), which sees the phone's IP address; we receive nothing.

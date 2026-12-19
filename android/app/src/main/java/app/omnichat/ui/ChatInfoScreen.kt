@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.TimerOff
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.FiberManualRecord
@@ -105,7 +107,8 @@ fun ChatInfoScreen(
     val scope = rememberCoroutineScope()
     var info by remember { mutableStateOf<RoomInfo?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var viewPhoto by remember { mutableStateOf<String?>(null) }
+    var viewPhoto by remember(roomId) { mutableStateOf<String?>(null) }
+    var avatar by remember(roomId) { mutableStateOf<ProfilePhoto?>(null) }
     var editing by remember { mutableStateOf<String?>(null) } // "name" | "topic"
     var confirm by remember { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
     var addMember by remember { mutableStateOf(false) }
@@ -114,13 +117,12 @@ fun ChatInfoScreen(
     var exportDialog by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var chatSettings by remember { mutableStateOf(false) }
+    var muting by remember { mutableStateOf(false) }
     if (searching) ChatSearchDialog(repo, roomId, close = { searching = false }) { hit -> searching = false; ChatJump.set(roomId, hit.eventId); back() }
-    var igProfile by remember { mutableStateOf<String?>(null) }
     // An Instagram chat's profiles act as the chat's own account (several accounts).
     var chatLogin by remember(roomId) { mutableStateOf<String?>(null) }
     LaunchedEffect(roomId) { chatLogin = runCatching { repo.room(roomId)?.loginId }.getOrNull().orEmpty() }
     val igRepo = if (info?.network == "instagram") repo.asIgAccount(chatLogin.orEmpty()) else repo
-    var ttProfile by remember { mutableStateOf<String?>(null) }
     var linkPicker by remember { mutableStateOf(false) }
     // Telegram: a forum's new topic (its name being typed), a group's invite link.
     var newTopic by remember { mutableStateOf<String?>(null) }
@@ -171,7 +173,7 @@ fun ChatInfoScreen(
         run {
             item {
                 Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.clickable(enabled = photo.isNotEmpty()) { viewPhoto = photo }) {
+                    Box(Modifier.clickable(enabled = photo.isNotEmpty()) { avatar = ProfilePhoto(photo, i.network, roomId, i.other, roomPhoto = true) }) {
                         Avatar(repo, i.other?.name ?: i.name, photo, i.network, 120.dp)
                     }
                     Spacer(Modifier.height(12.dp))
@@ -309,10 +311,38 @@ fun ChatInfoScreen(
             }
             item { HorizontalDivider() }
             item {
+                // Muted for a while or for good, as WhatsApp offers it; where the network has a
+                // mute of its own, its app is muted too (and a mute set there shows here).
+                val net = Networks.name(i.network)
+                val state = when {
+                    !i.muted -> null
+                    i.mutedUntil < 0 -> tr("Always")
+                    else -> tr("Until %1\$s", formatTime(i.mutedUntil))
+                }
+                val where = if (app.omnichat.ChatMute.muteSynced(i.network)) tr("Also on %1\$s", net) else tr("In Mosaik only")
                 ListItem(
                     headlineContent = { Text(tr("Mute notifications")) },
-                    trailingContent = { IosSwitch(i.muted, { on -> act { repo.setMuted(roomId, if (on) -1 else 0) } }) },
+                    supportingContent = { Text(listOfNotNull(state, where).joinToString(" · ")) },
+                    trailingContent = { IosSwitch(i.muted, { on -> if (on) muting = true else act { repo.setMuted(roomId, 0) } }) },
+                    modifier = Modifier.clickable { muting = true },
                 )
+            }
+            item {
+                var room by remember { mutableStateOf<app.omnichat.Room?>(null) }
+                LaunchedEffect(roomId, i) { room = runCatching { repo.room(roomId) }.getOrNull() }
+                room?.let { r ->
+                    val where = if (app.omnichat.ChatMute.archiveSynced(r.network)) tr("Also on %1\$s", Networks.name(r.network)) else tr("In Mosaik only")
+                    ListItem(
+                        headlineContent = { Text(if (r.archived) tr("Unarchive chat") else tr("Archive chat")) },
+                        supportingContent = { Text(where) },
+                        modifier = Modifier.clickable {
+                            act {
+                                repo.setArchived(roomId, !r.archived)
+                                Banner.done(if (r.archived) tr("Chat unarchived") else tr("Chat archived"))
+                            }
+                        },
+                    )
+                }
             }
             item { ChatNotifRows(roomId, i.name) }
             item {
@@ -383,7 +413,7 @@ fun ChatInfoScreen(
                         leadingContent = { NetworkIcon(sib.network, 32.dp) },
                         headlineContent = { Text(sib.calledName(context).ifEmpty { tr("Unnamed chat") }) },
                         supportingContent = { Text(accountLabel(sib)) },
-                        // Off this person's card (linked by hand or found by its name): not guessed again.
+                        // Remove this explicit link.
                         trailingContent = {
                             IconButton(onClick = { app.omnichat.UnifiedContacts.separate(context, roomId, sib.id) }) {
                                 Icon(Icons.Default.LinkOff, contentDescription = tr("Unlink"), tint = MaterialTheme.colorScheme.error)
@@ -416,10 +446,9 @@ fun ChatInfoScreen(
         }
     }
 
+    avatar?.let { ProfilePhotoViewer(repo, it) { avatar = null } }
     viewPhoto?.let { PhotoViewer(repo, it) { viewPhoto = null } }
     if (chatSettings) info?.let { ChatSettingsPage(repo, roomId, it.other?.name ?: it.name) { chatSettings = false } }
-    igProfile?.let { InstagramProfileDialog(igRepo, it) { igProfile = null } }
-    ttProfile?.let { TikTokProfilePage(repo, it) { ttProfile = null } }
     if (exportDialog && info != null) {
         ExportChatDialog(
             repo = repo,
@@ -452,42 +481,45 @@ fun ChatInfoScreen(
     }
     memberMenu?.let { m ->
         val i = info ?: return@let
-        val skin = LocalSkin.current
-        val haptics = rememberHaptics()
-        // The member's actions, as rows of a sheet: title, icon, colour, what it does.
-        class Action(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val color: Color, val run: () -> Unit)
-        val rows = buildList {
-            if (m.avatar.isNotEmpty()) add(Action(tr("View photo"), Icons.Default.Photo, AppleColors.iosBlue(skin.dark)) { viewPhoto = m.avatar })
-            instagramUsername(m.identifiers)?.let { u -> add(Action(tr("Instagram profile"), Icons.Default.Person, AppleColors.iosPink(skin.dark)) { igProfile = u }) }
-            tiktokUsername(m.identifiers)?.let { u -> add(Action(tr("TikTok profile"), Icons.Default.Person, AppleColors.iosPurple(skin.dark)) { ttProfile = u }) }
-            add(Action(tr("Message %1\$s", m.name), Icons.Default.ChatBubble, AppleColors.iosGreen(skin.dark)) {
-                act { openRoom(repo.startChatFrom(roomId, i.network, m.userId)) }
-            })
-            if (i.caps.members) add(Action(tr("Remove from group"), Icons.Default.PersonRemove, AppleColors.iosRed(skin.dark)) {
+        MemberSheet(repo, roomId, i.network, m, openRoom, { memberMenu = null },
+            remove = if (!i.caps.members) null else ({
                 confirm = tr("Remove %1\$s from the group?", m.name) to { repo.setMembership(roomId, m.userId, "leave") }
-            })
-        }
-        MosaikSheet(
-            title = m.name,
-            subtitle = m.identifiers.joinToString("\n") { prettyIdentifier(it) },
-            onDismiss = { memberMenu = null },
-        ) { sheet ->
-            SheetCard {
-                rows.forEachIndexed { n, a ->
-                    if (n > 0) IosInsetDivider(startIndent = 55.dp)
-                    IosSettingsRow(
-                        title = a.title, icon = a.icon, iconColor = a.color, showChevron = false,
-                        onClick = { haptics.tick(); sheet.close(a.run) },
-                    )
-                }
-            }
-        }
+            }))
     }
     if (addMember) {
         val i = info
         if (i != null) ContactPickerDialog(repo, i.network, title = tr("Add to %1\$s", i.name), close = { addMember = false }) { contact ->
             addMember = false
             act { repo.setMembership(roomId, contact.mxid.ifEmpty { contact.id }, "invite") }
+        }
+    }
+    if (muting) {
+        val skin = LocalSkin.current
+        val haptics = rememberHaptics()
+        val muted = info?.muted == true
+        MosaikSheet(title = tr("Mute notifications"), onDismiss = { muting = false }) { sheet ->
+            SheetCard {
+                app.omnichat.ChatMute.choices.forEachIndexed { n, (label, span) ->
+                    if (n > 0) IosInsetDivider(startIndent = 55.dp)
+                    IosSettingsRow(
+                        title = tr(label),
+                        icon = Icons.Default.NotificationsOff,
+                        iconColor = AppleColors.iosOrange(skin.dark),
+                        showChevron = false,
+                        onClick = { haptics.tick(); sheet.close { act { repo.setMuted(roomId, app.omnichat.ChatMute.until(span, System.currentTimeMillis())) } } },
+                    )
+                }
+                if (muted) {
+                    IosInsetDivider(startIndent = 55.dp)
+                    IosSettingsRow(
+                        title = tr("Turn notifications back on"),
+                        icon = Icons.Default.NotificationsActive,
+                        iconColor = AppleColors.iosGreen(skin.dark),
+                        showChevron = false,
+                        onClick = { haptics.tick(); sheet.close { act { repo.setMuted(roomId, 0) } } },
+                    )
+                }
+            }
         }
     }
     if (disappearDialog) {
@@ -543,13 +575,13 @@ fun ChatInfoScreen(
         val already = remember(allRoomsForLink, unifiedVer) {
             curRoom?.let { c -> app.omnichat.UnifiedContacts.siblingsFor(context, c, allRoomsForLink).map { it.id }.toSet() }.orEmpty()
         }
-        // Any chat of any network and account; one-to-one chats first, then by name.
+        // Same names are suggestions only. Never link a group as a person.
         val candidates = remember(allRoomsForLink, filter, already) {
             val q = filter.trim()
             allRoomsForLink.filter {
-                it.id != roomId && it.id !in already && (q.isEmpty() || it.calledName(context).contains(q, ignoreCase = true) ||
+                it.isDm && it.id != roomId && it.id !in already && (q.isEmpty() || it.calledName(context).contains(q, ignoreCase = true) ||
                     it.name.contains(q, ignoreCase = true) || Networks.name(it.network).contains(q, ignoreCase = true))
-            }.sortedWith(compareBy<app.omnichat.Room>({ !it.isDm }, { it.calledName(context).lowercase() })).take(60)
+            }.sortedWith(compareBy<app.omnichat.Room>({ !it.name.trim().equals(curRoom?.name?.trim(), ignoreCase = true) }, { it.calledName(context).lowercase() })).take(60)
         }
         MosaikSheet(title = tr("Link another account"), onDismiss = { linkPicker = false }) { sheet ->
             SheetCard { SheetField(filter, { filter = it }, tr("Search contact")) }
@@ -590,13 +622,49 @@ fun TextDialog(title: String, initial: String, close: () -> Unit, save: (String)
 
 /** A profile, chat or group photo full screen; tap to close, or Save silently (Premium). */
 @Composable
-fun PhotoViewer(repo: Repo, uri: String, close: () -> Unit) {
+internal fun ProfilePhotoViewer(repo: Repo, photo: ProfilePhoto, close: () -> Unit) {
+    var loaded by remember(photo) { mutableStateOf<Pair<String, androidx.compose.ui.graphics.ImageBitmap>?>(null) }
+    var pending by remember(photo) { mutableStateOf(true) }
+    LaunchedEffect(photo) {
+        try {
+            val candidate = photo.larger(repo) ?: return@LaunchedEffect
+            // A stale CDN link or unreadable download must never replace the working preview.
+            val path = repo.mediaPath(candidate) ?: return@LaunchedEffect
+            loadBitmap(path, 2048)?.let { loaded = candidate to it }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The bridge may have gone offline or the profile may no longer be visible.
+        } finally {
+            pending = false
+        }
+    }
+    var spinner by remember(photo) { mutableStateOf(false) }
+    LaunchedEffect(pending) {
+        if (pending) { kotlinx.coroutines.delay(300); spinner = true }
+    }
+    PhotoViewer(repo, loaded?.first ?: photo.preview, pending && spinner, loaded?.second, close)
+}
+
+@Composable
+fun PhotoViewer(
+    repo: Repo, uri: String, loading: Boolean = false,
+    decoded: androidx.compose.ui.graphics.ImageBitmap? = null,
+    close: () -> Unit,
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             // Pinch or double tap to zoom; a tap closes.
-            MediaImage(repo, uri, 2048, Modifier.fillMaxSize().zoomable(onTap = close), ContentScale.Fit)
+            Box(Modifier.fillMaxSize().zoomable(onTap = close)) {
+                if (decoded == null) MediaImage(repo, uri, 2048, Modifier.fillMaxSize(), ContentScale.Fit)
+                else androidx.compose.foundation.Image(decoded, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            }
+            if (loading) CircularProgressIndicator(
+                Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(24.dp).size(22.dp),
+                color = Color.White, strokeWidth = 2.dp,
+            )
             androidx.compose.material3.TextButton(
                 onClick = {
                     if (!Upsell.has(Upsell.Perk.SAVE_MEDIA)) {

@@ -34,6 +34,8 @@
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <queries>
+        <package android:name="com.instagram.android" />
+        <package android:name="com.instagram.moonshot" />
         <!-- Offer Snapchat's text share sheet when the native chat is read-only. -->
         <package android:name="com.snapchat.android" />
         <!-- Network apps that login steps can open on Android 11 and later. -->
@@ -67,10 +69,6 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <!-- The payment page sends the buyer back here. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -97,6 +95,84 @@
                 <data android:scheme="mmsto" />
             </intent-filter>
         </activity>
+
+        <activity-alias
+            android:name=".LauncherIris"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherPlum"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_plum"
+            android:roundIcon="@mipmap/ic_plum"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherLagoon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_lagoon"
+            android:roundIcon="@mipmap/ic_lagoon"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherRiviera"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_riviera"
+            android:roundIcon="@mipmap/ic_riviera"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSorbet"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_sorbet"
+            android:roundIcon="@mipmap/ic_sorbet"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherClassic"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_classic"
+            android:roundIcon="@mipmap/ic_classic"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <activity
             android:name=".CallActivity"

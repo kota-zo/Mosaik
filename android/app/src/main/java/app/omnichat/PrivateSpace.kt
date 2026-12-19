@@ -34,6 +34,19 @@ object PrivateSpace {
 
     enum class Stage { CLOSED, OPEN, ENDED }
 
+    private val hidden = MutableStateFlow<Boolean?>(null)
+    val setupHidden: kotlinx.coroutines.flow.StateFlow<Boolean?> = hidden
+
+    fun readVisibility(context: Context) {
+        hidden.value = context.getSharedPreferences("appearance", Context.MODE_PRIVATE).getBoolean("hide_space", false)
+    }
+
+    fun hideSetup(context: Context, hide: Boolean) {
+        if (!isOpen) return
+        context.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit().putBoolean("hide_space", hide).apply()
+        hidden.value = hide
+    }
+
     val stage = MutableStateFlow(Stage.CLOSED)
     val isOpen: Boolean get() = stage.value == Stage.OPEN
 
@@ -172,6 +185,15 @@ object PrivateSpace {
 
     /** A chat just moved in: what showed it outside goes (its notification, its shortcuts). */
     fun movedIn(context: Context, roomId: String) {
+        // The public inbox is not composed while a move happens.
+        app.omnichat.ui.InboxMemory.apply {
+            rooms.value = rooms.value?.filterNot { it.id == roomId }
+            archived.value = archived.value?.filterNot { it.id == roomId }
+            for (network in networkRooms.keys.toList()) {
+                networkRooms[network] = networkRooms[network].orEmpty().filterNot { it.id == roomId }
+            }
+        }
+        app.omnichat.ui.ChatMemory.forget(listOf(roomId))
         Notifier.clear(context, roomId)
         runCatching {
             val sm = context.getSystemService(android.content.pm.ShortcutManager::class.java)

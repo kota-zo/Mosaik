@@ -169,6 +169,10 @@ private fun sameStory(a: String, b: String) = a.substringBefore('_') == b.substr
 fun StoryViewer(repo: Repo, groups: List<StatusGroup>, start: Int, startItem: String? = null, fallbackImage: String = "", gone: Boolean = false, close: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // Watching stories and statuses touches nothing for a while: the screen stays on, as in
+    // Instagram and WhatsApp (reported: it turned off mid-story).
+    val storyView = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(storyView) { storyView.keepScreenOn = true; onDispose { storyView.keepScreenOn = false } }
     var groupIndex by remember { mutableIntStateOf(start) }
     // As in Instagram: opened on an unseen story, only unseen stories are shown (each account
     // from its first unseen one, accounts already watched skipped); opened on a watched one

@@ -112,6 +112,8 @@ fun ChatLockGate(roomId: String, back: () -> Unit, content: @Composable () -> Un
 /** Extra Privacy: each protection, what it did so far, and the locked chats. */
 @Composable
 fun ShieldScreen(repo: Repo, openRoom: (String) -> Unit, back: () -> Unit) {
+    val hideSpace by app.omnichat.PrivateSpace.setupHidden.collectAsState()
+    LaunchedEffect(Unit) { app.omnichat.PrivateSpace.readVisibility(app.omnichat.OmniApp.instance) }
     val context = LocalContext.current
     val skin = LocalSkin.current
     val scope = rememberCoroutineScope()
@@ -186,8 +188,10 @@ fun ShieldScreen(repo: Repo, openRoom: (String) -> Unit, back: () -> Unit) {
                     }
                 }
             }
-            item { IosSectionHeader(tr("Private space")) }
-            item { PrivateSpaceSetupRow(has) }
+            if (hideSpace == false) {
+                item { IosSectionHeader(tr("Private space")) }
+                item { PrivateSpaceSetupRow(has) }
+            }
             item { IosSectionHeader(tr("What stays on this phone")) }
             item {
                 val on = remember(ver, has) { has && Shield.wanted(context, Shield.Part.PURGE) }

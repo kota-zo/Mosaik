@@ -63,3 +63,21 @@ object BrowserHints {
         return out
     }
 }
+
+/**
+ * A web view's page process ended (it crashed, or Android took its memory back, which happens
+ * most on a phone short of memory, as right after a login while the new account syncs). Android
+ * then ends the whole app, unless the web view's client says it dealt with it: every web view's
+ * client hands it here. The dead view is taken off the screen and destroyed (it can't be used
+ * again), [after] lets its owner go on without it, and the app stays up.
+ */
+object WebViewGone {
+    fun handle(view: android.webkit.WebView, detail: android.webkit.RenderProcessGoneDetail?, where: String, after: () -> Unit = {}): Boolean {
+        val why = if (detail?.didCrash() == true) "crashed" else "stopped by Android for memory"
+        android.util.Log.w("Mosaik", "web view page process gone ($where): $why")
+        runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view) }
+        runCatching { view.destroy() }
+        runCatching(after).onFailure { android.util.Log.w("Mosaik", "web view page process gone ($where): ${it.javaClass.simpleName} after") }
+        return true
+    }
+}

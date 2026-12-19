@@ -125,6 +125,7 @@ import app.omnichat.GitHubRelease
 import app.omnichat.GitHubUpdater
 import app.omnichat.Networks
 import app.omnichat.OmniApp
+import app.omnichat.IgReconnect
 import app.omnichat.Prefs
 import app.omnichat.Repo
 import app.omnichat.Room
@@ -154,6 +155,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.filter
 
 /**
@@ -224,8 +227,10 @@ data class IgView(
 
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
-fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> Unit, openSettings: () -> Unit, openAccounts: () -> Unit, newChat: (network: String) -> Unit = {}, openList: (ChatList, String, String) -> Unit = { _, _, _ -> }, openFolders: () -> Unit = {}, openBroadcast: (List<String>) -> Unit = {}) {
+fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> Unit, openSettings: () -> Unit, openAccounts: () -> Unit, newChat: (network: String) -> Unit = {}, openList: (ChatList, String, String) -> Unit = { _, _, _ -> }, openFolders: () -> Unit = {}, openBroadcast: (List<String>) -> Unit = {}, reconnect: (network: String, flow: String) -> Unit = { _, _ -> }) {
     var rooms by InboxMemory.rooms
+    var reloadInbox by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var accountsUnavailable by remember { mutableStateOf(false) }
     // Snaps opened from Snapchat's list play here, above the list.
     SnapListPlayer(repo, openRoom)
     // The "app" on screen: "" is Omnichat's own inbox (all networks, messages only); a
@@ -278,7 +283,15 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
     var searching by remember { mutableStateOf(false) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     var query by remember { mutableStateOf("") }
-    var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var searchFilter by remember { mutableStateOf("all") }
+    val searchNet = app.ifEmpty { searchFilter.takeIf { it in connected.orEmpty() }.orEmpty() }
+    val searchLogin = if (app.isEmpty()) "" else appAccount
+    val linksOnly = searchFilter == "links"
+    var hits by remember(searchNet, searchLogin, linksOnly) { mutableStateOf<List<SearchHit>>(emptyList()) }
+    // The query the results (or the error) answer: until the search for what is typed now has
+    // answered, neither the emptiness nor the error shown is that query's.
+    var searched by remember(searchNet, searchLogin, linksOnly) { mutableStateOf("") }
+    var searchError by remember(searchNet, searchLogin, linksOnly) { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val draftVer by Drafts.version.collectAsState()
     val snoozeVer by SnoozeStore.version.collectAsState()
@@ -316,13 +329,29 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
     // WhatsApp accounts whose phone has been offline for 12 days (WhatsApp unlinks them at about
     // 14): a discreet note, closed once for that stretch of silence.
     var phoneNotesClosed by remember { mutableStateOf(PhoneNote.closed(context)) }
-    var searchFilter by remember { mutableStateOf("all") } // "all" | "links" | "media" | network id
     var ghost by InboxMemory.ghost
     // The focus mode on, shown in the header (schedules turn modes on and off: read each minute).
     val focusVer by Focus.version.collectAsState()
     var focusTick by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(60_000); focusTick++ } }
     val focusOn = remember(focusVer, focusTick) { Focus.active(context) }
+    // Instagram accounts on the web client: invited to reconnect as the app, then made to once
+    // the deadline has passed (IgReconnect). Looked at again each minute.
+    var igInviteVer by remember { mutableStateOf(0) }
+    LaunchedEffect(logins, focusTick) {
+        logins["instagram"].orEmpty().filter { it.web && IgReconnect.stage(context, it.id) == IgReconnect.Stage.FORCED }.forEach { l ->
+            runCatching { repo.igEndWebSession(l.id) }.onFailure { android.util.Log.w("omni-ig", "end web session: ${it.message}") }
+        }
+    }
+    // Reconnect: the web session ends (so the login fills the account's own slot, its chats
+    // kept), then Instagram's login opens.
+    fun igReconnect(l: app.omnichat.Login) {
+        scope.launch {
+            val flow = IgReconnect.flow(runCatching { repo.networks() }.getOrNull()?.firstOrNull { it.id == "instagram" }) ?: return@launch openAccounts()
+            if (l.web) runCatching { repo.igEndWebSession(l.id) }
+            reconnect("instagram", flow)
+        }
+    }
     var focusAsk by remember { mutableStateOf(false) }
     focusOn?.takeIf { focusAsk }?.let { f ->
         ConfirmSheet(
@@ -463,16 +492,35 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
         Analytics.tabView(app)
         if (app == "instagram" && !InboxMemory.igNotesOk && "instagram" in connected.orEmpty()) launch { loadNotes() }
         if (app == "whatsapp" && viewing == null) statuses = runCatching { repo.statuses() }.getOrDefault(statuses)
-        rooms = runCatching { repo.rooms(archived = false) }.getOrDefault(rooms.orEmpty())
-        if (app.isNotEmpty()) {
-            InboxMemory.networkRooms[app] = runCatching { repo.rooms(network = app, archived = false) }.getOrDefault(InboxMemory.networkRooms[app].orEmpty())
+    }
+    LaunchedEffect(app, reloadInbox) {
+        val selected = app
+        val updated = runCatching { repo.rooms(archived = false) }.getOrNull()
+        ensureActive()
+        rooms = updated ?: rooms.orEmpty()
+        if (selected.isNotEmpty()) {
+            val networkRooms = runCatching { repo.rooms(network = selected, archived = false) }.getOrNull()
+            ensureActive()
+            if (networkRooms != null) InboxMemory.networkRooms[selected] = networkRooms
         }
     }
-    LaunchedEffect(query) {
+    LaunchedEffect(query, searchNet, searchLogin, linksOnly) {
+        val q = query.trim()
+        // Back to the query shown (a letter typed then erased): nothing to search again.
+        if (q == searched && searchError == null) return@LaunchedEffect
+        if (q.isEmpty()) { hits = emptyList(); searched = ""; searchError = null; return@LaunchedEffect }
         delay(250)
-        hits = if (query.isBlank()) emptyList() else runCatching { repo.search(query) }.getOrDefault(emptyList())
+        var failure: String? = null
+        val found = try { repo.search(q, searchNet, searchLogin, linksOnly) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failure = e.shown ?: tr("It didn't work"); emptyList() }
+        // A newer query cancelled this one meanwhile: its answer is dropped, never shown.
+        ensureActive()
+        hits = found
+        searchError = failure
+        searched = q
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadInbox) {
         // Instagram stories and notes: read when the inbox opens or Instagram is turned on
         // (not on every message).
         suspend fun loadInstagram() = coroutineScope {
@@ -494,7 +542,10 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
         // account warnings follow at once.
         suspend fun loadAccounts() {
             // Unreadable (rare): the list still shows, every chat as before.
-            val nets = runCatching { repo.networks() }.getOrNull() ?: run {
+            val nets = runCatching { repo.networks() }.getOrNull()
+            ensureActive()
+            accountsUnavailable = nets == null
+            if (nets == null) {
                 if (connected == null) connected = rooms.orEmpty().map { it.network }.distinct()
                 return
             }
@@ -552,8 +603,11 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
             .batched()
             .collect {
                 rooms = runCatching { repo.rooms(archived = false) }.getOrDefault(rooms.orEmpty())
-                if (currentApp.isNotEmpty()) {
-                    InboxMemory.networkRooms[currentApp] = runCatching { repo.rooms(network = currentApp, archived = false) }.getOrDefault(InboxMemory.networkRooms[currentApp].orEmpty())
+                val selected = currentApp
+                if (selected.isNotEmpty()) {
+                    val updated = runCatching { repo.rooms(network = selected, archived = false) }.getOrNull()
+                    ensureActive()
+                    if (updated != null) InboxMemory.networkRooms[selected] = updated
                 }
                 // Statuses only change on WhatsApp events; while a status is open, keep its list stable.
                 if (viewing == null && currentApp == "whatsapp") statuses = runCatching { repo.statuses() }.getOrDefault(statuses)
@@ -608,7 +662,7 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
             feedNet == "tiktok" -> ({ ttFeed = true; Analytics.feature("tt_feed") })
             else -> null
         }
-        val showComposeBtn = !searching && app != "instagram" && !(app == "discord" && DiscordNav.selectedServer.value.isNotEmpty())
+        val showComposeBtn = apps.isNotEmpty() && !searching && app != "instagram" && !(app == "discord" && DiscordNav.selectedServer.value.isNotEmpty())
 
         // Search and filter share one line, the first of the list: it scrolls away with it (a
         // search button then takes its place in the title bar).
@@ -684,7 +738,7 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
                             HeaderButton(onClick = openAccounts) {
                                 Icon(Icons.Default.AccountCircle, contentDescription = tr("Accounts"), tint = skin.accent, modifier = Modifier.size(18.dp))
                             }
-                            HeaderButton(onClick = { openList(ChatList.ARCHIVED, app, appAccount) }) {
+                            if (apps.isNotEmpty()) HeaderButton(onClick = { openList(ChatList.ARCHIVED, app, appAccount) }) {
                                 Icon(Icons.Default.Archive, contentDescription = tr("Archived chats"), tint = skin.textDim, modifier = Modifier.size(16.dp))
                             }
                             if (requestCount > 0 || app == "instagram") {
@@ -895,6 +949,14 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
                         )
                     }
                 }
+                val igLogins = logins["instagram"].orEmpty()
+                val igInvites = remember(igLogins, igInviteVer, focusTick) { igLogins.filter { it.web && IgReconnect.stage(context, it.id) == IgReconnect.Stage.INVITE } }
+                if (!searching) igInvites.forEach { l ->
+                    IgReconnectCard(l, several = igLogins.size > 1, onReconnect = { igReconnect(l) }, onDismiss = { IgReconnect.dismiss(context, l.id); igInviteVer++ })
+                }
+                if (!searching) igLogins.filter { it.reconnect }.forEach { l ->
+                    IgReconnectCard(l, several = igLogins.size > 1, onReconnect = { igReconnect(l) }, onDismiss = null)
+                }
                 if (!searching) problems.forEach { (network, text) ->
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp))
@@ -922,6 +984,7 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
                                 Referral.Moment.FRIEND -> tr("A friend you invited now counts: %1\$s days of Premium for you. Invite another?", referral.referrerDays)
                                 Referral.Moment.PREMIUM_ENDED -> tr("Your free Premium days are over. Get more for free: %1\$s days for each friend you invite.", referral.referrerDays)
                                 Referral.Moment.NETWORK -> tr("All your chats in one place. A friend juggling apps too? Invite them: %1\$s days of Premium for you, %2\$s for them.", referral.referrerDays, referral.inviteeDays)
+                                Referral.Moment.EARLY -> tr("3 days with Mosaik! Know someone juggling their chats too? Invite them: %1\$s days of Premium for you, %2\$s for them.", referral.referrerDays, referral.inviteeDays)
                                 Referral.Moment.HABIT -> tr("A week with Mosaik! Invite a friend: %1\$s days of Premium for you, %2\$s for them.", referral.referrerDays, referral.inviteeDays)
                             },
                             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
@@ -966,25 +1029,79 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
                 Box(Modifier.fillMaxSize()) {
                 when {
                     searching -> Column(Modifier.fillMaxSize()) {
+                        // In a network's view, its accounts: the search stays within the one picked.
+                        val searchAccounts = if (app != "") logins[app].orEmpty().sortedByDescending { it.isDefault } else emptyList()
+                        val searchAccountNames = remember(searchAccounts) { accountChipLabels(searchAccounts) }
+                        // A network picked in the filter only counts in the view of all networks, and
+                        // while it is still connected: never another network's results in a network's view.
+                        val filter = when (searchFilter) {
+                            "all", "links" -> searchFilter
+                            else -> if (app == "" && searchFilter in apps) searchFilter else "all"
+                        }
                         Row(
                             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            SkinChip("All", searchFilter == "all") { searchFilter = "all" }
-                            SkinChip("Links", searchFilter == "links") { searchFilter = "links" }
+                            SkinChip("All", filter == "all") { searchFilter = "all" }
+                            SkinChip("Links", filter == "links") { searchFilter = "links" }
                             if (app == "") apps.forEach { net ->
-                                SkinChip(Networks.name(net), searchFilter == net) { searchFilter = net }
+                                SkinChip(Networks.name(net), filter == net) { searchFilter = net }
+                            }
+                            else if (searchAccounts.size > 1) {
+                                SkinChip(tr("All accounts"), appAccount == "") { appAccount = "" }
+                                searchAccounts.forEach { l -> SkinChip(searchAccountNames[l.id].orEmpty(), appAccount == l.id) { appAccount = l.id } }
                             }
                         }
-                        val filteredHits = hits.filter { h ->
-                            (app == "" || h.network == app) && when (searchFilter) {
-                                "all" -> true
-                                "links" -> h.body.contains("http://", true) || h.body.contains("https://", true)
-                                else -> h.network == searchFilter
+                        val filteredHits = remember(hits, filter, app, apps, hiddenFromAll) {
+                            hits.distinctBy { it.roomId + "\u0000" + it.eventId }.filter { h ->
+                                val inScope = if (app == "") {
+                                    // Only connected networks; one left out of "All" only when picked.
+                                    h.network in apps && (h.network == filter || h.network !in hiddenFromAll)
+                                } else h.network == app
+                                inScope && when (filter) {
+                                    "all" -> true
+                                    "links" -> h.body.contains("http://", true) || h.body.contains("https://", true)
+                                    else -> h.network == filter
+                                }
                             }
                         }
-                        LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = navBar + 16.dp)) {
-                            items(filteredHits, key = { it.roomId + it.eventId }) { hit -> SearchHitRow(hit) { ChatJump.set(hit.roomId, hit.eventId); openRoom(hit.roomId) } }
+                        val q = query.trim()
+                        val current = q.isNotEmpty() && q == searched
+                        val pending = q.isNotEmpty() && !current
+                        // A thin line while the search runs, its place kept so the list doesn't jump.
+                        Box(Modifier.fillMaxWidth().height(2.dp)) {
+                            if (pending) androidx.compose.material3.LinearProgressIndicator(
+                                Modifier.fillMaxSize(), color = skin.accent.copy(alpha = 0.7f), trackColor = Color.Transparent,
+                            )
+                        }
+                        val err = searchError
+                        when {
+                            q.isEmpty() -> Unit
+                            current && err != null -> Column(
+                                Modifier.fillMaxWidth().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AppleColors.iosRed(skin.dark), modifier = Modifier.size(28.dp))
+                                Spacer(Modifier.height(8.dp))
+                                Text(err, color = skin.textDim, textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            current && filteredHits.isEmpty() -> {
+                                // Results kept out by the filter or the account: one tap widens the search.
+                                val widen: Pair<String, () -> Unit>? = when {
+                                    filter != "all" -> tr("Show all") to { searchFilter = "all" }
+                                    app != "" && appAccount != "" -> tr("All accounts") to { appAccount = "" }
+                                    else -> null
+                                }
+                                EmptyState(
+                                    icon = Icons.Default.Search,
+                                    text = tr("No messages found"),
+                                    action = widen?.first ?: "",
+                                    onAction = widen?.second,
+                                )
+                            }
+                            else -> LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = navBar + 16.dp)) {
+                                items(filteredHits, key = { it.roomId + "\u0000" + it.eventId }) { hit -> SearchHitRow(hit) { ChatJump.set(hit.roomId, hit.eventId); openRoom(hit.roomId) } }
+                            }
                         }
                     }
                     // Still loading: the grey outline of the list.
@@ -994,13 +1111,40 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        NetworkIcon("", 68.dp)
-                        Spacer(Modifier.height(16.dp))
-                        Text(tr("No chats yet"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        Text(tr("Connect an account to see your messages here. Chats appear as they sync."), textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = skin.textDim)
-                        Spacer(Modifier.height(20.dp))
-                        IosPrimaryButton(tr("Connect an account"), onClick = openAccounts, modifier = Modifier.fillMaxWidth(0.75f))
+                        // An account is linked: its chats are on their way (or it needs fixing, said
+                        // above the list), never an offer to connect one again.
+                        val linked = connected.orEmpty()
+                        val syncing = linked.isNotEmpty() && linked.any { net ->
+                            logins[net].orEmpty().any { it.state !in setOf("BAD_CREDENTIALS", "LOGGED_OUT", "UNKNOWN_ERROR") }
+                        }
+                        var waited by remember(linked, syncing, reloadInbox) { mutableStateOf(false) }
+                        LaunchedEffect(linked, syncing, reloadInbox) {
+                            if (syncing) {
+                                delay(12_000)
+                                waited = true
+                            }
+                        }
+                        if (syncing && !waited && !accountsUnavailable) {
+                            androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), color = skin.accent, strokeWidth = 2.dp)
+                            Spacer(Modifier.height(16.dp))
+                            Text(tr("Syncing your chats…"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        } else {
+                            NetworkIcon("", 68.dp)
+                            Spacer(Modifier.height(16.dp))
+                            Text(if (accountsUnavailable) tr("It didn't work") else tr("No chats yet"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            val needsAccount = linked.isEmpty() && !accountsUnavailable
+                            if (needsAccount) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(tr("Connect an account to see your messages here. Chats appear as they sync."), textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = skin.textDim)
+                            }
+                            Spacer(Modifier.height(20.dp))
+                            IosPrimaryButton(if (needsAccount) tr("Connect an account") else tr("Accounts"), onClick = openAccounts, modifier = Modifier.fillMaxWidth(0.75f))
+                            if (!needsAccount) {
+                                androidx.compose.material3.TextButton(onClick = { reloadInbox++ }) {
+                                    Text(tr("Try again"), color = skin.accent)
+                                }
+                            }
+                        }
                     }
                     app == "discord" && !appleMode -> {
                         val source = InboxMemory.networkRooms["discord"]?.takeIf { it.isNotEmpty() } ?: all.filter { it.network == "discord" }
@@ -1113,8 +1257,11 @@ fun InboxScreen(repo: Repo, openInvite: () -> Unit = {}, openRoom: (String) -> U
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         SkinChip(tr("All accounts"), appAccount == "") { appAccount = "" }
-                                        // The default account first (chosen on the Accounts screen).
-                                        accounts.sortedByDescending { it.isDefault }.forEach { l -> SkinChip(l.name.ifEmpty { l.id }, appAccount == l.id) { appAccount = l.id } }
+                                        // The default account first (chosen on the Accounts screen); two
+                                        // accounts of the same name told apart, each picked by its ID.
+                                        val ordered = accounts.sortedByDescending { it.isDefault }
+                                        val names = accountChipLabels(ordered)
+                                        ordered.forEach { l -> SkinChip(names[l.id].orEmpty(), appAccount == l.id) { appAccount = l.id } }
                                     }
                                 }
                             }
@@ -2197,7 +2344,7 @@ private fun RoomRow(
                         Modifier.fillMaxWidth().padding(top = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf("8 hours" to 8 * HOUR_MS, "1 week" to 7 * 24 * HOUR_MS, "Always" to -1L).forEach { (label, span) ->
+                        app.omnichat.ChatMute.choices.forEach { (label, span) ->
                             Box(
                                 Modifier.weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
@@ -2205,7 +2352,7 @@ private fun RoomRow(
                                     .border(0.5.dp, AppleColors.separator(skin.dark), RoundedCornerShape(12.dp))
                                     .clickable {
                                         dismissSheet()
-                                        onMute(if (span < 0) -1 else System.currentTimeMillis() + span)
+                                        onMute(app.omnichat.ChatMute.until(span, System.currentTimeMillis()))
                                     }
                                     .padding(vertical = 10.dp, horizontal = 6.dp),
                                 contentAlignment = Alignment.Center,
@@ -2421,7 +2568,9 @@ private fun RoomRow(
     }
     // A Discord channel's name already says its server ("#général · Server"): not twice.
     val community = if (showCommunity && !(room.server.isNotEmpty() && room.name.endsWith(room.server))) room.community else ""
-    val waMineTick = skin.id == "whatsapp" && room.previewMine && room.previewStatus.isNotEmpty() && draft.isBlank()
+    // The last message's ticks: WhatsApp's look, and Mosaik's for the chats of WhatsApp and Signal.
+    val waMineTick = (skin.id == "whatsapp" || skin.id.isEmpty() && room.network in setOf("whatsapp", "signal")) &&
+        room.previewMine && room.previewStatus.isNotEmpty() && draft.isBlank()
     // Snapchat's notices (a screenshot, a missed call) are nobody's message: one neutral sentence.
     val notice = room.network == "snapchat" && isSnapNotice(room.preview)
     // Extra Privacy: a locked chat keeps its last message to itself.
@@ -2443,6 +2592,12 @@ private fun RoomRow(
         room.previewMine -> tr("You: ")
         room.previewFrom.isNotEmpty() && !room.isDm -> tr("%1\$s: ", room.previewFrom)
         else -> ""
+    }
+    // The inbox of all networks: one's own last message still on its way, or not sent, a small
+    // mark before it (WhatsApp's look has its own ticks).
+    val sendState = room.previewStatus.takeIf {
+        showNetwork && (it == "pending" || it == "failed") && room.previewMine && !waMineTick &&
+            !hiddenChat && !notice && sysNotice == null && draft.isBlank()
     }
     // Snapchat in the other looks: "New Snap" in red, and a button that plays them all.
     val newSnaps = if (room.network == "snapchat" && !hiddenChat && draft.isBlank()) newSnapsLabel(room) else null
@@ -2567,7 +2722,8 @@ private fun RoomRow(
                             modifier = Modifier.weight(1f),
                         )
                     } else if (skin.list == ListStyle.INSTAGRAM && newSnaps == null) {
-                        Row(Modifier.weight(1f)) {
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            sendState?.let { SendStateMark(it) }
                             Text(
                                 prefix + preview, style = MaterialTheme.typography.bodyMedium,
                                 color = if (unread) skin.text else skin.textDim, fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
@@ -2585,8 +2741,9 @@ private fun RoomRow(
                         )
                     } else {
                         if (waMineTick) {
-                            DeliveryMark("whatsapp", room.previewStatus, room.previewRead, skin.textDim, skin.readTick, Modifier.padding(end = 4.dp))
+                            DeliveryMark(if (skin.id.isEmpty()) room.network else "whatsapp", room.previewStatus, room.previewRead, skin.textDim, skin.readTick, Modifier.padding(end = 4.dp))
                         }
+                        sendState?.let { SendStateMark(it) }
                         Text(
                             prefix + preview, style = MaterialTheme.typography.bodyMedium,
                             color = if (unread && skin.list == ListStyle.DISCORD) skin.text else skin.textDim,
@@ -2643,13 +2800,42 @@ private fun RoomRow(
     }
 }
 
+/** One's own last message in the list: a clock while it is being sent, a red mark when it wasn't. */
+@Composable
+private fun SendStateMark(state: String) {
+    val skin = LocalSkin.current
+    val failed = state == "failed"
+    Icon(
+        if (failed) Icons.Default.ErrorOutline else Icons.Default.Schedule,
+        contentDescription = if (failed) tr("Not sent") else tr("Sending…"),
+        tint = if (failed) AppleColors.iosRed(skin.dark) else skin.textDim,
+        modifier = Modifier.padding(end = 4.dp).size(14.dp),
+    )
+}
+
 /** The account a chat is on, when its network has several and the view shows them all. */
 private fun accountLabel(logins: Map<String, List<app.omnichat.Login>>, room: Room, shown: String): String {
     val list = logins[room.network].orEmpty()
     if (list.size < 2 || shown.isNotEmpty()) return ""
     // An account not (or no longer) listed: no name rather than another account's.
-    val l = list.firstOrNull { it.id == room.loginId } ?: return ""
-    return l.name.ifEmpty { l.id }
+    if (list.none { it.id == room.loginId }) return ""
+    // Named as in the account chips (two accounts of the same name told apart).
+    return accountChipLabels(list.sortedByDescending { it.isDefault })[room.loginId].orEmpty()
+}
+
+/** Each account's label by its ID: its name (or ID), numbered when another account has the same. */
+private fun accountChipLabels(accounts: List<app.omnichat.Login>): Map<String, String> {
+    val base = accounts.map { it.id to it.name.ifEmpty { it.id } }
+    val counts = base.groupingBy { it.second }.eachCount()
+    val seen = HashMap<String, Int>()
+    return base.associate { (id, name) ->
+        if ((counts[name] ?: 0) < 2) id to name
+        else {
+            val n = (seen[name] ?: 0) + 1
+            seen[name] = n
+            id to "$name ($n)"
+        }
+    }
 }
 
 /** "now", "5 min", "3 h", "2 d", "4 w": how Instagram dates its chats. */
@@ -2681,7 +2867,8 @@ internal object PhoneNote {
 /** Accounts that need the user: signed out by the network, or failing to connect. */
 private fun accountProblems(nets: List<app.omnichat.NetworkInfo>): List<Pair<String, String>> =
     nets.flatMap { n ->
-        n.logins.mapNotNull { l ->
+        // An Instagram account to reconnect as the app has its own card (IgReconnectCard).
+        n.logins.filter { !it.reconnect }.mapNotNull { l ->
             when (l.state) {
                 "BAD_CREDENTIALS", "LOGGED_OUT" -> n.id to tr("signed out, log in again")
                 "UNKNOWN_ERROR" -> n.id to tr("can't connect")
@@ -2690,6 +2877,48 @@ private fun accountProblems(nets: List<app.omnichat.NetworkInfo>): List<Pair<Str
         }
     }.distinct()
 
+
+/** An Instagram account on instagram.com's web client, invited to log in again as the app: what
+ *  it brings and from when it is needed, a Reconnect button, and a close one ([onDismiss], back
+ *  in 24 h). Once that day has passed ([app.omnichat.Login.reconnect]): signed out, to reconnect,
+ *  no close button. */
+@Composable
+private fun IgReconnectCard(l: app.omnichat.Login, several: Boolean, onReconnect: () -> Unit, onDismiss: (() -> Unit)?) {
+    val skin = LocalSkin.current
+    val context = LocalContext.current
+    val forced = l.reconnect
+    // Shown: the deadline counts from the first time, on this phone.
+    val deadline = remember(l.id, forced) { if (forced) 0L else IgReconnect.deadline(IgReconnect.shown(context, l.id), System.currentTimeMillis()) }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (forced) AppleColors.iosRed(skin.dark).copy(alpha = 0.15f) else skin.accent.copy(alpha = 0.12f))
+            .clickable(onClick = onReconnect)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (forced) {
+            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = AppleColors.iosRed(skin.dark))
+            Spacer(Modifier.width(10.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            val text = if (forced) tr("Instagram needs you to reconnect. Your chats stay.") else tr("Reconnect Instagram to get polls, calls and more — your chats stay.")
+            Text(if (several) tr("%1\$s: %2\$s", l.name.ifEmpty { l.id }, text) else text, style = MaterialTheme.typography.bodyMedium)
+            if (!forced) Text(
+                tr("From %1\$s, Instagram will need you to reconnect.", java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(deadline))),
+                style = MaterialTheme.typography.bodySmall, color = skin.textDim,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            tr("Reconnect"), color = skin.accent, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clip(CircleShape).clickable(onClick = onReconnect).padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        if (onDismiss != null) Icon(
+            Icons.Default.Close, contentDescription = tr("Dismiss"), tint = skin.textDim,
+            modifier = Modifier.padding(start = 4.dp).size(18.dp).clickable(onClick = onDismiss),
+        )
+    }
+}
 
 /** The chats kept out of the inbox, each kind on its own screen. */
 enum class ChatList { ARCHIVED, REQUESTS }

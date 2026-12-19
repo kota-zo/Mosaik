@@ -217,15 +217,16 @@ object Referral {
      * [FRIEND]: a friend invited just counted (shown even after the tip was opened).
      * [PREMIUM_ENDED]: the Premium given here just ended (the gift brings it back).
      * [NETWORK]: one more network just connected, from the second one (all chats in one place).
+     * [EARLY]: the 3rd day of use (the app has been kept: the moment most people still invite).
      * [HABIT]: the 7th day of use.
      */
-    enum class Moment(val key: String) { FRIEND("friend"), PREMIUM_ENDED("premium_ended"), NETWORK("network"), HABIT("habit") }
+    enum class Moment(val key: String) { FRIEND("friend"), PREMIUM_ENDED("premium_ended"), NETWORK("network"), EARLY("early"), HABIT("habit") }
 
     private const val DAY = 86_400_000L
 
     /**
      * The moment to suggest inviting friends now, or null. [networks]: connected now;
-     * [problems]: an account shows a problem. At most 4 tips in all and one in 5 days, none once
+     * [problems]: an account shows a problem. At most 6 tips in all and one in 3 days, none once
      * the tip was opened, except a friend counting (at most one a day).
      */
     fun suggestionMoment(context: Context, networks: Int, problems: Boolean): Moment? {
@@ -250,11 +251,12 @@ object Referral {
         val last = p.getLong("suggested_at", 0)
         if (s.ok > p.getInt("tip_ok", s.ok) && now - last > DAY) return Moment.FRIEND
         val times = p.getInt("suggest_times", if (p.getBoolean("suggested", false)) 1 else 0)
-        if (p.getBoolean("suggest_opened", false) || times >= 4 || now - last < 5 * DAY) return null
+        if (p.getBoolean("suggest_opened", false) || times >= 6 || now - last < 3 * DAY) return null
         val free = Premium.state.value.level == Premium.FREE
         if (free && s.until in 1 until now && now - s.until < 3 * DAY && !p.getBoolean("tip_ended", false)) return Moment.PREMIUM_ENDED
         if (networks >= 2 && networks > p.getInt("tip_nets", networks) && p.getLong("tip_nets_at", 0) > 0) return Moment.NETWORK
         if (s.daysUsed >= 7 && !p.getBoolean("tip_habit", false)) return Moment.HABIT
+        if (s.daysUsed in 3..6 && !p.getBoolean("tip_early", false)) return Moment.EARLY
         return null
     }
 
@@ -266,7 +268,8 @@ object Referral {
             Moment.FRIEND -> e.putInt("tip_ok", _state.value.ok)
             Moment.PREMIUM_ENDED -> e.putBoolean("tip_ended", true)
             Moment.NETWORK -> e.putInt("tip_nets", networks).putLong("tip_nets_at", 0)
-            Moment.HABIT -> e.putBoolean("tip_habit", true)
+            Moment.EARLY -> e.putBoolean("tip_early", true)
+            Moment.HABIT -> e.putBoolean("tip_habit", true).putBoolean("tip_early", true)
         }
         if (moment != Moment.FRIEND) e.putInt("suggest_times", p.getInt("suggest_times", if (p.getBoolean("suggested", false)) 1 else 0) + 1)
         e.apply()

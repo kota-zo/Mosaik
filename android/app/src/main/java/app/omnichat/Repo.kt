@@ -9,6 +9,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** How long a Snapchat chat stays in "All" after its last chat, when only Snaps follow: 3 days. */
+const val SNAP_QUIET_MS = 3 * 24 * 3600_000L
+
 data class Room(
     val id: String,
     val network: String,
@@ -58,8 +61,13 @@ data class Room(
     /** Snapchat: Snaps not opened yet that can be watched here, whether the oldest has sound
      *  (purple instead of red), Snaps only the phone can open, and chats not read yet. */
     val snapsNew: Int = 0,
-    /** Snapchat: the latest message is a Snap or a notice about one (see shownInAll). */
+    /** Snapchat: the latest message is a Snap or a notice about one. */
     val lastIsSnap: Boolean = false,
+    /** Snapchat: the chat holds something besides Snaps and notices about them (a text, a photo
+     *  or voice note sent in chat, a call); see [shownInAll]. */
+    val hasChat: Boolean = true,
+    /** Snapchat: when the last of those was, 0 when there is none, -1 when the engine doesn't say. */
+    val lastChatTs: Long = -1,
     val snapAudio: Boolean = false,
     val snapsPhone: Int = 0,
     val chatsNew: Int = 0,
@@ -69,6 +77,7 @@ data class Room(
     val ghost: Boolean = false,
     /** The chat's first message is here: nothing older on the network. */
     val historyStart: Boolean = false,
+    val privateAccount: Boolean = false,
     /** A WhatsApp community's group: "announcement", "general" or "" (an ordinary group). */
     val communityRole: String = "",
     /** The last line is a system line (someone added, a call): its `com.omnichat.notice`, as JSON text. */
@@ -91,26 +100,22 @@ data class Room(
     /** In "All": every chat except Discord server channels and Telegram communities (unless mentioned). */
     val inAll: Boolean get() = (server.isEmpty() && !isCommunity) || mentionUnread > 0
 
-    /** True when this Snapchat row is purely Snap activity (no unread text chats). */
+    /** A Snapchat chat of Snaps only: nothing in it but Snaps (opened or not) and notices about them. */
     val isSnapOnly: Boolean
-        get() = network == "snapchat" && chatsNew == 0 && (
-            snapsNew > 0 || snapsPhone > 0 || lastIsSnap ||
-                preview.equals("Snap", ignoreCase = true) ||
-                preview.startsWith("📷") || preview.startsWith("🎥")
-            )
+        get() = network == "snapchat" && !hasChat && chatsNew == 0 && !markedUnread
 
     /**
      * Whether this chat shows in the unified "All" inbox given the user's Snaps opt-in preference.
-     * When Snaps are hidden from "All", stale (>24h without new message) or Snap-only Snapchat
-     * conversations stay in the Snapchat tab so they don't clutter "All".
+     * With Snaps hidden from "All", a Snapchat chat shows there while people talk in it: one with
+     * nothing but Snaps for [SNAP_QUIET_MS] (or ever) stays in the Snapchat tab, until a new chat
+     * comes. An unread chat, or one marked unread or pinned, stays.
      */
     fun shownInAll(includeSnaps: Boolean): Boolean {
         if (!inAll) return false
         if (includeSnaps || network != "snapchat") return true
         if (isSnapOnly) return false
-        if (chatsNew > 0 || markedUnread) return true
-        val ageMs = System.currentTimeMillis() - lastTs
-        return lastTs > 0 && ageMs in 0L..(24L * 60L * 60L * 1000L)
+        if (chatsNew > 0 || markedUnread || pinned || lastChatTs < 0) return true
+        return System.currentTimeMillis() - lastChatTs < SNAP_QUIET_MS
     }
 
     /** Unread badge count in "All" (excludes Snaps when Snaps are hidden from "All"). */
@@ -136,7 +141,7 @@ data class SearchHit(
     }
 }
 
-data class Reaction(val key: String, val count: Int, val mine: Boolean, val myEvent: String, val events: List<String>)
+data class Reaction(val key: String, val count: Int, val mine: Boolean, val myEvent: String, val events: List<String>, val senders: List<String> = emptyList())
 
 data class Message(
     val id: String,
@@ -205,7 +210,12 @@ data class StatusGroup(
 
 /** One account on a network. [isDefault]: the one used when no account is chosen (new chats,
  *  stories, notes, profiles…), set on the Accounts screen. */
-data class Login(val id: String, val name: String, val state: String, val isDefault: Boolean = false, val warning: String = "", val phoneSeen: Long = 0L)
+/** An account. [web]: an Instagram account still on instagram.com's web client (invited to log in
+ *  again as the app); [reconnect]: one whose web session was ended for that, signed out, chats kept. */
+data class Login(
+    val id: String, val name: String, val state: String, val isDefault: Boolean = false, val warning: String = "", val phoneSeen: Long = 0L,
+    val web: Boolean = false, val reconnect: Boolean = false,
+)
 data class Flow(val id: String, val name: String, val description: String, val kind: String, val recommended: Boolean)
 data class NetworkInfo(val id: String, val name: String, val note: String, val setupError: String, val logins: List<Login>, val flows: List<Flow>, val paused: Boolean = false)
 
@@ -319,12 +329,15 @@ class Repo private constructor(
                 it.optBoolean("is_community"),
                 snapsNew = it.optInt("snaps_new"),
                 lastIsSnap = it.optBoolean("last_is_snap"),
+                hasChat = it.optBoolean("has_chat", true),
+                lastChatTs = it.optLong("last_chat_ts", -1),
                 snapAudio = it.optBoolean("snap_audio"),
                 snapsPhone = it.optInt("snaps_phone"),
                 chatsNew = it.optInt("chats_new"),
                 readHereOnly = it.optBoolean("read_here_only"),
                 ghost = it.optBoolean("ghost"),
                 historyStart = it.optBoolean("history_start"),
+                privateAccount = it.optBoolean("private_account"),
                 communityRole = it.optString("community_role"),
                 serverPos = it.optInt("server_pos", -1),
                 previewNotice = it.optJSONObject("preview_notice")?.toString().orEmpty(),
@@ -335,8 +348,8 @@ class Repo private constructor(
     suspend fun setArchived(roomId: String, archived: Boolean) = withContext(Dispatchers.IO) { core.setArchived(roomId, archived) }
     suspend fun setTelegramApp(apiId: String, apiHash: String) = withContext(Dispatchers.IO) { core.setTelegramApp(apiId, apiHash) }
 
-    suspend fun search(query: String): List<SearchHit> = withContext(Dispatchers.IO) {
-        JSONArray(core.search(query, 60)).objects().map(SearchHit::parse).filterNot { Shield.mustUnlock(OmniApp.instance, it.roomId) }
+    suspend fun search(query: String, network: String = "", loginId: String = "", links: Boolean = false): List<SearchHit> = withContext(Dispatchers.IO) {
+        JSONArray(core.searchInbox(query, 60, network, loginId, links)).objects().map(SearchHit::parse).filterNot { Shield.mustUnlock(OmniApp.instance, it.roomId) }
     }
 
     /** Messages holding the words of [query] (in one chat when [roomId] is set), newest first, older than [beforeTs]. */
@@ -358,6 +371,7 @@ class Repo private constructor(
                     Reaction(
                         r.getString("key"), r.optInt("count"), r.optBoolean("mine"), r.optString("my_event"),
                         r.optJSONArray("events").let { a -> if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) } },
+                        r.optJSONArray("senders").let { a -> if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) } },
                     )
                 },
                 o.optBoolean("read"),
@@ -386,13 +400,20 @@ class Repo private constructor(
     suspend fun directRoom(network: String, userId: String, loginId: String = ""): String =
         withContext(Dispatchers.IO) { if (loginId.isEmpty()) core.directRoom(network, userId) else core.startChatAs(network, loginId, userId) }
 
-    suspend fun networks(): List<NetworkInfo> = withContext(Dispatchers.IO) {
+    suspend fun networks(): List<NetworkInfo> = withContext(Dispatchers.IO) { networksOf(JSONArray(core.networks())) }
+
+    suspend fun privateNetworks(): List<NetworkInfo> = withContext(Dispatchers.IO) {
+        val engine = (core as app.omnichat.engine.RustEngine).engine
+        networksOf(JSONObject(engine.privateSettings()).getJSONArray("networks"))
+    }
+
+    private fun networksOf(list: JSONArray): List<NetworkInfo> {
         // Networks turned off in this build (Snapchat until it is stable, SMS in the published APK) are not offered, and
         // their chats don't show (the inbox lists the networks given here).
-        JSONArray(core.networks()).objects().filter { (BuildConfig.SNAPCHAT || it.getString("id") != "snapchat") && (BuildConfig.SMS || it.getString("id") != "sms") }.map { n ->
+        return list.objects().filter { (BuildConfig.SNAPCHAT || it.getString("id") != "snapchat") && (BuildConfig.SMS || it.getString("id") != "sms") }.map { n ->
             NetworkInfo(
                 n.getString("id"), n.getString("name"), n.optString("note"), n.optString("setup_error"),
-                n.optJSONArray("logins").objects().map { Login(it.getString("id"), it.optString("name"), it.optString("state"), it.optBoolean("default"), it.optString("warning"), it.optLong("phone_seen")) },
+                n.optJSONArray("logins").objects().map { Login(it.getString("id"), it.optString("name"), it.optString("state"), it.optBoolean("default"), it.optString("warning"), it.optLong("phone_seen"), it.optBoolean("web"), it.optBoolean("reconnect")) },
                 n.optJSONArray("flows").objects().map {
                     Flow(it.getString("id"), it.optString("name"), it.optString("description"), it.optString("kind"), it.optBoolean("recommended"))
                 },
@@ -450,16 +471,20 @@ class Repo private constructor(
     suspend fun removeSticker(packId: String, url: String = "") = withContext(Dispatchers.IO) { core.removeSticker(packId, url) }
     // --- end of sticker packs ---
 
-    /** Sends a GIF (.gif or .mp4); WhatsApp gets an MP4 made from a .gif. */
+    /** Sends a GIF (.gif or .mp4); WhatsApp and Instagram get an MP4 made from a .gif (Instagram's
+     *  app login takes no .gif upload, only MP4 videos). */
     suspend fun sendGif(roomId: String, network: String, path: String) = withContext(Dispatchers.IO) {
         val f = java.io.File(path)
-        if (f.extension.equals("gif", true) && network == "whatsapp") {
+        if (f.extension.equals("gif", true) && (network == "whatsapp" || network == "instagram")) {
             val r = GifToMp4.convert(f, java.io.File(f.parentFile, f.nameWithoutExtension + ".mp4"))
             core.sendGIF(roomId, r.file.absolutePath, r.durationMs.toLong())
         } else {
             core.sendGIF(roomId, path, 0)
         }
     }
+
+    suspend fun profilePhoto(roomId: String, userId: String): String =
+        withContext(Dispatchers.IO) { core.profilePhoto(roomId, userId) }
 
     /** The user's own profile on a network (JSON: name, about, username, phone, avatar, avatar_file, can_edit). */
     suspend fun myProfile(network: String, loginId: String = ""): JSONObject =
@@ -519,13 +544,15 @@ class Repo private constructor(
     /** The one switch: everything on (a ghost) or everything off. */
     suspend fun setGhostAll(on: Boolean) = setGhost(Ghost(on, on, on, on, on))
     /** Link previews made for what the user sends (privacy): on, or off for every network. */
-    suspend fun linkPreviews(): Boolean = withContext(Dispatchers.IO) { core.linkPreviews() }
-    suspend fun setLinkPreviews(on: Boolean) = withContext(Dispatchers.IO) { core.setLinkPreviews(on) }
+    suspend fun linkPreviews(): Boolean = withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.linkPreviews() }
+    suspend fun setLinkPreviews(on: Boolean) = withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.setLinkPreviews(on) }
 
     /** Opens delivered view once media: the file and the openings left, or null once used up. */
     /** The file and how many openings remain; throws with the engine's reason ("already opened"…). */
     suspend fun viewOnceOpen(roomId: String, eventId: String): Pair<String, Int> = withContext(Dispatchers.IO) {
         JSONObject(core.viewOnceOpen(roomId, eventId)).let { it.getString("path") to it.optInt("remaining") }
+            // Fetched ahead as it arrived: watched now, so no longer removed as read for nothing.
+            .also { app.omnichat.ui.Preloader.usedPath(it.first) }
     }
 
     /** Called when the media is closed: after its last opening the file is deleted. */
@@ -746,11 +773,11 @@ class Repo private constructor(
         withContext(Dispatchers.IO) { core.sendLocation(roomId, lat, lon, name) }
     /** Shares a live location for `minutes` (Telegram): its event ID, then moved and stopped. */
     suspend fun sendLiveLocation(roomId: String, lat: Double, lon: Double, minutes: Int): String =
-        withContext(Dispatchers.IO) { core.sendLiveLocation(roomId, lat, lon, minutes.toUInt()) }
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.sendLiveLocation(roomId, lat, lon, minutes.toUInt()) }
     suspend fun moveLiveLocation(roomId: String, eventId: String, lat: Double, lon: Double) =
-        withContext(Dispatchers.IO) { core.moveLiveLocation(roomId, eventId, lat, lon) }
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.moveLiveLocation(roomId, eventId, lat, lon) }
     suspend fun stopLiveLocation(roomId: String, eventId: String) =
-        withContext(Dispatchers.IO) { core.stopLiveLocation(roomId, eventId) }
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.stopLiveLocation(roomId, eventId) }
 
     // ---- WhatsApp cards (contacts, group invites) ----
     /** Sends a contact card: its name and phone numbers (WhatsApp). */
@@ -764,16 +791,16 @@ class Repo private constructor(
         withContext(Dispatchers.IO) { JSONObject(core.waJoinLink(roomId, link)) }
     /** Creates a WhatsApp event (times in ms, 0 for none). */
     suspend fun waSendEvent(roomId: String, name: String, description: String, startMs: Long, endMs: Long, place: String, call: Boolean): String =
-        withContext(Dispatchers.IO) { core.whatsappSendEvent(roomId, name, description, startMs, endMs, place, call) }
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.whatsappSendEvent(roomId, name, description, startMs, endMs, place, call) }
     /** Answers a WhatsApp event: "going", "not_going" or "maybe". */
     suspend fun waAnswerEvent(roomId: String, eventId: String, answer: String) =
-        withContext(Dispatchers.IO) { core.whatsappAnswerEvent(roomId, eventId, answer) }
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.whatsappAnswerEvent(roomId, eventId, answer) }
     /** Answers a business message with its answer number `index`. */
     suspend fun waAnswerBusiness(roomId: String, eventId: String, index: Int): String =
-        withContext(Dispatchers.IO) { core.whatsappAnswerBusiness(roomId, eventId, index.toUInt()) }
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.whatsappAnswerBusiness(roomId, eventId, index.toUInt()) }
     /** Sends a chat an invite card to one of the user's WhatsApp groups. */
     suspend fun waSendGroupInvite(roomId: String, groupRoomId: String): String =
-        withContext(Dispatchers.IO) { core.whatsappSendGroupInvite(roomId, groupRoomId) }
+        withContext(Dispatchers.IO) { (core as app.omnichat.engine.RustEngine).engine.whatsappSendGroupInvite(roomId, groupRoomId) }
 
     /** Sends a photo, video or voice note that opens only once (WhatsApp). */
     suspend fun sendViewOnce(roomId: String, path: String) = withContext(Dispatchers.IO) { core.sendViewOnce(roomId, Shield.cleanFile(OmniApp.instance, path)) }.also { Analytics.feature("send_view_once") }
@@ -1361,6 +1388,10 @@ class Repo private constructor(
         if (!ahead) app.omnichat.ui.Preloader.used(uri)
         if (uri.isEmpty()) null else runCatching { core.mediaPath(uri) }.getOrNull()
     }
+    /** The media's file if it is already on the phone, without downloading it (null when not). */
+    suspend fun mediaCached(uri: String): String? = withContext(Dispatchers.IO) {
+        if (uri.isEmpty()) null else runCatching { core.mediaCached(uri) }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
 
     suspend fun startLogin(network: String, flow: String) = withContext(Dispatchers.IO) { JSONObject(core.startLogin(network, flow)) }
     suspend fun submitLogin(session: String, input: JSONObject) = withContext(Dispatchers.IO) { JSONObject(core.submitLogin(session, input.toString())) }
@@ -1410,6 +1441,10 @@ class Repo private constructor(
 
     /** Snapchat: reads this account's chats here again when another session (Snapchat Web, or
      *  Mosaik logged in on its own elsewhere) took the key that reads them. */
+    /** The Instagram account stops using its instagram.com session, to log in again as the app
+     *  (signed out until then, chats kept). */
+    suspend fun igEndWebSession(loginId: String) = withContext(Dispatchers.IO) { core.instagramEndWebSession(loginId) }
+
     suspend fun snapUseHere(loginId: String) {
         withContext(Dispatchers.IO) { core.snapUseHere(loginId) }
         OmniApp.instance.accountsChanged()
@@ -1500,6 +1535,13 @@ object Prefs {
         return now
     }
 
+    /** When the invitation to reconnect an Instagram account on the web client was first shown
+     *  here, and last dismissed (0: never); see [IgReconnect]. */
+    fun igReconnectShown(context: Context, loginId: String) = prefs(context).getLong("ig_reconnect_shown_$loginId", 0L)
+    fun setIgReconnectShown(context: Context, loginId: String, at: Long) = prefs(context).edit().putLong("ig_reconnect_shown_$loginId", at).apply()
+    fun igReconnectDismissed(context: Context, loginId: String) = prefs(context).getLong("ig_reconnect_dismissed_$loginId", 0L)
+    fun setIgReconnectDismissed(context: Context, loginId: String, at: Long) = prefs(context).edit().putLong("ig_reconnect_dismissed_$loginId", at).apply()
+
     /** The plans were offered once already (never again). */
     fun offerShown(context: Context) = prefs(context).getBoolean("offer_shown", false)
     fun setOfferShown(context: Context) = prefs(context).edit().putBoolean("offer_shown", true).apply()
@@ -1554,20 +1596,6 @@ object Prefs {
     fun setSnapChoicesAsked(context: Context) = prefs(context).edit().putBoolean("snap_choices_asked", true).apply()
 
     /** The Reels / For You button in the inbox header (off: the feed opens with a long press on the title). */
-    /** Photos in chats downloaded as they show: "always", "wifi" (on Wi-Fi only) or "never"
-     *  (a tap downloads each). Videos and files already wait for a tap. */
-    fun photoDownload(context: Context) = prefs(context).getString("photo_download", "always") ?: "always"
-    fun setPhotoDownload(context: Context, mode: String) {
-        prefs(context).edit().putString("photo_download", mode).apply()
-        bumpUi()
-    }
-    /** Whether photos download by themselves right now (for "wifi": on a network not counted). */
-    fun photosAutoNow(context: Context): Boolean = when (photoDownload(context)) {
-        "never" -> false
-        "wifi" -> context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == false
-        else -> true
-    }
-
     fun feedButton(context: Context) = prefs(context).getBoolean("feed_button", false)
     fun setFeedButton(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("feed_button", on).apply()
@@ -1613,6 +1641,7 @@ object Prefs {
     fun pushSnapAutoSave(context: Context) {
         val p = prefs(context)
         val json = org.json.JSONObject()
+            .put("older", p.getBoolean("snap_auto_save_older", false))
             .put("on", p.getBoolean("snap_auto_save", false)) // the engine checks the plan
             .put("text", p.getBoolean("snap_auto_save_text", true)).put("photos", p.getBoolean("snap_auto_save_photos", true))
             .put("videos", p.getBoolean("snap_auto_save_videos", true)).put("audio", p.getBoolean("snap_auto_save_audio", true))
@@ -1627,7 +1656,16 @@ object Prefs {
     fun snapAutoSave(context: Context) =
         prefs(context).getBoolean("snap_auto_save", false) && Premium.has(Premium.Feature.SNAP_AUTO_SAVE)
     fun setSnapAutoSave(context: Context, on: Boolean) {
-        prefs(context).edit().putBoolean("snap_auto_save", on).apply()
+        prefs(context).edit().putBoolean("snap_auto_save", on).also {
+            if (!on) it.remove("snap_auto_save_older")
+        }.apply()
+        pushSnapAutoSave(context)
+        bumpUi()
+    }
+
+    fun snapAutoSaveOlder(context: Context) = prefs(context).getBoolean("snap_auto_save_older", false)
+    fun setSnapAutoSaveOlder(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("snap_auto_save_older", on).apply()
         pushSnapAutoSave(context)
         bumpUi()
     }
@@ -1780,6 +1818,8 @@ data class RoomInfo(
     val members: List<Member>, val other: Member?, val children: List<Room>, val caps: Caps,
     /** Blocked from here: the chat's info offers to unblock. */
     val blocked: Boolean = false,
+    /** The chat's mute: 0 not muted, -1 always, else when it ends (ms). */
+    val mutedUntil: Long = 0,
 ) {
     companion object {
         fun parse(o: JSONObject) = RoomInfo(
@@ -1797,6 +1837,7 @@ data class RoomInfo(
             },
             Caps.parse(o.optJSONObject("caps"), o.optString("network")),
             o.optBoolean("blocked"),
+            o.optLong("muted_until"),
         )
     }
 }

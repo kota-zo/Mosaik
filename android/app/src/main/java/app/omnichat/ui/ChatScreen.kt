@@ -44,6 +44,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -197,11 +199,9 @@ internal object ChatMemory {
     @Synchronized fun put(roomId: String, shown: Shown) { chats[roomId] = shown }
     @Synchronized fun trim() { chats.keys.toList().dropLast(3).forEach { chats.remove(it) } }
     /** Forgets these chats (the private space closed). */
-    @Synchronized fun forget(ids: Collection<String>) { ids.forEach { chats.remove(it); siblings.remove(it); canSend.remove(it) } }
+    @Synchronized fun forget(ids: Collection<String>) { ids.forEach { chats.remove(it); canSend.remove(it) } }
 
     /** Whether texts can be sent in a chat, once known: the composer is there from the first frame. */
-    /** The same person's chats on the other networks, as last found (the bar is there at once). */
-    val siblings = java.util.concurrent.ConcurrentHashMap<String, List<Room>>()
     val canSend = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     /** Reads a chat's last messages ahead (only what is on the phone), so it opens already drawn. */
@@ -252,6 +252,9 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
     val shown = remember(roomId) { ChatMemory.get(roomId) }
     var room by remember { mutableStateOf(shown?.room) }
     var messages by remember { mutableStateOf(shown?.messages.orEmpty()) }
+    LaunchedEffect(messages.isNotEmpty()) {
+        if (messages.isNotEmpty()) app.omnichat.Analytics.milestone("first_message_viewed")
+    }
     var limit by remember { mutableStateOf(shown?.limit ?: 50L) }
     var typing by remember { mutableStateOf<String?>(null) }
     var typingUntil by remember { mutableStateOf(0L) }
@@ -290,10 +293,9 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
         delay(600)
         app.omnichat.Drafts.set(context, roomId, draft)
     }
-    val latestDraft = androidx.compose.runtime.rememberUpdatedState(draft)
     androidx.compose.runtime.DisposableEffect(roomId) {
         onDispose {
-            val text = latestDraft.value
+            val text = draftState.text.toString()
             app.omnichat.Drafts.set(context, roomId, text)
             app.omnichat.OmniApp.instance.scope.launch { runCatching { repo.setDraft(roomId, text) } }
         }
@@ -970,6 +972,11 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
             destructive = false,
         )
     }
+    val participants = remember(members) { members.associateBy { it.userId } }
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalParticipants provides participants,
+        LocalShowMember provides { id, label -> senderSheet = id to label },
+    ) {
     Scaffold(
         modifier = discordBackModifier,
         containerColor = skin.wallpaper,
@@ -995,17 +1002,18 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     }
                 },
             ) else TopAppBar(
-                expandedHeight = 56.dp,
+                expandedHeight = if (skin.id.isEmpty()) 64.dp else 56.dp,
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
                     containerColor = if (skin.id.isEmpty()) AppleColors.glassFill(skin.dark) else skin.surface,
                 ),
                 navigationIcon = {
-                    // Apple & Snapchat use a crisp thin back chevron.
-                    IconButton(onClick = back) {
+                    if (skin.id.isEmpty()) LiquidGlassCircleButton(back, Modifier.padding(start = 6.dp), size = 44.dp) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBackIos, tr("Back"), Modifier.size(19.dp), tint = skin.text)
+                    } else IconButton(onClick = back) {
                         Icon(
-                            if (snapchat || skin.id.isEmpty()) Icons.AutoMirrored.Filled.ArrowBackIos else Icons.AutoMirrored.Filled.ArrowBack,
+                            if (snapchat) Icons.AutoMirrored.Filled.ArrowBackIos else Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = tr("Back"),
-                            tint = if (skin.id.isEmpty()) skin.accent else skin.text,
+                            tint = skin.text,
                         )
                     }
                 },
@@ -1028,13 +1036,14 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                                 else -> Icon(Icons.Default.Tag, contentDescription = null, tint = skin.textDim, modifier = Modifier.size(22.dp))
                             }
                         } else if (r != null) {
-                            Avatar(repo, customAlias.ifEmpty { r.name }, r.avatar.ifEmpty { dmAvatar }, if (skin.chat == ChatStyle.SNAPCHAT || skin.chat == ChatStyle.DISCORD) "" else r.network, 36.dp)
+                            Avatar(repo, customAlias.ifEmpty { r.name }, r.avatar.ifEmpty { dmAvatar }, if (skin.chat == ChatStyle.SNAPCHAT || skin.chat == ChatStyle.DISCORD) "" else r.network, if (skin.id.isEmpty()) 40.dp else 36.dp)
                         }
                         Column(Modifier.padding(start = 10.dp)) {
                             Text(
                                 customAlias.ifEmpty {
                                     if (isDcServerChan) r.channel.ifEmpty { r.name.substringBefore(" · ").removePrefix("#") } else (r?.name ?: "")
                                 },
+                                style = if (skin.id.isEmpty()) MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, letterSpacing = (-0.3).sp) else androidx.compose.material3.LocalTextStyle.current,
                                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             val sub = when {
@@ -1074,7 +1083,14 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     fun VoiceBtn() = IconButton(onClick = { call(video = false) }) {
                         Icon(Icons.Outlined.Call, contentDescription = tr("Voice call"), tint = actionTint)
                     }
-                    if (skin.list == ListStyle.INSTAGRAM) { if (callable) VoiceBtn(); if (videoOk) VideoBtn() }
+                    if (skin.id.isEmpty() && (videoOk || callable)) {
+                        LiquidGlassCapsule(Modifier.padding(end = 6.dp)) {
+                            Row {
+                                if (videoOk) VideoBtn()
+                                if (callable) VoiceBtn()
+                            }
+                        }
+                    } else if (skin.list == ListStyle.INSTAGRAM) { if (callable) VoiceBtn(); if (videoOk) VideoBtn() }
                     else { if (videoOk) VideoBtn(); if (callable) VoiceBtn() }
                     // A Discord server's channel: its voice channels (who is in, joining one).
                     if (r != null && r.network == "discord" && !r.isDm) IconButton(onClick = { dcVoice = true }) {
@@ -1082,51 +1098,15 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                     }
                 },
             )
-            if (skin.id.isEmpty() || skin.id in setOf("whatsapp", "snapchat", "discord")) {
+            if (skin.id in setOf("whatsapp", "snapchat", "discord")) {
                 Box(Modifier.fillMaxWidth().height(0.5.dp).background(AppleColors.separator(skin.dark)))
             }
             }
         },
     ) { pad ->
-        val unifiedVer by app.omnichat.UnifiedContacts.version.collectAsState()
-        var siblings by remember(roomId) { mutableStateOf(ChatMemory.siblings[roomId].orEmpty()) }
-        LaunchedEffect(roomId, room?.name, unifiedVer) {
-            val cur = room ?: return@LaunchedEffect
-            val allRooms = runCatching { repo.rooms() }.getOrDefault(emptyList())
-            siblings = app.omnichat.UnifiedContacts.siblingsFor(context, cur, allRooms)
-            ChatMemory.siblings[roomId] = siblings
-        }
         // Under the messages and the field, down to the edge of the screen.
         Box(Modifier.padding(top = pad.calculateTopPadding()).fillMaxSize()) { ChatBackgroundLayer(repo, roomId) }
         Column(Modifier.padding(pad).fillMaxSize().imePadding()) {
-            if (siblings.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().background(skin.surface)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(tr("Also on:"), style = MaterialTheme.typography.labelSmall, color = skin.textDim)
-                    siblings.forEach { sib ->
-                        Row(
-                            Modifier.clip(RoundedCornerShape(50))
-                                .background(skin.surfaceHigh)
-                                .clickable { openRoom(sib.id) }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            NetworkIcon(sib.network, 16.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text(Networks.name(sib.network), style = MaterialTheme.typography.labelMedium, color = skin.text)
-                            if (sib.unread > 0) {
-                                Spacer(Modifier.width(4.dp))
-                                Box(Modifier.size(7.dp).clip(CircleShape).background(skin.badge))
-                            }
-                        }
-                    }
-                }
-            }
             val pinnedMsgs = pinned.mapNotNull { id -> messages.firstOrNull { it.id == id } }
             if (pinnedMsgs.isNotEmpty()) PinnedBar(
                 pinnedMsgs,
@@ -1235,7 +1215,9 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                                 Text(
                                     dayLabel(msg.ts), style = MaterialTheme.typography.labelMedium, color = skin.textDim,
-                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(skin.surfaceHigh).padding(horizontal = 10.dp, vertical = 3.dp),
+                                    modifier = if (skin.id.isEmpty()) Modifier.clip(CircleShape).background(AppleColors.glassFill(skin.dark))
+                                        .border(0.5.dp, AppleColors.glassBorder(skin.dark), CircleShape).padding(horizontal = 13.dp, vertical = 5.dp)
+                                    else Modifier.clip(RoundedCornerShape(8.dp)).background(skin.surfaceHigh).padding(horizontal = 10.dp, vertical = 3.dp),
                                 )
                             }
                         }
@@ -1312,8 +1294,12 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                         if (isDiscordChat) {
                             // As in Discord: a message pulled to the left is answered; pulled to the
                             // right, the whole chat slides back to the channels (discordBackModifier).
-                            SwipeLeftToReply(enabled = caps?.reply == true && canSendText == true && !msg.redacted && menuFor == null, onReply = { replyTo = msg; editing = null }) {
+                            val canReply = caps?.reply == true && canSendText == true && !msg.redacted &&
+                                msg.status != "pending" && msg.status != "failed" && menuFor == null
+                            val reply: () -> Unit = { replyTo = msg; editing = null }
+                            SwipeLeftToReply(enabled = canReply, onReply = reply) {
                                 DiscordMessageRow(
+                                    onReply = if (canReply) reply else null, latestOutgoing = msg.id == latestOutgoingId,
                                     repo = repo, msg = msg, all = messages, roomId = roomId,
                                     senderAvatar = memberAvatars[msg.sender].orEmpty().ifEmpty { if (msg.mine) "" else dmAvatar },
                                     first = first || msg.replyTo.isNotEmpty(),
@@ -1353,6 +1339,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                             val (statusLabel, statusColor) = when {
                                 msg.status == "pending" -> tr("Sending…") to skin.textDim
                                 msg.status == "failed" -> tr("Failed to send") to AppleColors.iosRed(skin.dark)
+                                network == "discord" -> tr("Sent") to skin.textDim
                                 msg.read -> tr("Seen") to skin.textDim
                                 else -> tr("Delivered") to skin.textDim
                             }
@@ -1438,15 +1425,20 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
             val quoting = replyTo ?: editing
             val ig = skin.list == ListStyle.INSTAGRAM
             val net = room?.network.orEmpty()
+            val instagramInbox = remember(context, net) {
+                if (net == "instagram") instagramEntry(context, instants = false) else null
+            }
             fun sendNow() {
-                val text = draft.trim()
+                // A second tap can arrive before Compose redraws the cleared field.
+                val original = draftState.text.toString()
+                val text = original.trim()
                 if (text.isEmpty()) return
                 haptics.confirm()
                 val reply = replyTo
                 val edit = editing
                 val picks = mentionPicks.filterValues { text.contains("@$it") }
                 // Discord: "/name …" runs a bot's command when one has that name.
-                val command = if (network == "discord" && edit == null) dcCommands.typed(text) else null
+                val command = if (network == "discord" && edit == null && reply == null) dcCommands.typed(text) else null
                 setDraft(""); replyTo = null; editing = null; mentionPicks = emptyMap(); unreadFrom = ""
                 // The app's scope: leaving the chat right after tapping send (its scope ends) must
                 // not drop the message before it reaches the engine.
@@ -1456,16 +1448,25 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                         else if (edit != null) repo.edit(roomId, edit.id, text)
                         else if (picks.isNotEmpty()) repo.sendTextMentions(roomId, text, reply?.id ?: "", picks)
                         else repo.sendText(roomId, text, reply?.id ?: "")
-                        if (!snapchat) repo.setTyping(roomId, false)
-                        repo.setDraft(roomId, "")
                     } catch (e: Exception) {
-                        // A failed edit has nothing in the chat to retry from: its text goes back
-                        // in the box, still editing (unless something new was typed meanwhile).
-                        if (edit != null && command == null && draftState.text.isBlank()) {
-                            setDraft(text); editing = edit; replyTo = null
-                            app.omnichat.Drafts.set(context, roomId, text)
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        // The engine refused this submission before queuing it. Never replace
+                        // a new draft, a new reply target or another edit with the old text.
+                        if (draftState.text.isEmpty() && editing == null && replyTo == null) {
+                            setDraft(original)
+                            editing = edit
+                            replyTo = reply
+                            mentionPicks = picks
+                            app.omnichat.Drafts.set(context, roomId, original)
                         }
-                        if (e !is kotlinx.coroutines.CancellationException) error = e.shown
+                        error = e.shown
+                        return@launch
+                    }
+                    // The message is accepted. Failure to clear typing or the remote draft
+                    // must not invite the user to send the same message again.
+                    if (draftState.text.isEmpty()) {
+                        if (!snapchat) runCatching { repo.setTyping(roomId, false) }
+                        if (draftState.text.isEmpty()) runCatching { repo.setDraft(roomId, "") }
                     }
                 }
             }
@@ -1536,7 +1537,12 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                             runCatching { pickContact.launch(android.content.Intent(android.content.Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI)) }
                         })
                     }
-                    if (caps?.viewOnce == true) {
+                    if (net == "instagram" && instagramInbox != null) {
+                        add(AttachOption(tr("View once in Instagram ↗"), Icons.Outlined.VisibilityOff, AppleColors.iosPurple(skin.dark)) {
+                            attachMenu = false
+                            openInstagramEntry(context, instagramInbox)
+                        })
+                    } else if (net != "instagram" && caps?.viewOnce == true) {
                         add(AttachOption(tr("View once photo or video"), Icons.Outlined.VisibilityOff, AppleColors.iosPurple(skin.dark)) {
                             attachMenu = false
                             pickViewOnce.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -1874,7 +1880,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
             }
             // Text selected: the formatting this network has, as markers.
             if (!sms && !recording) FormatBar(draftState, skin, network)
-            if (network == "discord" && editing == null && !recording) DiscordCommandBar(repo, roomId, draft, dcCommands, skin) { setDraft(it) }
+            if (network == "discord" && editing == null && replyTo == null && !recording) DiscordCommandBar(repo, roomId, draft, dcCommands, skin) { setDraft(it) }
             // Discord: its own composer ("+", a pill field, the send button), after the
             // mention suggestions it shares with the other apps.
             if (isDiscordChat) {
@@ -1926,13 +1932,15 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Apple A · Cupertino Liquid Glass composer: detached circular "+" button + Liquid Glass pill.
-                LiquidGlassCircleButton(onClick = { attachMenu = true }, size = 44.dp, dark = skin.dark) {
-                    Icon(Icons.Default.Add, contentDescription = tr("Attach"), tint = skin.textDim, modifier = Modifier.size(22.dp))
+                LiquidGlassCircleButton(onClick = { attachMenu = true }, size = 48.dp, dark = skin.dark) {
+                    Icon(Icons.Default.Add, contentDescription = tr("Attach"), tint = skin.text, modifier = Modifier.size(24.dp))
                 }
                 Column(
                     Modifier.weight(1f)
+                        .shadow(9.dp, RoundedCornerShape(24.dp), spotColor = Color.Black.copy(alpha = 0.18f))
                         .clip(RoundedCornerShape(24.dp))
                         .background(AppleColors.glassFill(skin.dark))
+                        .background(Brush.verticalGradient(listOf(AppleColors.glassHighlight(skin.dark), Color.Transparent)))
                         .border(0.75.dp, AppleColors.glassBorder(skin.dark), RoundedCornerShape(24.dp))
                         .animateContentSize(),
                 ) {
@@ -1941,7 +1949,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                         text = quoting.preview(),
                         close = { replyTo = null; if (editing != null) setDraft(""); editing = null },
                     )
-                    Row(Modifier.heightIn(min = 44.dp).padding(start = 6.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.heightIn(min = 48.dp).padding(start = 4.dp, end = 0.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (recording) RecordingIndicator(recordedMs, recordSlide, Modifier.weight(1f), liveLevels)
                         else {
                             EmojiButton()
@@ -1951,17 +1959,17 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
                             Mic(round = false)
                         } else if (!recording) {
                             Box(
-                                Modifier.size(34.dp).clip(CircleShape).background(skin.accent).combinedClickable(
+                                Modifier.size(48.dp).clip(CircleShape).combinedClickable(
                                     onClick = { sendNow() },
                                     onLongClick = { if (editing == null && draft.isNotBlank()) Upsell.gate(Upsell.Perk.SCHEDULED) { scheduling = true } },
                                 ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    Icons.AutoMirrored.Filled.Send,
+                                    Icons.Filled.ArrowUpward,
                                     contentDescription = tr("Send (hold to send later)"),
                                     tint = skin.onAccent,
-                                    modifier = Modifier.size(17.dp),
+                                    modifier = Modifier.size(36.dp).background(skin.accent, CircleShape).padding(6.dp),
                                 )
                             }
                         }
@@ -2044,6 +2052,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
             )
         }
     }
+    }
 
     remindAbout?.let { m ->
         SchedulePicker(title = tr("Remind me"), close = { remindAbout = null }, preview = m.preview()) { at ->
@@ -2101,33 +2110,12 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
         else PhotoViewer(repo, p) { photo = null }
     }
     senderSheet?.let { (userId, name) ->
-        val m = members.firstOrNull { it.userId == userId }
-        MosaikSheet(title = "", onDismiss = { senderSheet = null }) { sheet ->
-            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.clip(CircleShape).clickable(enabled = m?.avatar.orEmpty().isNotEmpty()) { photo = m?.avatar; senderSheet = null }) {
-                    Avatar(repo, m?.name ?: name, m?.avatar.orEmpty(), "", 56.dp)
-                }
-                Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                    Text(
-                        m?.name?.ifEmpty { null } ?: name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                        color = skin.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    m?.identifiers?.forEach { Text(prettyIdentifier(it), style = MaterialTheme.typography.bodyMedium, color = skin.textDim) }
-                }
-                SheetCloseButton { sheet.close() }
-            }
-            if (!snapchat || netCaps?.startChat == true) SheetCard {
-                IosSettingsRow(
-                    title = tr("Message %1\$s", m?.name ?: name), icon = Icons.AutoMirrored.Outlined.Send,
-                    iconColor = AppleColors.iosBlue(skin.dark), showChevron = false,
-                    onClick = {
-                        sheet.close {
-                            scope.launch { runCatching { repo.startChatFrom(roomId, roomNetwork, userId) }.onSuccess(openRoom).onFailure { error = it.shown } }
-                        }
-                    },
-                )
-            }
-        }
+        val known = participants[userId]
+        val label = participantLabel(userId, known, name, known?.me == true)
+        val member = known?.copy(name = label) ?: app.omnichat.Member(userId, label, "", "", false, emptyList())
+        MemberSheet(repo, roomId, roomNetwork, member, openRoom, { senderSheet = null },
+            canMessage = !snapchat || netCaps?.startChat == true,
+            messages = messages, jump = { ChatJump.set(roomId, it) })
     }
     storyRef?.let { (user, item, image) ->
         val g = app.omnichat.StatusGroup("", user, "@$user", "", "instagram", false, 0, emptyList())
@@ -2167,7 +2155,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
         ) {
             when {
                 snapchat -> SnapMessage(repo, msg, showLabel = true, roomId = "", all = messages, onOpenImage = {}, onReact = {}) {}
-                isDiscordChat -> DiscordMessageRow(repo, msg, messages, roomId = roomId, senderAvatar = memberAvatars[msg.sender].orEmpty(), first = true, onLongPress = {}, onOpenSender = null, onOpenImage = {}, onReact = {})
+                isDiscordChat -> DiscordMessageRow(repo, msg, messages, roomId = roomId, senderAvatar = memberAvatars[msg.sender].orEmpty(), first = true, onLongPress = {}, onReply = null, latestOutgoing = false, onOpenSender = null, onOpenImage = {}, onReact = {})
                 else -> MessageBubble(repo, msg, messages, isGroup = room?.isDm == false, onLongPress = {}, roomId = roomId) {}
             }
         }
@@ -2205,7 +2193,7 @@ private fun ChatScreenContent(repo: Repo, roomId: String, network: String, back:
             onConfirm = { forMe() }, onDismiss = { deleting = null },
         )
     }
-    infoOf?.let { msg -> MessageInfoDialog(repo, roomId, msg, isGroup = room?.isDm == false) { infoOf = null } }
+    infoOf?.let { msg -> MessageInfoDialog(repo, roomId, msg, isGroup = room?.isDm == false, participants = participants, showMember = { id, label -> senderSheet = id to label }) { infoOf = null } }
     forwarding?.let { msg ->
         ForwardDialog(repo, close = { forwarding = null }) { target ->
             forwarding = null
@@ -2306,7 +2294,7 @@ private fun MessageBubble(
             } else Spacer(Modifier.width(28.dp))
             Spacer(Modifier.width(6.dp))
         }
-        val r = skin.bubbleRadius
+        val r = if (skin.id.isEmpty()) 22.dp else skin.bubbleRadius
         // Bubbles of a block join: the corners between them are small. Apps with a "tail"
         // (WhatsApp, Telegram) only have it on the first bubble of a block.
         val joint = 5.dp
@@ -2341,7 +2329,10 @@ private fun MessageBubble(
             modifier = Modifier.widthIn(max = 300.dp).clip(shape)
                 .then(
                     if (mine && !bare) {
-                        if (skin.mine.size > 1) Modifier
+                        if (softTail && skin.mine.size == 1) Modifier.background(remember(skin.mineSolid) {
+                            Brush.verticalGradient(listOf(skin.mineSolid, androidx.compose.ui.graphics.lerp(skin.mineSolid, Color.Black, 0.10f)))
+                        })
+                        else if (skin.mine.size > 1) Modifier
                             .onGloballyPositioned { windowTop.floatValue = it.positionInWindow().y }
                             .drawBehind {
                                 val y = windowTop.floatValue
@@ -2364,11 +2355,11 @@ private fun MessageBubble(
                 )
                 .then(if (forMe) Modifier.drawBehind { drawRect(gold, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) } else Modifier),
         ) {
-            val side = if (bare) 0.dp else if (waTail) 10.dp else 12.dp
+            val side = if (bare) 0.dp else if (waTail) 10.dp else if (softTail) 14.dp else 12.dp
             val tailRoom = if (waTail) TailBubbleShape.TAIL_WIDTH else if (softTail && !bare) SoftTailShape.TAIL_WIDTH else 0.dp
             Column(Modifier.padding(
                 start = side + if (!mine) tailRoom else 0.dp, end = side + if (mine) tailRoom else 0.dp,
-                top = if (bare) 0.dp else if (ig) 9.dp else 6.dp, bottom = if (bare) 0.dp else if (ig) 9.dp else 6.dp,
+                top = if (bare) 0.dp else if (ig || softTail) 9.dp else 6.dp, bottom = if (bare) 0.dp else if (ig || softTail) 9.dp else 6.dp,
             )) {
                 if (isGroup && !mine && first && !ig) {
                     Text(
@@ -2379,10 +2370,10 @@ private fun MessageBubble(
                 // WhatsApp and the others: the answered message inside the bubble, with a bar.
                 if (!ig && msg.replyTo.isNotEmpty()) {
                     Row(
-                        Modifier.padding(top = 2.dp, bottom = 4.dp).clip(RoundedCornerShape(8.dp))
-                            .background(if (!mine && skin.dark) Color.White.copy(alpha = 0.1f) else Color.Black.copy(alpha = 0.18f)).height(IntrinsicSize.Min),
+                        Modifier.padding(top = 2.dp, bottom = 5.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (mine) Color.Black.copy(alpha = 0.14f) else skin.text.copy(alpha = 0.07f)).height(IntrinsicSize.Min),
                     ) {
-                        Box(Modifier.width(4.dp).fillMaxHeight().background(if (target?.mine == true) skin.accent else senderColor(target?.sender.orEmpty())))
+                        Box(Modifier.width(4.dp).fillMaxHeight().background(if (mine) skin.onMine else if (target?.mine == true) skin.accent else senderColor(target?.sender.orEmpty())))
                         Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
                             // Discord: "@name" in blue, as its reply line shows it.
                             val discord = msg.sender.startsWith("@discord_") || msg.content.has("com.omnichat.discord")
@@ -2390,7 +2381,7 @@ private fun MessageBubble(
                                 if (target == null) tr("Reply") else if (discord) "@" + (if (target.mine) tr("You") else target.senderName)
                                 else if (target.mine) tr("You") else target.senderName,
                                 style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                                color = if (discord) Color(0xFF5B8DEF) else if (target?.mine == true) skin.accent else senderColor(target?.sender.orEmpty()),
+                                color = if (mine) skin.onMine else if (discord) Color(0xFF5B8DEF) else if (target?.mine == true) skin.accent else senderColor(target?.sender.orEmpty()),
                             )
                             if (target != null) Text(
                                 target.preview(), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -2432,7 +2423,12 @@ private fun MessageBubble(
                             when {
                                 msg.status == "failed" -> if (skin.id.isNotEmpty()) Text(tr(" · failed"), style = small, color = MaterialTheme.colorScheme.error)
                                 ig -> if (msg.status == "pending") Text(tr(" · sending"), style = small, color = dim)
-                                skin.id.isEmpty() -> Unit
+                                // Mosaik's look: the ticks of the networks that tell delivered and read
+                                // (WhatsApp, Signal), in its accent once read; others keep the line under
+                                // the last message only.
+                                skin.id.isEmpty() -> LocalChatNetwork.current.takeIf { it == "whatsapp" || it == "signal" }?.let {
+                                    DeliveryMark(it, msg.status, msg.read, dim, skin.readTick, Modifier.padding(start = 3.dp))
+                                }
                                 // The mark changes in place (clock, one tick, two, blue), animated.
                                 else -> DeliveryMark(skin.id, msg.status, msg.read, dim, skin.readTick, Modifier.padding(start = 3.dp))
                             }
@@ -2538,6 +2534,7 @@ private fun DiscordMessageRow(
     repo: Repo, msg: Message, all: List<Message>, roomId: String,
     senderAvatar: String, first: Boolean,
     onLongPress: () -> Unit,
+    onReply: (() -> Unit)?, latestOutgoing: Boolean,
     onOpenSender: (() -> Unit)?,
     onOpenImage: (String) -> Unit,
     onReact: (String) -> Unit,
@@ -2661,6 +2658,9 @@ private fun DiscordMessageRow(
                         }
                     }
                 }
+                if (latestOutgoing && msg.status !in setOf("pending", "failed")) {
+                    Text(tr("Sent"), style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                }
                 if (msg.reactions.isNotEmpty()) {
                     FlowRow(
                         Modifier.padding(top = 5.dp),
@@ -2696,6 +2696,9 @@ private fun DiscordMessageRow(
                         }
                     }
                 }
+            }
+            if (onReply != null) IconButton(onClick = onReply) {
+                Icon(Icons.AutoMirrored.Filled.Reply, tr("Reply"), Modifier.size(19.dp), tint = skin.textDim)
             }
         }
     }
@@ -2745,7 +2748,7 @@ private fun QuoteInComposer(title: String, text: String, close: () -> Unit) {
     val skin = LocalSkin.current
     Row(
         Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 8.dp).clip(RoundedCornerShape(14.dp))
-            .background(Color.Black.copy(alpha = 0.18f)).height(IntrinsicSize.Min),
+            .background(skin.accent.copy(alpha = 0.09f)).height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(4.dp).fillMaxHeight().background(skin.accent))
@@ -3323,7 +3326,7 @@ private fun SnapSendDialog(
  * as in WhatsApp's own "Info".
  */
 @Composable
-private fun MessageInfoDialog(repo: Repo, roomId: String, msg: Message, isGroup: Boolean, close: () -> Unit) {
+private fun MessageInfoDialog(repo: Repo, roomId: String, msg: Message, isGroup: Boolean, participants: Map<String, app.omnichat.Member>, showMember: (String, String) -> Unit, close: () -> Unit) {
     val skin = LocalSkin.current
     var info by remember(msg.id) { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(msg.id) { info = runCatching { repo.messageInfo(roomId, msg.id) }.getOrNull() ?: JSONObject() }
@@ -3353,8 +3356,15 @@ private fun MessageInfoDialog(repo: Repo, roomId: String, msg: Message, isGroup:
                         } else if (!isGroup) {
                             Text(whenOf(ofKind.first().optLong("ts")), color = skin.textDim, style = MaterialTheme.typography.bodyMedium)
                         } else ofKind.forEach { r ->
-                            Row(Modifier.fillMaxWidth()) {
-                                Text(r.optString("name").ifEmpty { tr("Someone") }, color = skin.text, style = MaterialTheme.typography.bodyMedium,
+                            val id = r.optString("user_id")
+                            val member = participants[id]
+                            val label = participantLabel(id, member, r.optString("name"), false)
+                            val action = if (canOpenParticipant(id, member, label, false)) Modifier.clickable(onClickLabel = tr("View profile")) {
+                                close()
+                                showMember(id, label)
+                            } else Modifier
+                            Row(Modifier.fillMaxWidth().then(action).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(label, color = skin.text, style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 Text(whenOf(r.optLong("ts")), color = skin.textDim, style = MaterialTheme.typography.bodyMedium)
                             }

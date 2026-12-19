@@ -278,8 +278,11 @@ private fun StoragePage(repo: Repo, nav: SettingsNav) {
     var freed by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(Unit) { use = app.omnichat.Storage.use(ctx) }
     fun size(n: Long) = android.text.format.Formatter.formatShortFileSize(ctx, n)
+    var autoDownload by remember { mutableStateOf<app.omnichat.AutoDownload.Connection?>(null) }
+    autoDownload?.let { c -> AutoDownloadSheet(c) { autoDownload = null } }
 
     SettingsPageFrame(pageTitle(SettingsPages.STORAGE), nav.back) {
+        autoDownloadGroup { autoDownload = it }
         settingsGroup(header = tr("Storage"), key = "use") {
             val u = use
             if (u == null) {

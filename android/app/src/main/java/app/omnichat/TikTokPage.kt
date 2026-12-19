@@ -173,6 +173,17 @@ object TikTokPage {
             override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean =
                 request.isForMainFrame && !isTikTok(request.url.toString())
 
+            // The hidden page's process ending (Android takes its memory back in the
+            // background) no longer ends the app: the next request opens the page again.
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean =
+                WebViewGone.handle(view, detail, "tiktok page") {
+                    if (web === view) {
+                        web = null
+                        ready?.complete(Unit)
+                        ready = null
+                    }
+                }
+
             override fun onPageFinished(view: WebView, url: String) {
                 if (started.isCompleted) return
                 // Ready once the page's own code is in place: its security code started (it

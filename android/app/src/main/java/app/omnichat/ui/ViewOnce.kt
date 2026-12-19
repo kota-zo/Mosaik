@@ -79,6 +79,10 @@ fun ViewOnceMessage(repo: Repo, roomId: String, msg: Message) {
     val scope = rememberCoroutineScope()
     val snapMeta = msg.content.optJSONObject("com.omnichat.snap")
     val isSnap = snapMeta != null
+    var playingSnap by remember(msg.id) { mutableStateOf<Message?>(null) }
+    playingSnap?.let { snap ->
+        SnapPlayer(repo, roomId, snap.senderName, "", listOf(snap), null) { playingSnap = null }
+    }
     val what = if (msg.msgType == "m.video") tr("video") else if (msg.msgType == "m.audio") tr("voice message") else tr("photo")
 
     var usedUp by remember(msg.id) { mutableStateOf(false) }
@@ -140,6 +144,7 @@ fun ViewOnceMessage(repo: Repo, roomId: String, msg: Message) {
                     val label = when {
                         loading -> tr("Loading…")
                         loadError != null -> tr("Couldn't open · tap to retry")
+                        !isSnap && (canReplay || msg.content.optBoolean("com.omnichat.ig_replay_left")) -> tr("Tap to replay")
                         isSnap && canReplay -> tr("Tap to replay Snap")
                         isSnap -> tr("Tap to view Snap")
                         else -> tr("View once %1\$s · tap to open", what) + if (kind == "replayed") tr(" (replay allowed)") else ""
@@ -150,10 +155,18 @@ fun ViewOnceMessage(repo: Repo, roomId: String, msg: Message) {
                         fontWeight = if (isSnap) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (loadError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.clickable(interactionSource = null, indication = null, enabled = !loading) {
+                            if (isSnap && msg.mediaUrl.isNotEmpty()) {
+                                playingSnap = msg
+                                return@clickable
+                            }
                             loading = true
                             loadError = null
                             scope.launch {
+                                val started = android.os.SystemClock.elapsedRealtime()
                                 val res = runCatching { repo.viewOnceOpen(roomId, msg.id) }
+                                // From the tap to the file (the engine's "snap open" line says
+                                // whether it was here already or fetched now).
+                                android.util.Log.i("Mosaik", "snap open (chat): engine ${android.os.SystemClock.elapsedRealtime() - started} ms${if (res.isFailure) ", failed" else ""}")
                                 loading = false
                                 val opened = res.getOrNull()
                                 if (opened == null) {
@@ -213,8 +226,10 @@ fun SnapFullscreenDialog(
 
     LaunchedEffect(path, initialIsVideo) {
         if (!initialIsVideo) {
+            val started = android.os.SystemClock.elapsedRealtime()
             val bmp = loadBitmap(path, 2048)
             if (bmp != null) bitmap = bmp else isVideo = true
+            android.util.Log.i("Mosaik", "snap open (chat): decode ${android.os.SystemClock.elapsedRealtime() - started} ms")
         }
     }
 

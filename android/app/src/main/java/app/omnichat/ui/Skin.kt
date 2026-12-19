@@ -89,17 +89,18 @@ val SnapYellow = Color(0xFFFFFC00)
 
 val LocalSkin = compositionLocalOf { omnichatSkin(true) }
 
-/** Apple-inspired accent colour presets for Mosaik's Cupertino Liquid Glass skin. */
+// A brighter accent for links on dark surfaces, a deeper tone for white message text.
 data class AccentOption(val id: String, val label: String, val dark: Color, val light: Color)
 
 val AccentOptions = listOf(
-    AccentOption("blue", "Apple Blue", Color(0xFF0A84FF), Color(0xFF007AFF)),
-    AccentOption("indigo", "Indigo", Color(0xFF5E5CE6), Color(0xFF5856D6)),
-    AccentOption("purple", "Purple", Color(0xFFBF5AF2), Color(0xFFAF52DE)),
-    AccentOption("pink", "Pink", Color(0xFFFF375F), Color(0xFFFF2D55)),
-    AccentOption("orange", "Orange", Color(0xFFFF9F0A), Color(0xFFFF9500)),
-    AccentOption("green", "Green", Color(0xFF30D158), Color(0xFF34C759)),
-    AccentOption("graphite", "Titanium", Color(0xFF5E7CE2), Color(0xFF2F54EB)),
+    AccentOption("blue", "Blue", Color(0xFF67B5FF), Color(0xFF095DBF)),
+    AccentOption("iris", "Iris", Color(0xFFB9A7FF), Color(0xFF6042BC)),
+    AccentOption("indigo", "Indigo", Color(0xFFA7A9FF), Color(0xFF504BC9)),
+    AccentOption("purple", "Purple", Color(0xFFD89AFF), Color(0xFF8C36AD)),
+    AccentOption("pink", "Pink", Color(0xFFFF8CA6), Color(0xFFB72155)),
+    AccentOption("orange", "Orange", Color(0xFFFFB65E), Color(0xFFA04500)),
+    AccentOption("green", "Green", Color(0xFF64DA96), Color(0xFF087043)),
+    AccentOption("graphite", "Titanium", Color(0xFFA3B6DE), Color(0xFF465B83)),
 )
 
 fun accentColorFor(preset: String, dark: Boolean): Color {
@@ -112,17 +113,17 @@ fun omnichatSkin(dark: Boolean, accentPreset: String = "blue"): Skin {
     val accent = accentColorFor(accentPreset, dark)
     return if (dark) Skin(
         "", true,
-        background = Color(0xFF000000), surface = Color(0xFF1C1C1E), surfaceHigh = Color(0xFF2C2C2E),
-        text = Color(0xFFFFFFFF), textDim = Color(0xFF8E8E93),
-        accent = accent, onAccent = Color.White,
-        mine = listOf(accent), onMine = Color.White,
-        theirs = Color(0xFF262629), onTheirs = Color(0xFFFFFFFF), wallpaper = Color(0xFF000000),
+        background = Color(0xFF000000), surface = Color(0xFF191B22), surfaceHigh = Color(0xFF272A34),
+        text = Color(0xFFFFFFFF), textDim = Color(0xFFB3B7C6),
+        accent = accent, onAccent = Color(0xFF10121A),
+        mine = listOf(accentColorFor(accentPreset, false)), onMine = Color.White,
+        theirs = Color(0xFF242731), onTheirs = Color(0xFFFFFFFF), wallpaper = Color(0xFF000000),
         bubbleRadius = 19.dp, tail = true, readTick = accent,
-        badge = accent, onBadge = Color.White, list = ListStyle.CLASSIC,
+        badge = accent, onBadge = Color(0xFF10121A), list = ListStyle.CLASSIC,
     ) else Skin(
         "", false,
         background = Color(0xFFFFFFFF), surface = Color(0xFFFFFFFF), surfaceHigh = Color(0xFFF2F2F7),
-        text = Color(0xFF000000), textDim = Color(0xFF8E8E93),
+        text = Color(0xFF000000), textDim = Color(0xFF65656E),
         accent = accent, onAccent = Color.White,
         mine = listOf(accent), onMine = Color.White,
         theirs = Color(0xFFE9E9EB), onTheirs = Color(0xFF000000), wallpaper = Color(0xFFFFFFFF),

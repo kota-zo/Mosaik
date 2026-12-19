@@ -463,22 +463,10 @@ object UnifiedContacts {
         saveGroups(context, groups)
     }
 
-    /**
-     * All rooms belonging to the same person as [room]: manually linked chats plus exact-name
-     * 1:1 chats on other networks so users can jump between WhatsApp / Instagram / Snapchat in 1 tap.
-     * A chat linked by hand to another person, or taken off this one's card, is not guessed.
-     */
+    /** Only confirmed links can identify the same person, including in Focus allowlists. */
     fun siblingsFor(context: Context, room: Room, allRooms: List<Room>): List<Room> {
-        val groups = loadGroups(context)
-        val manual = groups.firstOrNull { room.id in it }.orEmpty()
-        val person = manual + room.id
-        val apart = apart(context)
-        val norm = room.name.trim().lowercase()
-        fun guessed(other: Room) = room.isDm && other.isDm && norm.length >= 2 && other.network != room.network &&
-            other.name.trim().lowercase() == norm &&
-            groups.none { other.id in it && room.id !in it } &&
-            apart.none { p -> other.id in p && p.any { it in person } }
-        return allRooms.filter { other -> other.id != room.id && (other.id in manual || guessed(other)) }.sortedBy { it.network }
+        val linked = linkedIds(context, room.id)
+        return allRooms.filter { it.id in linked }.sortedBy { it.network }
     }
 }
 

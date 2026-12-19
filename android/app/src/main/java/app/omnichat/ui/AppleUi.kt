@@ -59,8 +59,8 @@ import androidx.compose.ui.unit.sp
  */
 object AppleColors {
     fun groupedBg(dark: Boolean) = if (dark) Color(0xFF000000) else Color(0xFFF2F2F7)
-    fun card(dark: Boolean) = if (dark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)
-    fun cardSecondary(dark: Boolean) = if (dark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
+    fun card(dark: Boolean) = if (dark) Color(0xFF191B22) else Color(0xFFFFFFFF)
+    fun cardSecondary(dark: Boolean) = if (dark) Color(0xFF272A34) else Color(0xFFE5E5EA)
     fun searchFill(dark: Boolean) = if (dark) Color(0x3D767680) else Color(0x1F767680)
     fun separator(dark: Boolean) = if (dark) Color(0x75545458) else Color(0x263C3C43)
     fun iosBlue(dark: Boolean) = if (dark) Color(0xFF0A84FF) else Color(0xFF007AFF)

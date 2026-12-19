@@ -228,6 +228,12 @@ private fun SnapAutoSave() {
                 subtitle = tr("Also save messages you send in Snapchat chats"),
                 leading = indent, checked = mine,
             ) { Prefs.setSnapAutoSaveMine(ctx, it) }
+            IosInsetDivider()
+            SettingSwitch(
+                title = tr("Include older messages"),
+                subtitle = tr("Also save earlier messages of these types. Others in the chat can see what you save."),
+                leading = indent, checked = remember(uiVer) { Prefs.snapAutoSaveOlder(ctx) },
+            ) { Prefs.setSnapAutoSaveOlder(ctx, it) }
         }
     }
 }

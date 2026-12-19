@@ -70,8 +70,8 @@ android {
         targetSdk = 36
         // Each published APK: versionCode +1 and a new versionName; the GitHub release is tagged
         // v<versionName> (the in-app updater compares the tag, then the APK's versionCode).
-        versionCode = 20
-        versionName = if (publishBuild) "1.0.0-beta.5" else "1.0.0-test"
+        versionCode = 21
+        versionName = if (publishBuild) "1.0.0-beta.6" else "1.0.0-test"
         // -Pabis=arm64-v8a,x86_64 for emulator tests.
         // Where the source can be read, if it is published: -PsourceUrl=https://… or gradle.properties.
         buildConfigField("String", "ENGINE", "\"$engine\"")
@@ -110,8 +110,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // -Pdev=true (tools/build-release.sh DEV=1): not shrunk, quicker to build and test.
+            val dev = findProperty("dev") == "true"
+            isMinifyEnabled = !dev
+            isShrinkResources = !dev
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // The published app with the release key; test builds with the local debug key.
             signingConfig = signingConfigs.getByName(if (publishBuild) "publish" else "debug")

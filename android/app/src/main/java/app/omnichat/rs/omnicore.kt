@@ -1444,6 +1444,10 @@ internal open class UniffiVTableCallbackInterfaceSmsSender(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1619,6 +1623,8 @@ fun uniffi_omnicore_checksum_method_engine_instagram_delete_note(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_instagram_delete_post(
 ): Short
+fun uniffi_omnicore_checksum_method_engine_instagram_end_web_session(
+): Short
 fun uniffi_omnicore_checksum_method_engine_instagram_follow(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_instagram_follow_requests(
@@ -1769,6 +1775,8 @@ fun uniffi_omnicore_checksum_method_engine_mark_read_network(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_mark_status_seen(
 ): Short
+fun uniffi_omnicore_checksum_method_engine_media_cached(
+): Short
 fun uniffi_omnicore_checksum_method_engine_media_export(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_media_path(
@@ -1839,6 +1847,8 @@ fun uniffi_omnicore_checksum_method_engine_private_setup(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_private_touch(
 ): Short
+fun uniffi_omnicore_checksum_method_engine_profile_photo(
+): Short
 fun uniffi_omnicore_checksum_method_engine_purge_media(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_react(
@@ -1878,6 +1888,8 @@ fun uniffi_omnicore_checksum_method_engine_schedule_message(
 fun uniffi_omnicore_checksum_method_engine_scheduled(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_search(
+): Short
+fun uniffi_omnicore_checksum_method_engine_search_inbox(
 ): Short
 fun uniffi_omnicore_checksum_method_engine_search_messages(
 ): Short
@@ -2339,6 +2351,8 @@ fun uniffi_omnicore_fn_method_engine_instagram_delete_note(`ptr`: Pointer,`login
 ): Unit
 fun uniffi_omnicore_fn_method_engine_instagram_delete_post(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,`mediaId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_omnicore_fn_method_engine_instagram_end_web_session(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_omnicore_fn_method_engine_instagram_follow(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,`userId`: RustBuffer.ByValue,`follow`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_instagram_follow_requests(`ptr`: Pointer,`loginId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2489,6 +2503,8 @@ fun uniffi_omnicore_fn_method_engine_mark_read_network(`ptr`: Pointer,`roomId`: 
 ): Unit
 fun uniffi_omnicore_fn_method_engine_mark_status_seen(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`tellSender`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_omnicore_fn_method_engine_media_cached(`ptr`: Pointer,`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_media_export(`ptr`: Pointer,`path`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_media_path(`ptr`: Pointer,`uri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2559,6 +2575,8 @@ fun uniffi_omnicore_fn_method_engine_private_setup(`ptr`: Pointer,`gesture`: Rus
 ): Unit
 fun uniffi_omnicore_fn_method_engine_private_touch(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_omnicore_fn_method_engine_profile_photo(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`userId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_purge_media(`ptr`: Pointer,`days`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
 fun uniffi_omnicore_fn_method_engine_react(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,`eventId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2598,6 +2616,8 @@ fun uniffi_omnicore_fn_method_engine_schedule_message(`ptr`: Pointer,`roomId`: R
 fun uniffi_omnicore_fn_method_engine_scheduled(`ptr`: Pointer,`roomId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_search(`ptr`: Pointer,`query`: RustBuffer.ByValue,`limit`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_omnicore_fn_method_engine_search_inbox(`ptr`: Pointer,`query`: RustBuffer.ByValue,`limit`: Long,`network`: RustBuffer.ByValue,`loginId`: RustBuffer.ByValue,`links`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_omnicore_fn_method_engine_search_messages(`ptr`: Pointer,`query`: RustBuffer.ByValue,`roomId`: RustBuffer.ByValue,`beforeTs`: Long,`limit`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -3215,6 +3235,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_instagram_delete_post() != 50506.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_omnicore_checksum_method_engine_instagram_end_web_session() != 54756.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_omnicore_checksum_method_engine_instagram_follow() != 27713.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3344,7 +3367,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_keeper_busy() != 32187.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_omnicore_checksum_method_engine_labs() != 62575.toShort()) {
+    if (lib.uniffi_omnicore_checksum_method_engine_labs() != 36307.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_link_accept_discord() != 42574.toShort()) {
@@ -3438,6 +3461,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_mark_status_seen() != 28906.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_media_cached() != 28650.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_media_export() != 15589.toShort()) {
@@ -3545,6 +3571,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_private_touch() != 23022.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_omnicore_checksum_method_engine_profile_photo() != 12556.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_omnicore_checksum_method_engine_purge_media() != 20611.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3563,7 +3592,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_referral_status() != 34019.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_omnicore_checksum_method_engine_refresh_poll() != 38280.toShort()) {
+    if (lib.uniffi_omnicore_checksum_method_engine_refresh_poll() != 56453.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_reminder_add() != 62185.toShort()) {
@@ -3603,6 +3632,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_search() != 11665.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_omnicore_checksum_method_engine_search_inbox() != 1586.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_search_messages() != 64907.toShort()) {
@@ -3809,7 +3841,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_omnicore_checksum_method_engine_sms_set_sender() != 43638.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_omnicore_checksum_method_engine_snap_auto_save() != 56882.toShort()) {
+    if (lib.uniffi_omnicore_checksum_method_engine_snap_auto_save() != 52651.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_omnicore_checksum_method_engine_snap_save_message() != 40033.toShort()) {
@@ -5702,6 +5734,14 @@ public interface EngineInterface {
     fun `instagramDeletePost`(`loginId`: kotlin.String, `mediaId`: kotlin.String)
     
     /**
+     * The Instagram account stops using its instagram.com session, to log in again as the
+     * Android app: as after an expired session, its chats stay and it is listed with
+     * `"reconnect": true` until logged in again (a new login fills its slot). Nothing for an
+     * account already logged in as the app.
+     */
+    fun `instagramEndWebSession`(`loginId`: kotlin.String)
+    
+    /**
      * Follows someone (their Instagram ID) or unfollows them; unfollowing also withdraws a
      * follow request. Returns `{following, requested, followed_by}` as Instagram has it now:
      * following a private account gives `requested`.
@@ -5934,7 +5974,9 @@ public interface EngineInterface {
     /**
      * Labs: features not tested enough to be on by default, `{name: on}`. Today
      * "messenger_backup": Messenger's older encrypted chats restored from Meta's backup with
-     * the user's PIN (never tried against Meta; wrong tries may lock the backup).
+     * the user's PIN (never tried against Meta; wrong tries may lock the backup). (The
+     * Instagram login as the Android app, once "instagram_native" here, is every typed
+     * Instagram login now: `ig_native_login`.)
      */
     fun `labs`(): kotlin.String
     
@@ -6112,6 +6154,13 @@ public interface EngineInterface {
     fun `markStatusSeen`(`roomId`: kotlin.String, `eventId`: kotlin.String, `tellSender`: kotlin.Boolean)
     
     /**
+     * The file of a photo, video, voice note or file when it is already on the phone, "" when
+     * it is not: never downloads (the app decides from it whether to show the media or a
+     * tap-to-download place, per its automatic download settings).
+     */
+    fun `mediaCached`(`uri`: kotlin.String): kotlin.String
+    
+    /**
      * A copy of a received photo, video or Snap to put in the phone's gallery (the app copies
      * it there, then deletes it). Premium only, checked here.
      */
@@ -6284,6 +6333,12 @@ public interface EngineInterface {
     fun `privateTouch`(): kotlin.Boolean
     
     /**
+     * Larger picture for the viewer only. An empty user selects the chat itself.
+     * Keep the thumbnail on screen when the network has no better picture.
+     */
+    fun `profilePhoto`(`roomId`: kotlin.String, `userId`: kotlin.String): kotlin.String
+
+    /**
      * Extra Privacy: removes the pictures kept from the networks' servers and, with `days` > 0, the
      * photos, videos and voice messages received more than `days` ago that the network can give
      * again (never the Snaps, nor what was sent from here). Returns how many files left.
@@ -6313,7 +6368,7 @@ public interface EngineInterface {
     
     /**
      * Asks the network for a poll's latest results, when it is shown (Telegram, Discord,
-     * Messenger); the poll changes by itself when they come. Other networks: nothing.
+     * Messenger, Instagram logged in as the app); the poll changes by itself when they come. Other networks: nothing.
      */
     fun `refreshPoll`(`roomId`: kotlin.String, `pollEventId`: kotlin.String)
     
@@ -6363,6 +6418,8 @@ public interface EngineInterface {
     
     fun `search`(`query`: kotlin.String, `limit`: kotlin.Long): kotlin.String
     
+    fun `searchInbox`(`query`: kotlin.String, `limit`: kotlin.Long, `network`: kotlin.String, `loginId`: kotlin.String, `links`: kotlin.Boolean): kotlin.String
+
     /**
      * Messages of one chat (`room_id`, "" for all) holding the words of `query`, newest first,
      * older than `before_ts` (0: from the newest): `[{room_id, room_name, network, event_id,
@@ -6648,7 +6705,7 @@ public interface EngineInterface {
     
     /**
      * What is saved in Snapchat chats by the app's setting (Plus): {on, text, photos, videos,
-     * audio, snaps, mine}.
+     * audio, snaps, mine, older}.
      */
     fun `snapAutoSave`(): kotlin.String
     
@@ -7877,6 +7934,24 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * The Instagram account stops using its instagram.com session, to log in again as the
+     * Android app: as after an expired session, its chats stay and it is listed with
+     * `"reconnect": true` until logged in again (a new login fills its slot). Nothing for an
+     * account already logged in as the app.
+     */
+    @Throws(EngineException::class)override fun `instagramEndWebSession`(`loginId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_instagram_end_web_session(
+        it, FfiConverterString.lower(`loginId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Follows someone (their Instagram ID) or unfollows them; unfollowing also withdraws a
      * follow request. Returns `{following, requested, followed_by}` as Instagram has it now:
      * following a private account gives `requested`.
@@ -8568,7 +8643,9 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     /**
      * Labs: features not tested enough to be on by default, `{name: on}`. Today
      * "messenger_backup": Messenger's older encrypted chats restored from Meta's backup with
-     * the user's PIN (never tried against Meta; wrong tries may lock the backup).
+     * the user's PIN (never tried against Meta; wrong tries may lock the backup). (The
+     * Instagram login as the Android app, once "instagram_native" here, is every typed
+     * Instagram login now: `ig_native_login`.)
      */override fun `labs`(): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
@@ -9071,6 +9148,23 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 }
     }
     
+    
+
+    
+    /**
+     * The file of a photo, video, voice note or file when it is already on the phone, "" when
+     * it is not: never downloads (the app decides from it whether to show the media or a
+     * tap-to-download place, per its automatic download settings).
+     */override fun `mediaCached`(`uri`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_media_cached(
+        it, FfiConverterString.lower(`uri`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -9616,6 +9710,23 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
 
     
     /**
+     * Larger picture for the viewer only. An empty user selects the chat itself.
+     * Keep the thumbnail on screen when the network has no better picture.
+     */
+    @Throws(EngineException::class)override fun `profilePhoto`(`roomId`: kotlin.String, `userId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_profile_photo(
+        it, FfiConverterString.lower(`roomId`),FfiConverterString.lower(`userId`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
      * Extra Privacy: removes the pictures kept from the networks' servers and, with `days` > 0, the
      * photos, videos and voice messages received more than `days` ago that the network can give
      * again (never the Snaps, nor what was sent from here). Returns how many files left.
@@ -9708,7 +9819,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * Asks the network for a poll's latest results, when it is shown (Telegram, Discord,
-     * Messenger); the poll changes by itself when they come. Other networks: nothing.
+     * Messenger, Instagram logged in as the app); the poll changes by itself when they come. Other networks: nothing.
      */
     @Throws(EngineException::class)override fun `refreshPoll`(`roomId`: kotlin.String, `pollEventId`: kotlin.String)
         = 
@@ -9902,6 +10013,19 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
 
     
+    @Throws(EngineException::class)override fun `searchInbox`(`query`: kotlin.String, `limit`: kotlin.Long, `network`: kotlin.String, `loginId`: kotlin.String, `links`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_omnicore_fn_method_engine_search_inbox(
+        it, FfiConverterString.lower(`query`),FfiConverterLong.lower(`limit`),FfiConverterString.lower(`network`),FfiConverterString.lower(`loginId`),FfiConverterBoolean.lower(`links`),_status)
+}
+    }
+    )
+    }
+
+
+
     /**
      * Messages of one chat (`room_id`, "" for all) holding the words of `query`, newest first,
      * older than `before_ts` (0: from the newest): `[{room_id, room_name, network, event_id,
@@ -10881,7 +11005,7 @@ open class Engine: Disposable, AutoCloseable, EngineInterface
     
     /**
      * What is saved in Snapchat chats by the app's setting (Plus): {on, text, photos, videos,
-     * audio, snaps, mine}.
+     * audio, snaps, mine, older}.
      */override fun `snapAutoSave`(): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {

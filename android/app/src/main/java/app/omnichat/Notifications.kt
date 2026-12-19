@@ -22,10 +22,35 @@ object Notifier {
     const val KEY_REPLY = "reply"
     const val EXTRA_ROOM = "room"
 
-    private data class Line(val text: String, val ts: Long, val sender: String?, val senderKey: String) {
+    internal data class Line(
+        val text: String, val ts: Long, val sender: String?, val senderKey: String,
+        val eventId: String? = null, val snap: Boolean = false,
+    ) {
         /** A message of someone else (not the user's reply, not a reaction). */
-        val received get() = senderKey != "me" && !senderKey.startsWith("react:")
+        val received get() = eventId != null
     }
+
+    // Several messages can have the same timestamp, sender and preview (especially hidden ones).
+    internal fun messageIndex(list: List<Line>, eventId: String) = list.indexOfFirst { it.eventId == eventId }
+
+    // Extras are not part of PendingIntent identity. Keep rooms separate even if their
+    // Java hash codes collide, without exposing room names in Android notification tags.
+    internal fun roomTag(roomId: String): String = java.util.UUID.nameUUIDFromBytes(roomId.toByteArray()).toString()
+
+    internal class Privacy(val locked: Boolean, network: String, stockPrivacy: Boolean) {
+        val showContent = !locked && !(network == "snapchat" && stockPrivacy)
+
+        fun preview(line: Line): String = when {
+            showContent -> line.text
+            locked -> tr("New message")
+            line.senderKey.startsWith("react:") -> tr("New reaction")
+            line.snap -> tr("New Snap")
+            else -> tr("New Chat")
+        }
+    }
+
+    internal fun privacy(context: Context, roomId: String, network: String) =
+        Privacy(hidden(context, roomId), network, Prefs.notifStockPrivacy(context))
 
     private val lines = HashMap<String, ArrayDeque<Line>>()
     private val me get() = Person.Builder().setName(tr("You")).setKey("me").build()
@@ -45,12 +70,13 @@ object Notifier {
         val recent = repo.timeline(roomId, 0, 15)
         val msgs = recent.filter { it.id in eventIds }
         if (msgs.isEmpty()) return
-        val stockPrivacy = Prefs.notifStockPrivacy(context)
+        val privacy = privacy(context, roomId, room.network)
         val allowSnaps = Prefs.notifSnaps(context)
         var addedAny = false
         synchronized(lines) {
-            val list = lines.getOrPut(roomId) { ArrayDeque() }
+            val list = lines[roomId] ?: ArrayDeque()
             for (msg in msgs) {
+                if (messageIndex(list, msg.id) >= 0) continue
                 val snapMeta = msg.content.optJSONObject("com.omnichat.snap")
                 val snapKind = snapMeta?.optString("kind").orEmpty()
                 // Still encrypted: it may be a Snap. The engine notifies it again once readable.
@@ -59,25 +85,23 @@ object Notifier {
                 // A notice about a Snap ("Took a screenshot of a Snap!") counts as a Snap.
                 val aboutSnap = room.network == "snapchat" && msg.msgType == "m.notice" && msg.body.contains("Snap", ignoreCase = true)
                 if ((isSnap || aboutSnap) && !allowSnaps) continue
-                val locked = hidden(context, roomId)
                 val displayText = when {
-                    locked -> tr("New message")
+                    privacy.locked -> tr("New message")
                     isSnap -> tr("New Snap")
-                    room.network == "snapchat" && stockPrivacy -> tr("New Chat")
+                    !privacy.showContent -> tr("New Chat")
                     // A voice message reads as its words once transcribed (Android Auto reads them out).
                     msg.isVoice() -> voiceLine(context, repo, msg)
                     else -> msg.preview()
                 }
-                if (!locked && msg.isVoice() && !(room.network == "snapchat" && stockPrivacy)) transcribeLater(context, repo, room, msg)
-                if (list.none { it.ts == msg.ts && it.text == displayText }) {
-                    list.addLast(Line(displayText, msg.ts, msg.senderName, msg.sender))
-                    addedAny = true
-                }
+                list.addLast(Line(displayText, msg.ts, msg.senderName, msg.sender, msg.id, isSnap))
+                addedAny = true
+                if (privacy.showContent && msg.isVoice()) transcribeLater(context, repo, room, msg)
             }
             while (list.size > MAX_LINES) list.removeFirst()
+            if (addedAny) lines[roomId] = list
         }
         if (!addedAny) return
-        val canReply = !hidden(context, roomId) && !(room.network == "snapchat" && stockPrivacy) && runCatching { repo.canSendText(room.id, room.network) }.getOrDefault(false)
+        val canReply = privacy.showContent && runCatching { repo.canSendText(room.id, room.network) }.getOrDefault(false)
         post(context, room, canReply = canReply, silent = focusQuiets(context, repo, room))
     }
 
@@ -113,7 +137,7 @@ object Notifier {
             val text = runCatching { Transcriber.transcribe(app, msg.id, audio) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@launch
             val changed = synchronized(lines) {
                 val list = lines[room.id] ?: return@synchronized false
-                val i = list.indexOfFirst { it.ts == msg.ts && it.senderKey == msg.sender }
+                val i = messageIndex(list, msg.id)
                 if (i < 0) return@synchronized false
                 list[i] = list[i].copy(text = "🎤 $text")
                 true
@@ -132,11 +156,11 @@ object Notifier {
         val repo = Repo(OmniApp.instance.core())
         val room = repo.room(roomId) ?: return
         if (room.muted || (room.network == "sms" && !SmsBridge.isDefaultApp(context))) return
-        val locked = hidden(context, roomId)
-        val target = if (locked) null else repo.timeline(roomId, 0, 60).firstOrNull { it.id == targetId }
+        val privacy = privacy(context, roomId, room.network)
+        val target = if (!privacy.showContent) null else repo.timeline(roomId, 0, 60).firstOrNull { it.id == targetId }
         val who = senderName.ifEmpty { if (room.isDm) room.name else tr("Someone") }
         val text = when {
-            locked -> tr("New reaction")
+            !privacy.showContent -> tr("New reaction")
             target != null -> tr("Reacted %1\$s to: %2\$s", key, target.preview().take(80))
             else -> tr("Reacted %1\$s to your message", key)
         }
@@ -145,7 +169,7 @@ object Notifier {
             list.addLast(Line(text, System.currentTimeMillis(), who, "react:$who"))
             while (list.size > MAX_LINES) list.removeFirst()
         }
-        val canReply = !locked && runCatching { repo.canSendText(room.id, room.network) }.getOrDefault(false)
+        val canReply = privacy.showContent && runCatching { repo.canSendText(room.id, room.network) }.getOrDefault(false)
         post(context, room, canReply = canReply, silent = focusQuiets(context, repo, room))
     }
 
@@ -156,12 +180,14 @@ object Notifier {
     suspend fun addReply(context: Context, roomId: String, text: String) {
         val room = Repo(OmniApp.instance.core()).room(roomId) ?: return
         synchronized(lines) { lines.getOrPut(roomId) { ArrayDeque() }.addLast(Line(text, System.currentTimeMillis(), null, "me")) }
-        post(context, room, canReply = !hidden(context, roomId), silent = true)
+        post(context, room, canReply = true, silent = true)
     }
 
     private fun post(context: Context, room: Room, canReply: Boolean, silent: Boolean = false) {
         val snapshot = synchronized(lines) { lines[room.id]?.toList().orEmpty() }
         if (snapshot.isEmpty()) return
+        // The app may have locked since an earlier line arrived or a transcription started.
+        val privacy = privacy(context, room.id, room.network)
         val style = NotificationCompat.MessagingStyle(me)
             .setConversationTitle(if (room.isDm) null else room.name)
             .setGroupConversation(!room.isDm)
@@ -170,30 +196,31 @@ object Notifier {
                 .setName(if (room.isDm) room.name else l.sender ?: "")
                 .setKey(l.senderKey)
                 .build()
-            style.addMessage(l.text, l.ts, person)
+            style.addMessage(privacy.preview(l), l.ts, person)
         }
         val code = room.id.hashCode()
+        val tag = roomTag(room.id)
         val open = PendingIntent.getActivity(
             context, code,
-            Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_ROOM, room.id)
+            Intent(context, MainActivity::class.java).setIdentifier(tag).putExtra(MainActivity.EXTRA_ROOM, room.id)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val replyIntent = PendingIntent.getBroadcast(
             context, code,
-            Intent(context, NotificationActionReceiver::class.java).setAction(ACTION_REPLY).putExtra(EXTRA_ROOM, room.id),
+            Intent(context, NotificationActionReceiver::class.java).setIdentifier(tag).setAction(ACTION_REPLY).putExtra(EXTRA_ROOM, room.id),
             // RemoteInput fills the intent in, so it must be mutable.
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val readIntent = PendingIntent.getBroadcast(
             context, code,
-            Intent(context, NotificationActionReceiver::class.java).setAction(ACTION_READ).putExtra(EXTRA_ROOM, room.id),
+            Intent(context, NotificationActionReceiver::class.java).setIdentifier(tag).setAction(ACTION_READ).putExtra(EXTRA_ROOM, room.id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         // Swiped away: its lines are forgotten, so the next message starts a fresh notification.
         val dismissIntent = PendingIntent.getBroadcast(
             context, code,
-            Intent(context, NotificationActionReceiver::class.java).setAction(ACTION_DISMISS).putExtra(EXTRA_ROOM, room.id),
+            Intent(context, NotificationActionReceiver::class.java).setIdentifier(tag).setAction(ACTION_DISMISS).putExtra(EXTRA_ROOM, room.id),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val reply = NotificationCompat.Action.Builder(R.drawable.ic_stat_chat, tr("Reply"), replyIntent)
@@ -229,7 +256,7 @@ object Notifier {
             .setSilent(silent)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP)
-            .apply { if (canReply) addAction(reply) }
+            .apply { if (canReply && privacy.showContent) addAction(reply) }
             .addAction(read)
             .build()
         val summary = NotificationCompat.Builder(context, EngineService.CHANNEL_MESSAGES)
@@ -243,7 +270,7 @@ object Notifier {
             .build()
         try {
             val nm = NotificationManagerCompat.from(context)
-            nm.notify(code, n)
+            nm.notify(tag, code, n)
             nm.notify(SUMMARY_ID, summary)
         } catch (_: SecurityException) {
             // Notification permission not granted.
@@ -279,8 +306,7 @@ object Notifier {
             clear(context, room.id)
             return
         }
-        val stockPrivacy = Prefs.notifStockPrivacy(context)
-        val canReply = !hidden(context, room.id) && !(room.network == "snapchat" && stockPrivacy) &&
+        val canReply = privacy(context, room.id, room.network).showContent &&
             runCatching { Repo(OmniApp.instance.core()).canSendText(room.id, room.network) }.getOrDefault(false)
         post(context, room, canReply = canReply, silent = true)
     }
@@ -291,7 +317,7 @@ object Notifier {
             lines.isEmpty()
         }
         val nm = NotificationManagerCompat.from(context)
-        nm.cancel(roomId.hashCode())
+        nm.cancel(roomTag(roomId), roomId.hashCode())
         if (empty) nm.cancel(SUMMARY_ID)
     }
 
@@ -321,9 +347,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
             try {
                 val repo = Repo(app.core())
                 when (intent.action) {
-                    // A chat locked since the notification was posted takes no reply from it.
-                    Notifier.ACTION_REPLY -> if (!text.isNullOrEmpty() && !Notifier.hidden(context, roomId)) {
-                        if (runCatching { repo.canSendText(roomId, repo.roomNetwork(roomId)) }.getOrDefault(false)) {
+                    // A previously posted Reply action must still be allowed now.
+                    Notifier.ACTION_REPLY -> if (!text.isNullOrEmpty()) {
+                        val network = runCatching { repo.roomNetwork(roomId) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@launch
+                        if (runCatching { repo.canSendText(roomId, network) }.getOrDefault(false) &&
+                            Notifier.privacy(context, roomId, network).showContent) {
                             runCatching { repo.sendText(roomId, text) }.onSuccess {
                                 runCatching { repo.markRead(roomId) }
                                 Notifier.addReply(context, roomId, text)

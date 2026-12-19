@@ -23,20 +23,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,13 +74,30 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit, about: () -> Unit, backLabel: String = tr("Settings"), invite: () -> Unit = {}, openLabs: () -> Unit = {}) {
+fun AccountsScreen(
+    repo: Repo,
+    back: () -> Unit,
+    login: (network: String, flow: String, firstAccount: Boolean) -> Unit,
+    about: () -> Unit,
+    backLabel: String = tr("Settings"),
+    invite: () -> Unit = {},
+    openLabs: () -> Unit = {},
+) {
     val skin = LocalSkin.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var networks by remember { mutableStateOf<List<NetworkInfo>>(emptyList()) }
     var choose by remember { mutableStateOf<NetworkInfo?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var takeOverSnap by remember { mutableStateOf<String?>(null) }
+    var working by remember { mutableStateOf<String?>(null) }
+    fun busy(label: String, block: suspend () -> Unit) {
+        if (working != null) return
+        working = label
+        scope.launch {
+            try { block() } finally { working = null }
+        }
+    }
     var telegramSetup by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf<Pair<NetworkInfo, app.omnichat.Login>?>(null) }
     // Turned on or off in Settings → Labs (read again each time this screen opens).
@@ -86,12 +107,31 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
     var suggest by remember { mutableStateOf(false) }
     if (suggest) SuggestNetworkDialog(repo) { suggest = false }
 
-    val shown = networks.filter { experimental || it.id in Networks.core || it.logins.isNotEmpty() }
-    LaunchedEffect(Unit) {
-        networks = runCatching { repo.networks() }.getOrElse { error = it.shown; emptyList() }
-        OmniApp.instance.changes.filter { it.kind == "bridge_state" || it.kind == "accounts" }.collect {
-            runCatching { repo.networks() }.onSuccess { networks = it }
+    fun visible(n: NetworkInfo) = experimental || n.id in Networks.core || n.logins.isNotEmpty()
+    val shown = networks.filter(::visible).sortedBy { it.logins.isEmpty() && (it.setupError.isNotEmpty() || it.flows.isEmpty()) }
+    var reload by remember { mutableStateOf(0) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    // No account yet: only the networks and what makes them safe to connect, nothing else
+    // (battery, invitations, Labs, suggestions come once a first network is there).
+    val settled = networks.any { it.logins.isNotEmpty() }
+    val noAccount = shown.isNotEmpty() && !settled
+    LaunchedEffect(noAccount) { if (noAccount) FirstConnection.sawNone = true }
+    var lookHint by remember { mutableStateOf(!FirstConnection.lookHintDone) }
+    val showLookHint = settled && lookHint && FirstConnection.sawNone
+    LaunchedEffect(repo, reload) {
+        loadError = null
+        suspend fun refresh() {
+            try {
+                networks = repo.networks()
+                loadError = if (networks.none(::visible)) tr("network not available") else null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                loadError = e.shown ?: tr("network not available")
+            }
         }
+        refresh()
+        OmniApp.instance.changes.filter { it.kind == "bridge_state" || it.kind == "accounts" }.collect { refresh() }
     }
 
     Column(
@@ -104,7 +144,7 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { report = true }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Default.BugReport, contentDescription = tr("Report a problem"), tint = skin.accent, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.HelpOutline, contentDescription = tr("Report a problem"), tint = skin.accent, modifier = Modifier.size(20.dp))
                     }
                     IconButton(onClick = about, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Info, contentDescription = tr("About and licenses"), tint = skin.accent, modifier = Modifier.size(20.dp))
@@ -118,12 +158,78 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
             contentPadding = androidx.compose.foundation.layout.WindowInsets.navigationBars.asPaddingValues(),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            item {
+            if (shown.isEmpty()) {
+                item {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        val problem = loadError
+                        if (problem == null) {
+                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = skin.accent)
+                            Text(tr("Loading…"), style = MaterialTheme.typography.bodyMedium, color = skin.textDim)
+                        } else {
+                            Text(problem, style = MaterialTheme.typography.bodyMedium, color = skin.text)
+                            TextButton(onClick = { reload++ }) { Text(tr("Try again"), color = skin.accent) }
+                        }
+                    }
+                }
+                return@LazyColumn
+            }
+            if (noAccount) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 12.dp)) {
+                        Text(tr("Connect your first network"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = skin.text)
+                        Text(
+                            tr("Choose a network and sign in. Your chats arrive in Mosaik right after."),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = skin.textDim,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+                item {
+                    Spacer(Modifier.height(12.dp))
+                    LocalConnectionCard()
+                }
+            }
+
+            if (settled) item {
                 BackgroundCard()
             }
 
+            // Right after the first connection: the look is chosen in Settings, not before.
+            if (showLookHint) item {
+                Spacer(Modifier.height(12.dp))
+                IosGroupedCard {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IosIconSquircle(Icons.Default.Palette, AppleColors.iosPurple(skin.dark), size = 30.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(tr("Make Mosaik yours"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = skin.text)
+                            Text(
+                                tr("Theme, accent colour and style can be changed in Settings → Appearance."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = skin.textDim,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        Text(
+                            tr("OK"),
+                            color = skin.accent,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 8.dp).clip(CircleShape).background(skin.accent.copy(alpha = 0.14f))
+                                .clickable { FirstConnection.lookHintDone = true; lookHint = false }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
             // The invitation screen, always at hand while the referral programme runs.
-            item {
+            if (settled) item {
                 val referral by app.omnichat.Referral.state.collectAsState()
                 LaunchedEffect(Unit) { app.omnichat.Referral.load() }
                 if (referral.programme) Column(Modifier.padding(top = 12.dp)) {
@@ -148,14 +254,18 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                         // SMS: one "account", this phone, that can't be paused (the SIM receives anyway).
                         val phone = n.id == "sms"
                         val full = !phone && limit > 0 && n.logins.size >= limit
-                        val canConnect = n.setupError.isEmpty() && n.flows.isNotEmpty()
+                        val needsTelegramSetup = n.id == "telegram" && n.setupError.isNotEmpty()
+                        val canConnect = n.setupError.isEmpty() && n.flows.isNotEmpty() && !(phone && n.logins.isNotEmpty())
                         Column(Modifier.fillMaxWidth()) {
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clickable(enabled = canConnect) {
-                                        if (full) Upsell.ask(Upsell.Perk.ACCOUNTS)
-                                        else if (n.flows.size == 1 && n.note.isEmpty()) login(n.id, n.flows[0].id)
-                                        else choose = n
+                                    .clickable(enabled = canConnect || needsTelegramSetup) {
+                                        when {
+                                            needsTelegramSetup -> telegramSetup = true
+                                            full -> Upsell.ask(Upsell.Perk.ACCOUNTS)
+                                            n.flows.size == 1 && n.note.isEmpty() -> login(n.id, n.flows[0].id, noAccount)
+                                            else -> choose = n
+                                        }
                                     }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -165,8 +275,9 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                 Column(Modifier.weight(1f)) {
                                     Text(n.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, color = skin.text)
                                     val sub = when {
-                                        n.setupError.isNotEmpty() -> if (n.id == "telegram") tr("Telegram needs an app ID") else n.setupError
-                                        n.logins.isEmpty() -> n.flows.firstOrNull()?.let { tr(it.name) }.orEmpty()
+                                        n.setupError.isNotEmpty() -> if (needsTelegramSetup) tr("Telegram needs an app ID") else tr(n.setupError)
+                                        n.logins.isEmpty() -> (n.flows.firstOrNull { it.recommended } ?: n.flows.firstOrNull())
+                                            ?.let { tr(it.name) } ?: tr("network not available")
                                         n.paused -> tr("Turned off")
                                         else -> n.logins.joinToString(", ") { tr(it.name).ifEmpty { stateLabel(it.state) } }
                                     }
@@ -179,28 +290,22 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                         )
                                     }
                                 }
-                                if (n.setupError.isNotEmpty() && n.id == "telegram") {
+                                if (needsTelegramSetup) {
                                     Text(
                                         tr("Enter app ID"),
                                         color = skin.accent,
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.clip(CircleShape).background(skin.accent.copy(alpha = 0.14f))
-                                            .clickable { telegramSetup = true }
                                             .padding(horizontal = 12.dp, vertical = 6.dp),
                                     )
-                                } else if (!(phone && n.logins.isNotEmpty())) {
+                                } else if (canConnect) {
                                     // Always the accent (grey looked switched off, even to subscribers); when it
                                     // takes a better plan, that plan's tag says so, as on every paid feature.
                                     val tint = skin.accent
                                     Row(
                                         Modifier.clip(CircleShape)
                                             .background(tint.copy(alpha = 0.14f))
-                                            .clickable(enabled = canConnect) {
-                                                if (full) Upsell.ask(Upsell.Perk.ACCOUNTS)
-                                                else if (n.flows.size == 1 && n.note.isEmpty()) login(n.id, n.flows[0].id)
-                                                else choose = n
-                                            }
                                             .padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -233,9 +338,10 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                         IosSwitch(
                                             checked = !n.paused,
                                             onCheckedChange = { on ->
-                                                networks = networks.map { if (it.id == n.id) it.copy(paused = !on) else it }
-                                                scope.launch {
-                                                    runCatching { repo.setNetworkPaused(n.id, !on) }.onFailure { error = it.shown }
+                                                busy(tr("One moment…")) {
+                                                    runCatching { repo.setNetworkPaused(n.id, !on) }
+                                                        .onSuccess { networks = networks.map { if (it.id == n.id) it.copy(paused = !on) else it } }
+                                                        .onFailure { error = it.shown }
                                                     runCatching { repo.networks() }.onSuccess { networks = it }
                                                 }
                                             },
@@ -276,10 +382,7 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = AppleColors.iosBlue(skin.dark),
                                                         modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).clickable {
-                                                            scope.launch {
-                                                                runCatching { repo.snapUseHere(l.id) }.onFailure { error = it.shown }
-                                                                runCatching { repo.networks() }.onSuccess { networks = it }
-                                                            }
+                                                            takeOverSnap = l.id
                                                         },
                                                     )
                                                 }
@@ -301,6 +404,21 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                                                     }
                                                     .padding(6.dp).size(20.dp),
                                             )
+                                            // Instagram on the web client, or signed out for that: logged in again
+                                            // as the app, in place (the web session ends first), chats kept.
+                                            if (!n.paused && (l.web || l.reconnect)) Text(
+                                                tr("Reconnect"),
+                                                color = skin.accent,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                                    busy(tr("One moment…")) {
+                                                        val flow = app.omnichat.IgReconnect.flow(n) ?: return@busy
+                                                        if (l.web) runCatching { repo.igEndWebSession(l.id) }.onFailure { error = it.shown }
+                                                        login(n.id, flow, false)
+                                                    }
+                                                }.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
                                             Text(
                                                 if (phone) tr("Remove") else tr("Log out"),
                                                 color = AppleColors.iosRed(skin.dark),
@@ -318,7 +436,7 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                 }
             }
 
-            if (networks.any { it.id !in Networks.core }) {
+            if (settled && networks.any { it.id !in Networks.core }) {
                 item {
                     Spacer(Modifier.height(14.dp))
                     // The switch itself is in Settings → Labs.
@@ -335,33 +453,37 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                 }
             }
 
-            item {
+            // Before the first network it sits above the list instead (just above).
+            if (!noAccount) item {
                 Spacer(Modifier.height(14.dp))
-                // High-trust local connection reassurance card
-                IosGroupedCard {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
-                        IosIconSquircle(Icons.Default.Lock, AppleColors.iosGreen(skin.dark), size = 30.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(tr("Direct local connection"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = skin.text)
-                            Text(
-                                tr("Your credentials and session keys stay encrypted on this phone and never pass through Mosaik servers."),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = skin.textDim,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                    }
-                }
+                LocalConnectionCard()
             }
 
             item {
-                TextButton(onClick = { suggest = true }, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                if (settled) TextButton(onClick = { suggest = true }, modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                     Text(tr("Missing a network? Suggest one"), color = skin.accent, fontWeight = FontWeight.Medium)
                 }
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    takeOverSnap?.let { account ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { takeOverSnap = null },
+            title = { Text(tr("Use Snapchat here")) },
+            text = { Text(tr("Another web session may stop receiving new chats. Continue only if you want Mosaik to take over.")) },
+            dismissButton = { TextButton(onClick = { takeOverSnap = null }) { Text(tr("Cancel")) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    takeOverSnap = null
+                    busy(tr("One moment…")) {
+                        runCatching { repo.snapUseHere(account) }.onFailure { error = it.shown }
+                        runCatching { repo.networks() }.onSuccess { networks = it }
+                    }
+                }) { Text(tr("Use Snapchat here")) }
+            },
+        )
     }
 
     // Apple-style bottom sheet for choosing login method (replaces the raw AlertDialog!)
@@ -372,7 +494,7 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
             containerColor = AppleColors.groupedBg(skin.dark),
         ) {
             Column(
-                Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 NetworkIcon(n.id, 52.dp)
@@ -380,7 +502,7 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                 Text(tr("Connect %1\$s", n.name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = skin.text)
                 if (n.note.isNotEmpty()) {
                     Text(
-                        n.note,
+                        tr(n.note),
                         style = MaterialTheme.typography.bodySmall,
                         color = skin.textDim,
                         modifier = Modifier.padding(top = 6.dp),
@@ -391,13 +513,13 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                     n.flows.forEachIndexed { idx, f ->
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable { choose = null; login(n.id, f.id) }
+                                .clickable { choose = null; login(n.id, f.id, noAccount) }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(tr(f.name), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = skin.text)
+                                    Text(tr(f.name), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = skin.text, modifier = Modifier.weight(1f, fill = false))
                                     if (f.recommended && n.flows.size > 1) {
                                         Box(
                                             Modifier.clip(CircleShape).background(skin.accent.copy(alpha = 0.16f)).padding(horizontal = 7.dp, vertical = 2.dp),
@@ -424,6 +546,21 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
         }
     }
 
+    working?.let { label ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = {},
+            properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        ) {
+            Column(
+                Modifier.clip(RoundedCornerShape(18.dp)).background(AppleColors.groupedBg(skin.dark)).padding(horizontal = 28.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(Modifier.size(30.dp), strokeWidth = 2.8.dp, color = skin.accent)
+                Spacer(Modifier.height(14.dp))
+                Text(label, style = MaterialTheme.typography.bodyMedium, color = skin.text)
+            }
+        }
+    }
     error?.let { e ->
         MosaikSheet(title = tr("Error"), onDismiss = { error = null }) { sheet ->
             SheetText(e)
@@ -438,7 +575,7 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
                 else tr("%1\$s will be disconnected from Mosaik, and its chats removed from this phone. Your account itself is not affected.", l.name.ifEmpty { l.id }),
             confirm = if (n.id == "sms") tr("Remove") else tr("Log out"),
             onConfirm = {
-                scope.launch {
+                busy(if (phone) tr("Removing…") else tr("Logging out…")) {
                     runCatching { repo.logout(n.id, l.id) }.onFailure { error = it.shown }
                     runCatching { repo.networks() }.onSuccess { networks = it }
                 }
@@ -454,6 +591,35 @@ fun AccountsScreen(repo: Repo, back: () -> Unit, login: (String, String) -> Unit
     }
 }
 
+/** The first connection, as this run of the app sees it (nothing is saved). */
+private object FirstConnection {
+    /** The accounts screen was shown with no account at all: the next one is the first. */
+    @Volatile var sawNone = false
+    /** "Make Mosaik yours" was dismissed. */
+    @Volatile var lookHintDone = false
+}
+
+/** Why connecting is safe: the sessions stay on this phone. */
+@Composable
+private fun LocalConnectionCard() {
+    val skin = LocalSkin.current
+    IosGroupedCard {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
+            IosIconSquircle(Icons.Default.Lock, AppleColors.iosGreen(skin.dark), size = 30.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(tr("Direct local connection"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = skin.text)
+                Text(
+                    tr("Your credentials and session keys stay encrypted on this phone and never pass through Mosaik servers."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = skin.textDim,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+    }
+}
+
 private fun stateColor(state: String) = when (state) {
     "CONNECTED" -> Color(0xFF34C759)
     "CONNECTING", "BACKFILLING", "TRANSIENT_DISCONNECT" -> Color(0xFFFF9500)
@@ -465,7 +631,8 @@ internal fun accountStateLabel(state: String) = stateLabel(state)
 
 private fun stateLabel(state: String) = when (state) {
     "CONNECTED" -> tr("Connected")
-    "CONNECTING", "BACKFILLING" -> tr("Connecting…")
+    "CONNECTING" -> tr("Connecting…")
+    "BACKFILLING" -> tr("Syncing your chats…")
     "BAD_CREDENTIALS" -> tr("Signed out by the network: log in again")
     "TRANSIENT_DISCONNECT", "UNKNOWN_ERROR" -> tr("Disconnected, retrying")
     "LOGGED_OUT" -> tr("Logged out")

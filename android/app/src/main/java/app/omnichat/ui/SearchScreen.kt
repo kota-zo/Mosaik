@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -47,8 +49,12 @@ import androidx.compose.ui.window.DialogProperties
 import app.omnichat.Networks
 import app.omnichat.Repo
 import app.omnichat.SearchHit
+import app.omnichat.shown
 import app.omnichat.tr
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** A chat opened from a search: the message to bring on screen once it is loaded. */
@@ -117,16 +123,55 @@ fun ChatSearchDialog(repo: Repo, roomId: String, close: () -> Unit, open: (Searc
     val skin = LocalSkin.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
+    // The results and the query they answer: until the search for what is typed now has
+    // answered, neither the list nor its emptiness (nor its error) is that query's.
     var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var searched by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
     var more by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
+    var pageError by remember { mutableStateOf<String?>(null) }
+    var page by remember { mutableStateOf<Job?>(null) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(query) {
+    val q = query.trim()
+    LaunchedEffect(q) {
+        // Back to the query shown (a letter typed then erased): nothing to search again.
+        if (q == searched && error == null) return@LaunchedEffect
+        // Older results still loading were the previous query's.
+        page?.cancel(); page = null; loading = false; pageError = null
+        if (q.isEmpty()) { hits = emptyList(); more = false; error = null; searched = ""; return@LaunchedEffect }
         delay(250)
-        val q = query.trim()
-        hits = if (q.isEmpty()) emptyList() else runCatching { repo.searchMessages(q, roomId, 0, PAGE) }.getOrDefault(emptyList())
-        more = hits.size >= PAGE
+        var failure: String? = null
+        val found = try { repo.searchMessages(q, roomId, 0, PAGE) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failure = e.shown; emptyList() }
+        ensureActive()
+        hits = found.distinctBy { it.eventId }
+        more = failure == null && found.size >= PAGE
+        error = failure
+        searched = q
     }
+    fun loadMore() {
+        val forQuery = searched
+        val before = hits.lastOrNull()?.ts
+        loading = true
+        pageError = null
+        page = scope.launch {
+            val next = try { repo.searchMessages(forQuery, roomId, before ?: 0, PAGE) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { pageError = e.shown; loading = false; return@launch }
+            ensureActive()
+            if (searched == forQuery) {
+                val known = hits.mapTo(HashSet()) { it.eventId }
+                hits = hits + next.filter { known.add(it.eventId) }
+                more = next.size >= PAGE
+            }
+            loading = false
+        }
+    }
+    // What is shown answers what is typed; otherwise its search is still running.
+    val current = q.isNotEmpty() && q == searched
+    val pending = q.isNotEmpty() && !current
     LaunchedEffect(Unit) { delay(60); runCatching { focus.requestFocus() } }
     AdaptiveDialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(skin.background).statusBarsPadding().imePadding()) {
@@ -139,20 +184,24 @@ fun ChatSearchDialog(repo: Repo, roomId: String, close: () -> Unit, open: (Searc
                     modifier = Modifier.weight(1f).padding(end = 12.dp).focusRequester(focus),
                 )
             }
-            if (query.isNotBlank() && hits.isEmpty()) {
+            // A thin line while the search runs, its place kept so the list doesn't jump.
+            Box(Modifier.fillMaxWidth().height(2.dp)) {
+                if (pending) LinearProgressIndicator(Modifier.fillMaxSize())
+            }
+            if (current) error?.let { e ->
+                Text(e, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(24.dp).fillMaxWidth())
+            }
+            if (current && error == null && hits.isEmpty()) {
                 Text(tr("No messages found"), color = skin.textDim, modifier = Modifier.padding(24.dp).fillMaxWidth())
             }
             LazyColumn(Modifier.fillMaxSize()) {
-                items(hits, key = { it.eventId }) { hit -> SearchHitRow(hit, showChat = false) { open(hit) } }
-                if (more) item {
-                    MoreResults(loading) {
-                        loading = true
-                        scope.launch {
-                            val next = runCatching { repo.searchMessages(query.trim(), roomId, hits.lastOrNull()?.ts ?: 0, PAGE) }.getOrDefault(emptyList())
-                            hits = hits + next.filter { n -> hits.none { it.eventId == n.eventId } }
-                            more = next.size >= PAGE
-                            loading = false
+                items(if (q.isEmpty()) emptyList() else hits, key = { it.eventId }) { hit -> SearchHitRow(hit, showChat = false) { open(hit) } }
+                if (more && current && error == null) item(key = "more") {
+                    Column(Modifier.fillMaxWidth()) {
+                        pageError?.let { e ->
+                            Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                         }
+                        MoreResults(loading) { loadMore() }
                     }
                 }
             }

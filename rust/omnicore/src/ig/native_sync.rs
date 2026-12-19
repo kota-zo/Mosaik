@@ -410,6 +410,9 @@ impl Ig {
         if content.get(crate::polls::IG).is_some() && polls::parse_list_poll(&it.raw).is_some() {
             content[crate::polls::IG]["at"] = json!(it.ts_ms);
         }
+        // An older poll first seen here through someone's vote: its card, as quiet as any vote (a
+        // new poll's own item has no votes yet).
+        let live = live && !polls::parse_list_poll(&it.raw).is_some_and(|p| p.options.iter().any(|o| o.count.unwrap_or(0) > 0 || o.voters.as_ref().is_some_and(|v| !v.is_empty())));
         view_once_for(&mut content, it, me, mine);
         if let Some(ev) = it.reply_to.as_deref().and_then(|r| self.inbox.event_of(room, r)) {
             content["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": ev } });
@@ -853,7 +856,8 @@ impl Ig {
         let line = polls::list_poll_line(&it.raw)?;
         let mine = !me.is_empty() && it.user_id == me;
         let ts = if it.ts_ms > 0 { it.ts_ms } else { now_ms() };
-        let m = NewMessage { room, remote_id: &it.item_id, remote_sender: if mine { "" } else { &it.user_id }, mine, ts, content: notice(&line), status: "sent", live };
+        // Never live: a vote is no message, it neither notifies nor counts as unread.
+        let m = NewMessage { room, remote_id: &it.item_id, remote_sender: if mine { "" } else { &it.user_id }, mine, ts, content: notice(&line), status: "sent", live: false };
         Some(self.inbox.add_message(NET, m).is_some())
     }
 
@@ -1864,6 +1868,55 @@ mod tests {
         assert_eq!((v["answers"][0]["text"].as_str(), v["answers"][1]["text"].as_str()), (Some("Oui"), Some("Non")));
         assert_eq!((v["answers"][0]["count"].as_i64(), v["answers"][1]["count"].as_i64(), v["mine"].clone()), (Some(0), Some(2), json!(["1"])));
         assert_eq!(v["answers"][1]["voters"], json!([bob, crate::inbox::ME]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reported: a notification for every vote in a group's poll.
+    #[test]
+    fn a_vote_never_notifies_a_new_poll_does() {
+        struct Heard(std::sync::Mutex<Vec<String>>);
+        impl crate::inbox::ChangeListener for Heard {
+            fn on_change(&self, json: String) {
+                if json.contains("\"notify\"") {
+                    self.0.lock().unwrap().push(json);
+                }
+            }
+        }
+        let (dir, _) = account("pollquiet", 0);
+        let heard = Arc::new(Heard(Default::default()));
+        let sub = dir.join("2");
+        std::fs::create_dir_all(&sub).unwrap();
+        let ig = Ig::new(Arc::new(Inbox::open(&sub, heard.clone()).unwrap()), 0);
+        ig.inbox.set_setting(&ig.skey("user_id"), ME);
+        ig.set_native_mode(true);
+        let loud = |items: Vec<Value>, ts: i64| {
+            let mut g = group(items, ts, true);
+            g["muted"] = json!(false);
+            page(vec![g])
+        };
+        let mut items = first_items();
+        ig.store_native_inbox(&loud(items.clone(), 1_765_600_004), false);
+        let (room, ..) = room_of(&ig);
+        let state = || (heard.0.lock().unwrap().len(), ig.inbox.db().query_row("SELECT unread FROM room WHERE room_id=?", [&room], |r| r.get::<_, i64>(0)).unwrap());
+        let (n0, u0) = state();
+        let mut live = |it: Value, ts: i64| {
+            items.insert(0, it);
+            ig.store_native_inbox(&loud(items.clone(), ts), true);
+        };
+        live(list_poll_item(1005, "2222", 1_765_600_105, "Alice created a poll", json!([]), json!([])), 1_765_600_105);
+        assert_eq!(state(), (n0 + 1, u0 + 1), "a new poll is told once");
+        live(list_poll_item(1006, "3333", 1_765_600_106, "Bob voted Oui", json!(["3333"]), json!([])), 1_765_600_106);
+        live(list_poll_item(1007, "2222", 1_765_600_107, "Alice voted Non", json!(["3333"]), json!(["2222"])), 1_765_600_107);
+        // A poll made before what is kept here, first read through a vote.
+        let mut old = list_poll_item(1008, "3333", 1_765_600_108, "Bob voted Oui", json!(["3333"]), json!([]));
+        old["direct_group_poll_v1"][0]["list_items_id"] = json!(99);
+        live(old, 1_765_600_108);
+        assert_eq!(state(), (n0 + 1, u0 + 1), "votes: no notification, not unread");
+        let v = crate::polls::view(&content_of(&ig, &room, "1005").0, &[], crate::inbox::ME).unwrap();
+        assert_eq!(v["total"].as_i64(), Some(2), "the votes are counted");
+        // A message after them is told as before.
+        live(item(1009, "2222", 1_765_600_109, json!({ "item_type": "text", "text": "hi" })), 1_765_600_109);
+        assert_eq!(state(), (n0 + 2, u0 + 2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

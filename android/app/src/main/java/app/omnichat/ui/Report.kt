@@ -234,7 +234,7 @@ fun SuggestDialog(repo: Repo, network: Boolean = false, dismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var sentAnonymously by remember { mutableStateOf<Boolean?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    val privacy = app.omnichat.Shield.unlocked
+    val privacy = Premium.state.value.privateAnalytics
     fun openCommunity() { runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(communityUrl))) } }
     sentAnonymously?.let { anon ->
         MosaikSheet(title = tr("Thank you!"), onDismiss = dismiss) { sheet ->

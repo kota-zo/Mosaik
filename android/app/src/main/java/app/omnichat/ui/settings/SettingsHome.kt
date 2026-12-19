@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -315,19 +313,15 @@ private fun SettingsSearchField(query: String, change: (String) -> Unit) {
 private fun PremiumBanner(open: () -> Unit) {
     val skin = LocalSkin.current
     val st = Premium.state.collectAsState().value
-    val free = st.level == Premium.FREE && !st.dev
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .then(
-                if (free) Modifier.background(AppleColors.card(skin.dark))
-                else Modifier.background(Brush.linearGradient(listOf(Color(0xFF0A84FF), Color(0xFF5E5CE6), Color(0xFFBF5AF2))))
-            )
+            .background(AppleColors.card(skin.dark))
             .clickable(onClick = open)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (free) NetworkIcon("", 42.dp) else Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+        NetworkIcon("", 42.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
@@ -338,26 +332,26 @@ private fun PremiumBanner(open: () -> Unit) {
                     st.level == Premium.PLUS -> tr("Mosaik Plus")
                     else -> tr("Mosaik Plus & Premium")
                 },
-                color = if (free) skin.text else Color.White,
+                color = skin.text,
                 fontWeight = FontWeight.SemiBold,
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
                 when {
                     st.dev -> tr("Manage subscription & preview plans")
-                    st.active && st.level >= Premium.PREMIUM -> tr("Change plan, invoices or cancel anytime")
+                    st.active && st.level >= Premium.PLUS -> tr("Change plan, invoices or cancel anytime")
                     st.level >= Premium.PREMIUM -> tr("Thank you for your support!")
                     st.level == Premium.PLUS -> tr("Premium adds unlimited accounts and full ghost mode")
                     else -> tr("See what Plus and Premium add")
                 },
-                color = if (free) skin.textDim else Color.White.copy(alpha = 0.9f),
+                color = skin.textDim,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
         Icon(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = if (free) skin.textDim.copy(alpha = 0.55f) else Color.White,
+            tint = skin.textDim.copy(alpha = 0.65f),
         )
     }
 }

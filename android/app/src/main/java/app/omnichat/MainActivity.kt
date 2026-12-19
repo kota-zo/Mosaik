@@ -82,10 +82,10 @@ sealed interface Screen {
     data class Accounts(val from: Screen = Settings) : Screen
     /** Archived chats or message requests, of one network or of all ("" ). */
     data class ChatList(val kind: app.omnichat.ui.ChatList, val network: String, val account: String) : Screen
-    data object About : Screen
+    data class About(val from: Screen) : Screen
     data class Info(val roomId: String, val from: Screen) : Screen
     data class NewChat(val network: String = "") : Screen
-    data class Login(val network: String, val flow: String, val from: Screen = Settings) : Screen
+    data class Login(val network: String, val flow: String, val from: Screen, val firstAccount: Boolean) : Screen
     data object Settings : Screen
     /** A page of the settings ([app.omnichat.ui.settings.SettingsPages]). */
     data class SettingsPage(val id: String, /** Opened from elsewhere than the settings (Labs from Accounts): back goes there. */ val from: Screen? = null) : Screen
@@ -124,8 +124,6 @@ class MainActivity : ComponentActivity() {
         )
         if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         AppLock.applySecure(this)
-        // On the first launch the welcome screen comes first; it asks for notifications.
-        if (Prefs.welcomed(this)) askNotifications()
         Prefs.firstSeen(this)
         EngineService.start(this)
         handleIntent(intent)
@@ -144,6 +142,11 @@ class MainActivity : ComponentActivity() {
         if (AppLock.needed(this)) locked.value = true
         // Welcome Premium and referrals: the server's daily call (days of use, once a day).
         Referral.appOpened(this)
+        val newInstall = !Prefs.welcomed(this)
+        OmniApp.instance.scope.launch {
+            // The engine loads the paid plan before becoming ready.
+            if (runCatching { OmniApp.instance.core() }.isSuccess) Analytics.foreground(newInstall)
+        }
     }
 
     override fun onResume() {
@@ -177,10 +180,13 @@ class MainActivity : ComponentActivity() {
         @Suppress("DEPRECATION") super.startActivityForResult(intent, requestCode, options)
     }
 
-    fun askNotifications() {
+    private fun askNotifications() {
+        val prefs = getPreferences(MODE_PRIVATE)
+        if (prefs.getBoolean("askedAfterLogin", false)) return
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            prefs.edit().putBoolean("askedAfterLogin", true).apply()
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
     }
@@ -240,6 +246,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         val r = repo
+        val privateStage by PrivateSpace.stage.collectAsState()
         // An install that already has accounts (updated from an older version) skips the welcome.
         var welcomed by remember {
             mutableStateOf(
@@ -260,13 +267,17 @@ class MainActivity : ComponentActivity() {
                 else -> "ready"
             }
             // Welcome, start-up and the inbox fade into each other instead of cutting.
-            Crossfade(stage, animationSpec = tween(220), label = "stage") { st ->
+            if (privateStage != PrivateSpace.Stage.CLOSED && r != null) {
+                LaunchedEffect(privateStage) {
+                    if (privateStage == PrivateSpace.Stage.OPEN) screen.value = Screen.Inbox
+                }
+                app.omnichat.ui.PrivateSpaceHost(r)
+            } else Crossfade(stage, animationSpec = tween(220), label = "stage") { st ->
                 when (st) {
                     "welcome" -> app.omnichat.ui.WelcomeScreen { connect ->
                         Prefs.setWelcomed(this@MainActivity)
                         welcomed = true
                         replayWelcome = false
-                        askNotifications()
                         if (connect) screen.value = Screen.Accounts(Screen.Inbox)
                     }
                     "error" -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -280,8 +291,6 @@ class MainActivity : ComponentActivity() {
                     else -> repo?.let { Screens(it, openWelcome = { replayWelcome = true }) }
                 }
             }
-            // The private space, over everything once opened by its way in (closed: nothing here).
-            repo?.let { app.omnichat.ui.PrivateSpaceHost(it) }
             // Over the screens (not instead of them), so what was open is kept as it was.
             // It shows at once (nothing may show through), and fades away once unlocked.
             AnimatedVisibility(locked.value, enter = EnterTransition.None, exit = fadeOut(tween(200))) {
@@ -290,6 +299,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (privateStage != PrivateSpace.Stage.CLOSED) return@CompositionLocalProvider
         // What incoming calls need from Android, asked at once (again at the next start if refused).
         if (r != null && welcomed && !replayWelcome && crash == null && !locked.value) app.omnichat.ui.CallReadiness(r)
         crash?.let { file ->
@@ -313,7 +323,22 @@ class MainActivity : ComponentActivity() {
         // Extra Privacy: the plan is known a moment after the window opens.
         val plan by Premium.state.collectAsState()
         val shield by Shield.version.collectAsState()
-        LaunchedEffect(plan.level, shield) {
+        LaunchedEffect(plan.christmas, plan.expires) {
+            if (!plan.christmas) return@LaunchedEffect
+            val end = java.time.Instant.ofEpochSecond(plan.expires)
+            val remaining = end.toEpochMilli() - System.currentTimeMillis()
+            val prefs = getSharedPreferences("offers", MODE_PRIVATE)
+            if (remaining > 0 && !prefs.getBoolean("christmas_2026", false)) {
+                val date = java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy HH:mm z")
+                    .withZone(java.time.ZoneId.of("Europe/Paris")).format(end)
+                app.omnichat.ui.Banner.show(tr("Christmas gift · Extra Privacy until %1\$s. Your analytics setting stays the same.", date), long = true)
+                prefs.edit().putBoolean("christmas_2026", true).apply()
+            }
+            kotlinx.coroutines.delay(remaining.coerceAtLeast(0))
+            repo.premiumRefresh()
+            Referral.appOpened(this@MainActivity)
+        }
+        LaunchedEffect(plan.level, plan.christmas, shield) {
             AppLock.applySecure(this@MainActivity)
             Shield.purgeIfDue(this@MainActivity, repo)
             Shield.eraseCollected(this@MainActivity, repo)
@@ -560,7 +585,7 @@ class MainActivity : ComponentActivity() {
         openProfile = { net, login -> screen.value = Screen.Profile(net, login) },
         openScheduled = { screen.value = Screen.Scheduled },
         openStarred = { screen.value = Screen.Starred("", here) },
-        openAbout = { screen.value = Screen.About },
+        openAbout = { screen.value = Screen.About(here) },
         openPremium = { app.omnichat.ui.Upsell.focus = ""; screen.value = Screen.Premium(here) },
         openShield = { screen.value = Screen.Shield },
         openFolders = { screen.value = Screen.Folders(here) },
@@ -583,6 +608,7 @@ class MainActivity : ComponentActivity() {
                 openList = { kind, network, account -> screen.value = Screen.ChatList(kind, network, account) },
                 openFolders = { screen.value = Screen.Folders(Screen.Inbox) },
                 openBroadcast = { ids -> screen.value = Screen.Broadcast("", ids, Screen.Inbox) },
+                reconnect = { net, flow -> screen.value = Screen.Login(net, flow, Screen.Inbox, firstAccount = false) },
             )
             is Screen.ChatList -> app.omnichat.ui.SkinTheme(current.network) { app.omnichat.ui.ChatListScreen(
                 repo, current.kind, current.network, current.account, back = { screen.value = Screen.Inbox },
@@ -657,13 +683,24 @@ class MainActivity : ComponentActivity() {
                 repo,
                 back = { screen.value = current.from },
                 backLabel = if (current.from == Screen.Inbox) tr("Messages") else tr("Settings"),
-                login = { net, flow -> screen.value = Screen.Login(net, flow, current.from) },
-                about = { screen.value = Screen.About },
+                login = { net, flow, first -> screen.value = Screen.Login(net, flow, current.from, first) },
+                about = { screen.value = Screen.About(current) },
                 invite = { screen.value = Screen.Invite(current) },
                 openLabs = { screen.value = Screen.SettingsPage(app.omnichat.ui.settings.SettingsPages.LABS, from = current) },
             )
-            Screen.About -> AboutScreen(back = { screen.value = backOf(current) ?: Screen.Settings })
-            is Screen.Login -> LoginScreen(repo, current.network, current.flow, done = { screen.value = Screen.Accounts(current.from) })
+            is Screen.About -> AboutScreen(back = { screen.value = current.from })
+            is Screen.Login -> LoginScreen(
+                repo, current.network, current.flow,
+                cancel = { if (screen.value == current) screen.value = Screen.Accounts(current.from) },
+                done = {
+                    // A login can still finish while its screen is sliding out after Back.
+                    if (screen.value == current) {
+                        screen.value = if (current.firstAccount && current.from == Screen.Inbox) Screen.Inbox
+                            else Screen.Accounts(current.from)
+                        if (current.network != "sms") askNotifications()
+                    }
+                },
+            )
         }
     }
 
@@ -710,7 +747,7 @@ private fun backOf(s: Screen): Screen? = when (s) {
     is Screen.SettingsPage -> if (s.from != null) s.from else if (s.id == app.omnichat.ui.settings.SettingsPages.FOCUS) Screen.SettingsPage(app.omnichat.ui.settings.SettingsPages.NOTIFICATIONS) else Screen.Settings
     Screen.Ghost -> Screen.Settings
     // Each screen opened from a settings page goes back to that page.
-    Screen.About -> Screen.SettingsPage(app.omnichat.ui.settings.SettingsPages.HELP)
+    is Screen.About -> s.from
     is Screen.Profile -> Screen.SettingsPage(app.omnichat.ui.settings.SettingsPages.network(s.network))
     Screen.Scheduled, Screen.Work -> Screen.SettingsPage(app.omnichat.ui.settings.SettingsPages.MESSAGES)
     Screen.Shield -> Screen.SettingsPage(app.omnichat.ui.settings.SettingsPages.PRIVACY)
