@@ -2011,7 +2011,7 @@ def taller(im, screen):
         gutter = next(((a,b) for a,b in runs if .20*h < a < .25*h and b-a > .05*h), None)
         if gutter:
             start, end = gutter
-            inset = round(w * .046)
+            inset = round(w * .056)
             gap = end - start - inset
             rows = [(a,b) for a,b in runs if a > end and b < .9*h]
             if rows and gap > 0:
@@ -2021,15 +2021,23 @@ def taller(im, screen):
                 compact.paste(im.crop((0, 0, w, start+inset)))
                 compact.paste(im.crop((0, end, w, h)), (0, start+inset))
                 im, h, extra = compact, h-gap, extra+gap
-                runs = [(a-gap, b-gap) for a,b in rows]
+                head = [(a,b) for a,b in runs if b < .08*h]
+                runs = head + [(a-gap, b-gap) for a,b in rows]
     # In proportion to each band's height, no band more than doubled while others can grow.
     size = [b - a for a, b in runs]
     add = [0] * len(runs)
     left = extra
     if screen == "accounts":
-        # One row separator can have a run on either side. Divide evenly
-        # instead of placing any remainder into a single gap.
-        add = [round((i+1)*extra/len(runs))-round(i*extra/len(runs)) for i in range(len(runs))]
+        # First the header gets the air it has on the other screens (above the clock, then above
+        # the title); the rest is divided evenly between the rows, where one separator can have a
+        # run on either side.
+        top = [i for i, (a, b) in enumerate(runs) if b < .08*h][:2]
+        for i, px in zip(top, (26, 22)):
+            add[i] = px
+            extra -= px
+        rows = [i for i in range(len(runs)) if runs[i][0] > .2*h]
+        for k, i in enumerate(rows):
+            add[i] = round((k+1)*extra/len(rows)) - round(k*extra/len(rows))
         left = 0
     while left > 0:
         open_ = [i for i in range(len(runs)) if add[i] < size[i]]
@@ -2046,7 +2054,7 @@ def taller(im, screen):
             add[max(open_, key=lambda i: size[i])] += 1
             given = 1
         left -= given
-    out = Image.new("RGB", (w, h + extra))
+    out = Image.new("RGB", (w, h + sum(add)))
     src = dst = 0
     for (a, b), more in zip(runs, add):
         out.paste(im.crop((0, src, w, b)), (0, dst))
