@@ -156,7 +156,7 @@ only server Mosaik runs is the licence server in `server/license/`.
 | `desktop/` | The Linux and Windows app: Tauri around the same engine. See [desktop/README.md](desktop/README.md). |
 | `server/license/` | The Cloudflare Worker that sells and checks Premium licences (Stripe checkout) and runs invitations. |
 | `tools/` | Build scripts and the licence key generator. |
-| `docs/release/` | What to check before each release. |
+| `docs/release/` | The notes of each release. |
 
 ### Building
 
@@ -170,8 +170,8 @@ cd android && ./gradlew assembleRelease
 ```
 
 Telegram needs an app ID from my.telegram.org (`TELEGRAM_API_ID`, `TELEGRAM_API_HASH`), kept
-private. `tools/build-release.sh` builds the published APK (checklist in
-`docs/release/release-checklist.md`); `tools/build-desktop.sh` builds the desktop app.
+private. `tools/build-release.sh` builds the published APK; `tools/build-desktop.sh` builds the
+desktop app.
 GitHub can build it too: Actions → *Build the APK* puts it in a draft release, published by hand
 once tested (`.github/workflows/release.yml`). The web page is `site/`, written by
 `tools/build-site.py` and put online by `.github/workflows/pages.yml`.
