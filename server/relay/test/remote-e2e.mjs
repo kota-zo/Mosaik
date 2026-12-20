@@ -77,10 +77,14 @@ const install = randomBytes(16).toString("hex")
 writeFileSync(join(data, "install-id"), install)
 const device = createHash("sha256").update(`omnichat-device:${install}`).digest("base64url").slice(0, 22)
 const now = Math.floor(Date.now() / 1000)
-const body = b64u(JSON.stringify({ v: 1, k: "MOSKE2E0", p: "mcp_pro_monthly", d: device, e: now + 3600, i: now - 60, a: "premium", m: "pro" }))
-writeFileSync(join(data, "premium.json"), JSON.stringify({ token: `${body}.${b64u(sign(null, Buffer.from(body), testKey))}`, key: "MOSK-E2E0-TEST-ONLY" }))
+const licence = expires => {
+  const body = b64u(JSON.stringify({ v: 1, k: "MOSKE2E0", p: "mcp_pro_monthly", d: device, e: expires, i: now - 60, a: "premium", m: "pro" }))
+  writeFileSync(join(data, "premium.json"), JSON.stringify({ token: `${body}.${b64u(sign(null, Buffer.from(body), testKey))}`, key: "MOSK-E2E0-TEST-ONLY" }))
+}
+licence(now + 3600)
 writeFileSync(join(data, "remote.json"), JSON.stringify({ enabled: true, mode: "relay", relay: origin }))
-const env = { ...process.env, MOSAIK_MCP_LANG: "en", RUST_LOG: "warn" }
+// No keyring: with it, the install ID is tied to this computer's and the test licence isn't for it.
+const env = { ...process.env, MOSAIK_MCP_LANG: "en", MOSAIK_MCP_NO_KEYRING: "1", RUST_LOG: "warn" }
 delete env.DISPLAY
 delete env.WAYLAND_DISPLAY
 const run = (...args) => new Promise(res => {
@@ -277,7 +281,7 @@ await check("refresh rotates; an old refresh token used again revokes the family
 })
 
 await check("remote clients and remote revoke on the computer", async () => {
-  const code = await authorizeAll("chat")
+  const code = await authorizeAll("reply")
   tokens = await (await post(meta.token_endpoint, { grant_type: "authorization_code", code, client_id: clientId, redirect_uri: REDIRECT, code_verifier: verifier })).json()
   await initialized(tokens.access_token)
   const c = await run("remote", "clients")
@@ -330,6 +334,22 @@ await check("the relay refuses a computer without a valid licence or signature",
   const key = b64u(randomBytes(32))
   assert.equal(await status({ "x-mosaik-key": key, "x-mosaik-time": String(Date.now()), "x-mosaik-sig": b64u(randomBytes(64)), "x-mosaik-licence": "x.y" }), 402)
   assert.equal(await status({ "x-mosaik-key": key, "x-mosaik-time": String(Date.now() - 10 * 60_000), "x-mosaik-sig": b64u(randomBytes(64)), "x-mosaik-licence": "x.y" }), 401)
+})
+
+await check("a licence renewed while the computer runs is the one shown at the next connection", async () => {
+  const { createServer } = await import("node:http")
+  const seen = []
+  // A relay that cuts every connection: only the licence's end is looked at.
+  const cut = createServer().on("upgrade", (q, socket) => {
+    seen.push(JSON.parse(Buffer.from(String(q.headers["x-mosaik-licence"]).split(".")[0], "base64url")).e)
+    if (seen.length === 1) licence(now + 7200)
+    socket.destroy()
+  })
+  await new Promise(ok => cut.listen(0, "127.0.0.1", ok))
+  writeFileSync(join(data, "remote.json"), JSON.stringify({ enabled: true, mode: "relay", relay: `http://127.0.0.1:${cut.address().port}` }))
+  await until("a second connection", () => seen.length >= 2)
+  cut.close()
+  assert.deepEqual(seen.slice(0, 2), [now + 3600, now + 7200])
 })
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`)

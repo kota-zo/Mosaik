@@ -658,6 +658,9 @@ impl Calls {
         if let Some(p) = self.model_path(name) {
             return Ok(p);
         }
+        if !omnicore::can_transcribe() {
+            return Err(crate::i18n::t("transcription on this computer needs Linux or Windows with an AVX2 processor (not macOS yet): use a provider instead (mosaik-mcp voice set stt gemini)").into());
+        }
         let dir = self.dir.join("voice");
         crate::fsx::private_dir(&self.dir).and_then(|_| crate::fsx::private_dir(&dir)).map_err(|e| e.to_string())?;
         fetch_checked(&format!("{SOURCE}{file}"), *size, sha, &dir.join(file)).map_err(|e| if e == CHECKSUM { "The model downloaded doesn't match its checksum: not kept.".into() } else { e })?;
@@ -666,6 +669,9 @@ impl Calls {
 
     /// Text of some speech, with the local model (every MCP tier).
     pub fn transcribe(&self, core: &Core, samples: &[i16], language: &str) -> Result<Value, String> {
+        if !omnicore::can_transcribe() {
+            return Err("This computer can't transcribe by itself (it needs Linux or Windows with an AVX2 processor): set a speech_to_text provider with the voice tool (the user's own key; Gemini has a free tier).".into());
+        }
         let Some((_, model)) = self.installed_model() else {
             return Err("No voice model on this computer yet: voice {action: \"install_model\"} downloads it once (base: 60 MB; ask the user first), or set an OpenAI-compatible speech_to_text with the voice tool.".into());
         };

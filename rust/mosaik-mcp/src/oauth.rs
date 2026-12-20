@@ -152,7 +152,7 @@ fn challenge_shape(c: &str) -> bool {
 /// chats or tools.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Choice {
-    /// read, chat, calls or full.
+    /// read, reply, chat, calls or full.
     pub profile: String,
     #[serde(default)]
     pub networks: Vec<String>,
@@ -162,15 +162,15 @@ pub struct Choice {
     pub tools: Vec<String>,
 }
 
-pub const PROFILES: [&str; 4] = ["read", "chat", "calls", "full"];
+pub const PROFILES: [&str; 5] = ["read", "reply", "chat", "calls", "full"];
 
 impl Choice {
     pub fn grant(&self, name: &str) -> Grant {
         // An unknown profile gives the least (read), never everything.
-        let mut g = if self.profile == "full" || matches!(self.profile.as_str(), "chat" | "calls") { Grant::full(name) } else { Grant::read(name) };
+        let mut g = if matches!(self.profile.as_str(), "full" | "reply" | "chat" | "calls") { Grant::full(name) } else { Grant::read(name) };
         // An app in the cloud never names files of this computer.
         g.files = false;
-        if matches!(self.profile.as_str(), "chat" | "calls") {
+        if matches!(self.profile.as_str(), "reply" | "chat" | "calls") {
             g = g.narrowed(crate::access::profile(&self.profile).ok().flatten());
         }
         if !self.tools.is_empty() {
@@ -1020,6 +1020,8 @@ mod tests {
         let g = Choice { profile: "chat".into(), networks: vec!["whatsapp".into()], ..Default::default() }.grant("remote:x");
         assert!(g.allows_tool("send_message") && !g.allows_tool("call") && !g.allows_tool("mosaik_call"));
         assert!(!g.allows_chat("!a", "telegram"));
+        let g = Choice { profile: "reply".into(), ..Default::default() }.grant("remote:x");
+        assert!(g.allows_tool("send_message") && !["manage_chat", "manage_message", "start_chat", "call", "run_script", "login_start"].iter().any(|t| g.allows_tool(t)));
         let g = Choice { profile: "full".into(), ..Default::default() }.grant("remote:x");
         assert!(g.is_full());
         let g = Choice { profile: "read".into(), ..Default::default() }.grant("remote:x");

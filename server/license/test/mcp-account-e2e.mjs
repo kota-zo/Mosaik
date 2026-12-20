@@ -238,7 +238,7 @@ await check("mosaik-mcp account in French: the labels, the dates, the prices and
 })
 
 await check("the AI gets English whatever the system's language", async () => {
-  const r = await runIn("de", "tool", "plan", JSON.stringify({ action: "account" }))
+  const r = await runIn("de", "tool", "plan", JSON.stringify({ action: "account", show_key: true }))
   const j = JSON.parse(r.out)
   assert.match(j.status, /^free trial until /, r.out)
   assert.match(j.use_the_key, /I have a licence key/)
@@ -247,7 +247,10 @@ await check("the AI gets English whatever the system's language", async () => {
 await check("the plan tool's default on a paid plan is the account", async () => {
   const r = await toolJson("plan", {})
   assert.equal(r.json?.mcp_plan, "MCP Agent", r.out)
-  assert.equal(r.json.licence_key, key)
+  // The key goes into an AI's conversation only when asked for.
+  assert.ok(!r.out.includes(key) && !r.out.includes("billing.stripe.test"), r.out)
+  const k = await toolJson("plan", { action: "account", show_key: true })
+  assert.equal(k.json.licence_key, key)
 })
 
 await check("mosaik-mcp manage: Stripe's page, coming back to mosaik-mcp's own page", async () => {
@@ -277,12 +280,12 @@ await check("over HTTP: the key with the full token only; read-only and limited 
     if (i > 120) throw new Error("http didn't start: " + herr)
     await new Promise(r => setTimeout(r, 250))
   }
-  const full = await call(env.MOSAIK_MCP_TOKEN, "plan", { action: "account" })
+  const full = await call(env.MOSAIK_MCP_TOKEN, "plan", { action: "account", show_key: true })
   assert.ok(full.text.includes(key), `full token: ${full.status} ${full.text.slice(0, 300)}`)
-  const ro = await call(env.MOSAIK_MCP_READ_TOKEN, "plan", { action: "account" })
+  const ro = await call(env.MOSAIK_MCP_READ_TOKEN, "plan", { action: "account", show_key: true })
   assert.ok(!ro.text.includes(key), "read-only token")
-  const li = await call(limited, "plan", { action: "account" })
-  assert.ok(!li.text.includes(key) && li.text.includes("hidden over this access"), `limited token: ${li.text.slice(0, 300)}`)
+  const li = await call(limited, "plan", { action: "account", show_key: true })
+  assert.ok(!li.text.includes(key) && li.text.includes("hidden: the user sees it"), `limited token: ${li.text.slice(0, 300)}`)
   const man = await call(limited, "plan", { action: "manage" })
   assert.ok(!man.text.includes("billing.stripe.test"), "no Stripe page for a limited token")
 })

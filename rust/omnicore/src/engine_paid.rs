@@ -193,8 +193,9 @@ impl Engine {
         self.inbox.setting(&format!("mcp.{key}"))
     }
 
-    pub fn set_mcp_state(&self, key: &str, value: &str) {
-        self.inbox.set_setting(&format!("mcp.{key}"), value)
+    /// Err: not kept (disk full, database locked): the caller must not say it is done.
+    pub fn set_mcp_state(&self, key: &str, value: &str) -> R<()> {
+        Ok(self.inbox.try_set_setting(&format!("mcp.{key}"), value)?)
     }
 
     /// This install's signed licence token, for mosaik-mcp's relay ("" without one).

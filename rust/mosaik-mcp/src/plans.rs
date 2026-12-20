@@ -395,8 +395,8 @@ pub fn hidden_note(what: &str) -> String {
 pub fn credits_json(c: &omnicore::McpCredits) -> Value {
     json!({
         "trial_sends_left": format!("{}/{}", c.sends, McpCredit::Send.total()),
-        "trial_calls_left": format!("{}/{} (90 s each)", c.calls, McpCredit::Call.total()),
-        "trial_runs_left": format!("{}/{} (HTTP, REST API; webhook rules need MCP Agent)", c.triggers, McpCredit::Trigger.total()),
+        "trial_calls_left": format!("{}/{} (90 s)", c.calls, McpCredit::Call.total()),
+        "trial_runs_left": format!("{}/{} (HTTP, REST API)", c.triggers, McpCredit::Trigger.total()),
     })
 }
 

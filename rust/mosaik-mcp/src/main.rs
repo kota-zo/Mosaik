@@ -103,7 +103,7 @@ fn main() {
     let making_token = args.first().is_some_and(|a| a == "token" || a == "remote");
     if let Some(i) = args.iter().position(|a| a == "--tools").filter(|_| !making_token) {
         if i + 1 >= args.len() {
-            fatal(i18n::t("--tools needs a profile (read, chat, calls, full) or tool names."));
+            fatal(i18n::t("--tools needs a profile (read, reply, chat, calls, full) or tool names."));
         }
         tools_flag = args.remove(i + 1);
         args.remove(i);
@@ -135,7 +135,13 @@ fn main() {
         setup::follow_command();
     }
     let code = match cmd.as_str() {
-        "" | "serve" | "mcp" => serve(dir, tools),
+        "" | "serve" | "mcp" => {
+            use std::io::IsTerminal;
+            if cmd.is_empty() && std::io::stdin().is_terminal() {
+                eprintln!("{}", i18n::t("This is the MCP server: an AI app starts it and talks to it. To set it up: mosaik-mcp setup · to check it: mosaik-mcp doctor · everything else: mosaik-mcp help"));
+            }
+            serve(dir, access::local_profile(&tools_flag).ok().flatten())
+        }
         "daemon" => daemon(dir, &rest),
         "http" => http_cmd(dir, rest.iter().find(|a| !a.starts_with("--")).cloned(), rest.iter().any(|a| a == "--insecure-public"), tools),
         "token" => token_cmd(&dir, &rest),
@@ -148,14 +154,14 @@ fn main() {
             0
         }
         "resume" => {
-            println!("{}", if guard::resume(&dir) { i18n::t("Sending is back on.") } else { i18n::t("Nothing was stopped.") });
+            println!("{}", if guard::resume(&dir) { i18n::t("Sending is back on. Scheduled messages missed by more than 10 minutes meanwhile aren't sent: ask your AI for the missed ones.") } else { i18n::t("Nothing was stopped.") });
             0
         }
         "limits" => limits_cmd(&dir, &rest),
         "setup" | "init" => {
             let auto = rest.iter().any(|a| a == "--yes" || a == "-y");
             let d = dir.clone();
-            setup::run(&dir, auto, &|net, how| match how {
+            setup::run(&dir, auto, tools_flag.trim(), &|net, how| match how {
                 "browser" => web_login(d.clone(), Some(net).filter(|n| !n.is_empty()), false),
                 "phone" => web_login(d.clone(), Some(net).filter(|n| !n.is_empty()), true),
                 _ => login_cmd(Runner::open(d.clone()), net, ""),
@@ -170,7 +176,7 @@ fn main() {
         }
         "doctor" => {
             let runner = Runner::open(dir.clone());
-            doctor::run(&dir, &tools_flag, &|name, args| runner.tool(name, args))
+            doctor::run(&dir, &tools_flag, rest.iter().any(|a| a == "--share"), &|name, args| runner.tool(name, args))
         }
         "help" | "-h" | "--help" => {
             println!("{}", i18n::help());
@@ -292,6 +298,14 @@ fn scheduler(engine: Arc<omnicore::Engine>, dir: PathBuf) {
                 // Scheduling is MCP Pro: after the plan ended, what is due waits (it goes once a
                 // plan is back, or the user removes it), checked when it is due, not only when set.
                 let allowed = engine.mcp_tier() >= omnicore::McpTier::Pro;
+                // Too late to be what the user meant (a reminder sent days after): kept as missed,
+                // never sent by itself. Stopped or without a plan: after 10 minutes; the computer
+                // was off: after 6 hours.
+                let held = !allowed || guard::paused(&dir).is_some();
+                if next > 0 && engine.miss_scheduled(now - if held { 600_000 } else { 6 * 3_600_000 }, "missed: mosaik-mcp was stopped, off or without a plan at that time; not sent. Ask the user whether to send it now (edit_scheduled with a new time) or remove it (cancel_scheduled)") > 0 {
+                    log::warn!("scheduled messages were missed (mosaik-mcp stopped, off or without a plan at their time): kept, not sent");
+                    continue;
+                }
                 if next > 0 && next <= now && !allowed && !held_said {
                     log::warn!("scheduled messages are due but held: scheduling needs MCP Pro or MCP Agent");
                     held_said = true;
@@ -523,7 +537,7 @@ fn prompt(question: &str, default: &str) -> String {
 
 /// "My subscription", for the user at this computer (the key shown: this is them).
 fn account_cmd(dir: PathBuf) -> i32 {
-    let r = Runner::open(dir).tool("plan", json!({ "action": "account", "lang": i18n::lang().code() }));
+    let r = Runner::open(dir).tool("plan", json!({ "action": "account", "show_key": true, "lang": i18n::lang().code() }));
     let text = r["content"][0]["text"].as_str().unwrap_or("");
     let Ok(v) = serde_json::from_str::<Value>(text) else {
         eprintln!("{text}");
@@ -1224,7 +1238,7 @@ fn remote_cmd(dir: &std::path::Path, rest: &[String]) -> i32 {
             let narrowed = ["--profile", "--networks", "--chats", "--tools", "--read"].iter().any(|f| rest.iter().any(|a| a == f));
             if let Some(p) = flag("--profile") {
                 if !oauth::PROFILES.contains(&p.as_str()) {
-                    fatal("--profile read|chat|calls|full");
+                    fatal("--profile read|reply|chat|calls|full");
                 }
                 choice.profile = p;
             }
@@ -1237,13 +1251,13 @@ fn remote_cmd(dir: &std::path::Path, rest: &[String]) -> i32 {
                     *field = l;
                 }
             }
-            // Calls or everything: a yes typed on this terminal, never a flag (a script or an
+            // More than replying: a yes typed on this terminal, never a flag (a script or an
             // agent that was talked into it can't give that much).
-            if approve && yes_now && matches!(choice.profile.as_str(), "calls" | "full") {
-                fatal(i18n::t("--yes allows read or chat access only: for calls or everything, answer yes on the terminal (or narrow it with --read or --profile chat)."));
+            if approve && yes_now && !matches!(choice.profile.as_str(), "read" | "reply") {
+                fatal(i18n::t("--yes allows read or reply access only: for more, answer yes on the terminal (or narrow it with --read or --profile reply)."));
             }
             if approve {
-                println!("{}", i18n::tf("{} asks for: {}", &[w["client"].as_str().unwrap_or(""), &choice.describe()]));
+                println!("{}", i18n::tf("{} asks for: {}", &[w["client"].as_str().unwrap_or(""), &remote::access_words(&choice)]));
                 println!("{}", i18n::tf("It will reach your accounts from: {}", &[w["redirect_uri"].as_str().unwrap_or("")]));
                 if !yes_now && !i18n::is_yes(&prompt(&format!("{} {}", i18n::t("Allow it?"), i18n::yes_no(false)), "n")) {
                     let _ = ask_engine(json!({ "action": "deny", "code": code }));
@@ -1258,7 +1272,7 @@ fn remote_cmd(dir: &std::path::Path, rest: &[String]) -> i32 {
             println!("{}", if approve { i18n::t("Allowed: the page in the browser goes on by itself. Revoke it any time: mosaik-mcp remote revoke <name>.") } else { i18n::t("Refused: nothing was given.") });
             0
         }
-        _ => fatal("remote on [--relay URL] [--new-address] | tunnel <https URL> [--port N] | off | status | clients | revoke <client|all> | approve [code] [--profile read|chat|calls|full] [--networks a,b] [--chats a,b] [--tools a,b] [--yes] | deny <code>"),
+        _ => fatal("remote on [--relay URL] [--new-address] | tunnel <https URL> [--port N] | off | status | clients | revoke <client|all> | approve [code] [--profile read|reply|chat|calls|full] [--networks a,b] [--chats a,b] [--tools a,b] [--yes] | deny <code>"),
     }
 }
 
@@ -1282,7 +1296,7 @@ fn remote_status(dir: &std::path::Path) {
     if st.connected {
         println!("{}", i18n::tf("Remote MCP: on, through {}.", &[&way]));
         println!("{}", i18n::tf("  Address to add in your AI app: {}", &[&st.url]));
-        println!("{}", i18n::t("  ChatGPT: Settings → Apps & Connectors → Create (developer mode). Claude: Settings → Connectors → Add custom connector."));
+        println!("{}", i18n::t("  ChatGPT: Plugins → + → Add custom MCP server. Claude: Customize → Connectors → + Add → Add custom connector."));
         println!("{}", i18n::t("  Then type here the code its page shows: mosaik-mcp remote approve <code>."));
     } else {
         println!("{}", i18n::tf("Remote MCP: on, through {}, not connected: {}", &[&way, &st.note]));

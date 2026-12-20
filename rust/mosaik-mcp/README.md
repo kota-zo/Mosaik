@@ -429,10 +429,12 @@ it. `remote on --new-address` makes a new key and so a new address (the old one 
 
 **Add the connector**
 
-- **ChatGPT (web)**: Settings → Apps & Connectors → Advanced → Developer mode on, then Create: a
-  name, your address as the MCP server URL, OAuth. Then use it in a chat from the + menu.
-- **Claude (web, then on the phone)**: Settings → Connectors → Add custom connector: a name and
-  your address. Connectors added on the web show up in the phone apps of the same account.
+- **ChatGPT (web)**: Plugins → + → Add custom MCP server: a name, your address as the server URL,
+  OAuth, then Create as a plugin. Install that plugin to use it in a chat. OpenAI offers
+  it on Business, Enterprise and Edu, depending on your workspace's permissions
+  ([OpenAI's guide](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)).
+- **Claude (web, then on the phone)**: Customize → Connectors → + Add → Add custom connector: your
+  address, then a name. On Team and Enterprise, an owner adds it first in the organization settings. Connectors added on the web show up in the phone apps of the same account.
 
 The app then opens a Mosaik page in your browser: it names the app, the address it will come back
 to, and lets you choose what it may do (read and search only, read and reply, read, reply and
@@ -445,8 +447,8 @@ mosaik-mcp remote approve 123456 --read   # allow it, but read-only
 mosaik-mcp remote deny 123456
 ```
 
-`--yes` skips the question for read or chat access only: calls or everything need a yes typed on
-the terminal, so that a script, or an agent talked into it, can't give that much. An access ends
+`--yes` skips the question for read or reply access only: managing chats, calls or everything need a
+yes typed on the terminal, so that a script, or an agent talked into it, can't give that much. An access ends
 180 days after you approved it, however often the app refreshes it.
 
 A stranger who finds your address gets nothing without that code, and the code only means
@@ -546,10 +548,14 @@ personal, noncommercial use; changes only to prepare a pull request
 ## Safety on your real accounts
 
 - **Tool profiles** keep the AI to what it needs (and its context small): `--tools read`
-  (read and search only), `chat` (also reply), `calls` (also calls), `full`; or tool names.
+  (read and search only), `reply` (also reply, react, send files and voice notes), `chat` (also
+  start chats, forward, edit, delete, block), `calls` (also calls), `full`; or tool names. `setup`
+  run again keeps the profile each app had; `setup --yes --tools read` sets it.
   Also `MOSAIK_MCP_TOOLS`, or `/mcp?tools=read` over HTTP.
 - **Stop switch:** `mosaik-mcp panic` stops everything that sends (messages, calls,
   automations, broadcasts, scheduled messages) at once; `mosaik-mcp resume` starts it again.
+  A scheduled message whose time passed by more than 10 minutes meanwhile (6 hours if the computer
+  was off) isn't sent late: it is kept as missed, to send again or remove.
 - **Send limits**, on by default, counted separately for each network and account (a full
   WhatsApp never holds back Instagram): WhatsApp, Telegram, Signal, Messenger, Discord
   120 messages/h, 500/day, 10 calls/h, 30/day; Instagram, Snapchat, TikTok 60/h, 200/day,
@@ -668,14 +674,20 @@ The safety switches above are defaults, not locks: turn any of them off (`limits
 your accounts and the networks' terms; unofficial clients can get accounts restricted, and
 some countries require saying an AI is calling or asking before recording a call.
 
-Only the paid plans check a licence, and that check isn't optional.
+The paid plans and Free's trials are checked with the licence server, and that check isn't optional.
 
 **No telemetry.** mosaik-mcp sends nothing about you or your use anywhere. It only talks to
-the networks you sign in to, the voice services you configure, and, for a paid plan, the
-licence server.
+the networks you sign in to, the voice services you configure, Mosaik's relay if you turn the
+remote MCP on, and the licence server: for a paid plan, for the prices, and on Free each time a
+trial send, call or run is used. That last request holds this install's ID, the kind of trial and a
+fingerprint of each connected account (a slow hash of its ID: not the number, the name or any
+message), so that a new install doesn't give the trials again.
+
+Your AI app receives what its tools read: messages you ask it about go to the AI provider you
+chose, under its own terms.
 
 ## Help
 
-Discord: https://discord.gg/Nzz67Vp6ZQ. Paste the output of `mosaik-mcp doctor` (no secrets in
-it) with your question. Bugs: GitHub issues.
+Discord: https://discord.gg/Nzz67Vp6ZQ. Post the output of `mosaik-mcp doctor --share` (without your
+account names and folders) with your question. Bugs: GitHub issues.
 

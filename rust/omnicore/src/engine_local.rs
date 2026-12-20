@@ -307,6 +307,16 @@ impl Engine {
 }
 
 impl Engine {
+    /// Scheduled messages that were due before `before_ms` and never went: kept as failed, with
+    /// why, for the user to send again or remove. How many.
+    pub fn miss_scheduled(&self, before_ms: i64, why: &str) -> u32 {
+        let n = self.inbox.db().execute("UPDATE scheduled SET state='failed', error=? WHERE state='waiting' AND send_at < ?", params![why, before_ms]).unwrap_or(0);
+        if n > 0 {
+            self.schedule_changed("");
+        }
+        n as u32
+    }
+
     fn scheduled_room(&self, id: i64) -> String {
         self.inbox.db().query_row("SELECT room_id FROM scheduled WHERE id=?", [id], |r| r.get(0)).unwrap_or_default()
     }

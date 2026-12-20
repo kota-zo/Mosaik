@@ -268,6 +268,109 @@ fn json_clients() -> Vec<(&'static str, PathBuf)> {
     all.into_iter().filter(|(_, p)| p.parent().is_some_and(Path::exists)).collect()
 }
 
+/// What a client's "mosaik" entry says now.
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Absent,
+    /// Its tool profile ("full" when it names none).
+    Tools(String),
+    /// An entry setup can't write back whole (settings of the user's own, a web address): left alone.
+    Own,
+}
+
+/// The tool profile an entry gives the AI: `--tools` in its arguments, else MOSAIK_MCP_TOOLS.
+fn entry_tools(e: &Value) -> String {
+    let args: Vec<&str> = e["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let flag = args.iter().position(|a| *a == "--tools").and_then(|i| args.get(i + 1)).copied();
+    let env = e["env"]["MOSAIK_MCP_TOOLS"].as_str();
+    flag.or(env).map(str::trim).filter(|t| !t.is_empty()).unwrap_or("full").to_string()
+}
+
+/// The "mosaik" entry of a client's JSON config. What can't be read is the user's own.
+fn json_entry(file: &Path) -> Entry {
+    let s = match std::fs::read_to_string(file) {
+        Ok(s) if !s.trim().is_empty() => s,
+        Ok(_) => return Entry::Absent,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Entry::Absent,
+        Err(_) => return Entry::Own,
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&s) else { return Entry::Own };
+    match &v["mcpServers"]["mosaik"] {
+        Value::Null => Entry::Absent,
+        e if e["command"].is_string() => Entry::Tools(entry_tools(e)),
+        _ => Entry::Own,
+    }
+}
+
+/// Claude Code's entry (user scope). Replaced through its command, which can't put back the
+/// entry's variables: one that has some stays as it is.
+fn claude_entry() -> Entry {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(home);
+    let file = dir.join(".claude.json");
+    match json_entry(&file) {
+        Entry::Tools(t) => {
+            let v: Value = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            let env = &v["mcpServers"]["mosaik"]["env"];
+            if env.as_object().is_some_and(|o| o.keys().any(|k| k != "MOSAIK_MCP_TOOLS")) { Entry::Own } else { Entry::Tools(t) }
+        }
+        e => e,
+    }
+}
+
+/// Codex's entry, as `codex mcp get mosaik --json` gives it.
+fn codex_entry(codex: &Path) -> Entry {
+    let dir = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"));
+    match std::fs::read_to_string(dir.join("config.toml")) {
+        Ok(s) if !s.contains("mosaik") => return Entry::Absent,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Entry::Absent,
+        _ => {}
+    }
+    let Ok(o) = std::process::Command::new(codex).args(["mcp", "get", "mosaik", "--json"]).stdin(std::process::Stdio::null()).output() else { return Entry::Own };
+    if !o.status.success() {
+        // Another line of the file names mosaik (a project's folder): no such server.
+        return if String::from_utf8_lossy(&o.stderr).contains("No MCP server named") { Entry::Absent } else { Entry::Own };
+    }
+    codex_json(&String::from_utf8_lossy(&o.stdout))
+}
+
+fn codex_json(s: &str) -> Entry {
+    let Some(v) = s.find('{').and_then(|i| serde_json::from_str::<Value>(&s[i..]).ok()) else { return Entry::Own };
+    let t = &v["transport"];
+    let empty = |x: &Value| x.is_null() || x.as_array().is_some_and(Vec::is_empty) || x.as_object().is_some_and(|o| o.keys().all(|k| k == "MOSAIK_MCP_TOOLS"));
+    // Settings `codex mcp add` can't put back (its variables, its own lists of tools, switched off).
+    if t["command"].is_null() || v["enabled"] == false || !["env", "env_vars", "cwd"].iter().all(|k| empty(&t[*k])) || !["enabled_tools", "disabled_tools"].iter().all(|k| v[*k].is_null()) {
+        return Entry::Own;
+    }
+    Entry::Tools(entry_tools(t))
+}
+
+/// The tools an entry gets. `chosen`: what the user picked now (the advanced questions,
+/// --tools). Without it, an entry already there keeps what it had: setup run again never gives
+/// the AI more than before. None: the entry is left as it is.
+fn tools_for(entry: &Entry, chosen: Option<&str>) -> Option<String> {
+    match (entry, chosen) {
+        (_, Some(t)) => Some(t.to_string()),
+        (Entry::Absent, None) => Some("full".into()),
+        (Entry::Tools(t), None) => Some(t.clone()),
+        (Entry::Own, None) => None,
+    }
+}
+
+/// Writes a client's config (and its backup): never readable by more people than before, a new
+/// one by this user only (it may hold other servers' keys).
+fn write_config(file: &Path, body: &[u8]) -> Result<(), String> {
+    // A link to the real file (dotfiles) stays a link.
+    let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    #[cfg(unix)]
+    let mode = std::fs::metadata(&file).ok().map(|m| m.permissions());
+    crate::fsx::write_private(&file, body).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    if let Some(m) = mode {
+        let _ = std::fs::set_permissions(&file, m);
+    }
+    Ok(())
+}
+
 /// Adds (or replaces) the "mosaik" server in a client's JSON config, keeping everything else.
 pub fn add_to_json(file: &Path, cmd: &str, args: &[String]) -> Result<(), String> {
     // Only a file that isn't there counts as empty: one that can't be read is left alone.
@@ -285,24 +388,33 @@ pub fn add_to_json(file: &Path, cmd: &str, args: &[String]) -> Result<(), String
         Value::Object(_) => {}
         _ => return Err(format!("{}: its mcpServers isn't an object: left as it is", file.display())),
     }
-    v["mcpServers"]["mosaik"] = json!({ "command": cmd, "args": args });
-    if file.exists() {
-        std::fs::copy(file, file.with_extension("json.bak")).map_err(|e| format!("{}: no backup made ({e}): left as it is", file.display()))?;
+    let before = v.clone();
+    // The entry's other settings stay (its variables); the tools are said by `args` alone.
+    let mut entry = match v["mcpServers"]["mosaik"].take() {
+        Value::Object(o) if o.get("command").is_some_and(Value::is_string) => o,
+        _ => Default::default(),
+    };
+    if let Some(env) = entry.get_mut("env").and_then(Value::as_object_mut) {
+        env.remove("MOSAIK_MCP_TOOLS");
     }
-    std::fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
+    entry.insert("command".into(), json!(cmd));
+    entry.insert("args".into(), json!(args));
+    v["mcpServers"]["mosaik"] = Value::Object(entry);
+    if v == before {
+        return Ok(());
+    }
+    if let Ok(old) = std::fs::read(file) {
+        // The config as it was, for this user only.
+        crate::fsx::write_private(&file.with_extension("json.bak"), &old).map_err(|e| format!("{}: no backup made ({e}): left as it is", file.display()))?;
+    }
     // Written whole or not at all.
-    let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, file).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
+    write_config(file, serde_json::to_string_pretty(&v).unwrap().as_bytes())
 }
 
 /// Adds the "mosaik" server through a client's own command (`claude mcp add …`). An entry
 /// already there is replaced only once the new one is known to be accepted: added under a
 /// temporary name first, so a failure leaves the old one in place.
-fn add_with(client: &str, remove: &[&str], add: &[&str], cmd: &str, args: &[String]) -> Result<(), String> {
+fn add_with(client: &Path, remove: &[&str], add: &[&str], cmd: &str, args: &[String]) -> Result<(), String> {
     let run = |a: &[&str], name: &str| {
         let mut c = std::process::Command::new(client);
         c.args(a).arg(name).arg("--").arg(cmd).args(args).stdin(std::process::Stdio::null());
@@ -335,12 +447,16 @@ fn add_with(client: &str, remove: &[&str], add: &[&str], cmd: &str, args: &[Stri
     }
 }
 
-fn on_path(exe: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file() || d.join(format!("{exe}.exe")).is_file()))
+/// A program of the PATH. On Windows, npm's programs are .cmd files.
+fn on_path(exe: &str) -> Option<PathBuf> {
+    let names: Vec<String> = if cfg!(windows) { [".exe", ".cmd", ".bat"].iter().map(|x| format!("{exe}{x}")).collect() } else { vec![exe.to_string()] };
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|d| names.iter().map(|n| d.join(n)).find(|f| f.is_file()))
 }
 
 /// Runs the setup. `login` signs in to a network: in the terminal, the browser or on a phone.
-pub fn run(data: &Path, auto: bool, login: &dyn Fn(&str, &str) -> i32) -> i32 {
+/// `profile`: the tools given with --tools ("" without): a choice, like the advanced question's.
+pub fn run(data: &Path, auto: bool, profile: &str, login: &dyn Fn(&str, &str) -> i32) -> i32 {
     use std::io::IsTerminal;
     // No one to answer: defaults would be taken as answers. Only with --yes.
     if !auto && !std::io::stdin().is_terminal() {
@@ -350,16 +466,23 @@ pub fn run(data: &Path, auto: bool, login: &dyn Fn(&str, &str) -> i32) -> i32 {
     println!("\x1b[1m{}\x1b[0m\n", i18n::t("Mosaik MCP setup — your messaging apps for your AI agent, on this computer."));
     let advanced = !auto && choose(i18n::t("How do you want to set it up?"), &[("simple", i18n::t("good defaults, 1 minute")), ("advanced", i18n::t("choose everything"))], 0) == "advanced";
 
-    // What the AI may do.
-    let tools = if advanced {
-        choose_strict(
+    // What the AI may do: chosen now, else what each app had (everything for a new one).
+    let chosen = if advanced && profile.is_empty() {
+        Some(choose_strict(
             &format!("\n{}", i18n::t("What can the AI do?")),
-            &[("read", i18n::t("read and search only")), ("chat", i18n::t("also reply, react, send files and voice notes")), ("calls", i18n::t("also place and answer calls")), ("full", i18n::t("everything (automations, broadcasts, scripts: MCP Agent)"))],
-            3,
-        )
+            &[
+                ("read", i18n::t("read and search only")),
+                ("reply", i18n::t("also reply, react, send files and voice notes")),
+                ("chat", i18n::t("also start chats and manage them (forward, edit, delete, block)")),
+                ("calls", i18n::t("also place and answer calls")),
+                ("full", i18n::t("everything (automations, broadcasts, scripts: MCP Agent)")),
+            ],
+            4,
+        ))
     } else {
-        "full".to_string()
+        Some(profile.to_string()).filter(|p| !p.is_empty())
     };
+    let tools = chosen.clone().unwrap_or_else(|| "full".into());
     // Steps that didn't work: said at the end, and setup then doesn't say "Ready".
     let mut failed: Vec<&str> = vec![];
     let mut limits = crate::guard::limits(data);
@@ -426,7 +549,7 @@ pub fn run(data: &Path, auto: bool, login: &dyn Fn(&str, &str) -> i32) -> i32 {
             _ => {}
         }
         // Listening on this computer: its model, now rather than in the middle of a call.
-        if matches!(voice.as_str(), "local" | "elevenlabs") && crate::calls::Calls::new(data).installed_model().is_none() {
+        if matches!(voice.as_str(), "local" | "elevenlabs") && omnicore::can_transcribe() && crate::calls::Calls::new(data).installed_model().is_none() {
             let size = choose(
                 &format!("\n{}", i18n::t("Download the speech-to-text model now (transcription on this computer, included in every plan)?")),
                 &[("base", i18n::t("base, 60 MB (good for most)")), ("tiny", i18n::t("tiny, 32 MB (fastest)")), ("small", i18n::t("small, 190 MB (best)")), ("later", i18n::t("later: mosaik-mcp whisper install"))],
@@ -469,11 +592,23 @@ pub fn run(data: &Path, auto: bool, login: &dyn Fn(&str, &str) -> i32) -> i32 {
     let mut added = vec![];
     // Found here, but not chosen: said apart from "none found" and "failed".
     let mut declined = vec![];
-    if on_path("claude") {
+    // Claude Code and Codex on Windows start npx through cmd too (it is a .cmd file).
+    let for_cli = |t: &str| if cfg!(windows) { launch_for_app(data, t) } else { launch(data, t) };
+    // The tools for an app, from its entry; said when they are fewer than everything.
+    let decide = |name: &str, entry: &Entry| -> Option<String> {
+        let t = tools_for(entry, chosen.as_deref());
+        match &t {
+            None => println!("{}", i18n::tf("  {}: its entry has settings of its own: left as it is", &[name])),
+            Some(t) if chosen.is_none() && t != "full" => println!("{}", i18n::tf("  {}: keeps its tools ({})", &[name, t])),
+            _ => {}
+        }
+        t
+    };
+    if let Some(claude) = on_path("claude") {
         if auto || yes(&i18n::tf("Add it to {}?", &["Claude Code"]), true) {
-            match add_with("claude", &["mcp", "remove", "-s", "user"], &["mcp", "add", "-s", "user"], &cmd, &args) {
-                Ok(()) => added.push("Claude Code"),
-                Err(e) => {
+            match decide("Claude Code", &claude_entry()).map(|t| for_cli(&t)).map(|(c, a)| add_with(&claude, &["mcp", "remove", "-s", "user"], &["mcp", "add", "-s", "user"], &c, &a)) {
+                None | Some(Ok(())) => added.push("Claude Code"),
+                Some(Err(e)) => {
                     println!("{}", i18n::tf("  Claude Code: not added ({})", &[&e]));
                     failed.push("Claude Code");
                 }
@@ -482,11 +617,11 @@ pub fn run(data: &Path, auto: bool, login: &dyn Fn(&str, &str) -> i32) -> i32 {
             declined.push("Claude Code");
         }
     }
-    if on_path("codex") {
+    if let Some(codex) = on_path("codex") {
         if auto || yes(&i18n::tf("Add it to {}?", &["Codex"]), true) {
-            match add_with("codex", &["mcp", "remove"], &["mcp", "add"], &cmd, &args) {
-                Ok(()) => added.push("Codex"),
-                Err(e) => {
+            match decide("Codex", &codex_entry(&codex)).map(|t| for_cli(&t)).map(|(c, a)| add_with(&codex, &["mcp", "remove"], &["mcp", "add"], &c, &a)) {
+                None | Some(Ok(())) => added.push("Codex"),
+                Some(Err(e)) => {
                     println!("{}", i18n::tf("  Codex: not added ({})", &[&e]));
                     failed.push("Codex");
                 }
@@ -495,9 +630,16 @@ pub fn run(data: &Path, auto: bool, login: &dyn Fn(&str, &str) -> i32) -> i32 {
             declined.push("Codex");
         }
     }
-    let (app_cmd, app_args) = launch_for_app(data, &tools);
     for (name, file) in json_clients() {
         if auto || yes(&i18n::tf("Add it to {}?", &[name]), true) {
+            // A file that can't be read or isn't JSON: add_to_json says what is wrong with it.
+            let broken = std::fs::read_to_string(&file).is_ok_and(|s| !s.trim().is_empty() && serde_json::from_str::<Value>(&s).is_err());
+            let t = if broken { Some(tools.clone()) } else { decide(name, &json_entry(&file)) };
+            let Some(t) = t else {
+                added.push(name);
+                continue;
+            };
+            let (app_cmd, app_args) = launch_for_app(data, &t);
             match add_to_json(&file, &app_cmd, &app_args) {
                 Ok(()) => added.push(name),
                 Err(e) => {
@@ -517,7 +659,7 @@ pub fn run(data: &Path, auto: bool, login: &dyn Fn(&str, &str) -> i32) -> i32 {
         // None added (declined or failed): how to add it by hand all the same.
         println!("{}", i18n::tf("No AI app found to add it to. Add it by hand:\n  command: {}\n  args: {}", &[&cmd, &args.join(" ")]));
     }
-    if on_path("claude") || home().join(".claude").exists() {
+    if on_path("claude").is_some() || home().join(".claude").exists() {
         let _ = crate::skill::install(&home().join(".claude").join("skills"));
     }
 
@@ -673,8 +815,64 @@ mod tests {
         assert_eq!(v["theme"], "dark");
         assert_eq!(v["mcpServers"]["mosaik"]["args"][1], "chat");
         assert!(f.with_extension("json.bak").exists());
+        // Other servers' keys: the file and its backup stay closed to the others.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            for m in [0o600, 0o640] {
+                std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap();
+                add_to_json(&f, &format!("mosaik-mcp-{m}"), &[]).unwrap();
+                assert_eq!((mode(&f), mode(&f.with_extension("json.bak"))), (m, 0o600));
+            }
+            let new = dir.join("new.json");
+            add_to_json(&new, "m", &[]).unwrap();
+            assert_eq!(mode(&new), 0o600);
+            let link = dir.join("link.json");
+            std::os::unix::fs::symlink(&new, &link).unwrap();
+            add_to_json(&link, "m2", &[]).unwrap();
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert!(std::fs::read_to_string(&new).unwrap().contains("m2"));
+        }
         std::fs::write(&f, "not json").unwrap();
         assert!(add_to_json(&f, "m", &[]).is_err(), "a broken config is left alone");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn setup_again_never_gives_more() {
+        let dir = std::env::temp_dir().join(format!("mosaik-setup-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("mcp.json");
+        let again = |chosen: Option<&str>| {
+            let t = tools_for(&json_entry(&f), chosen)?;
+            add_to_json(&f, "mosaik-mcp", &launch(Path::new("/d"), &t).1).unwrap();
+            Some(match json_entry(&f) {
+                Entry::Tools(t) => t,
+                e => panic!("{e:?}"),
+            })
+        };
+        assert_eq!(again(None).as_deref(), Some("full"), "a new entry");
+        for (entry, tools) in [
+            (r#"{"command":"npx","args":["-y","mosaik-mcp","--tools","read"]}"#, "read"),
+            (r#"{"command":"npx","args":["-y","mosaik-mcp"],"env":{"MOSAIK_MCP_TOOLS":"get_status,list_chats","KEY":"k"}}"#, "get_status,list_chats"),
+            (r#"{"command":"npx","args":["-y","mosaik-mcp"]}"#, "full"),
+        ] {
+            std::fs::write(&f, format!(r#"{{"mcpServers":{{"mosaik":{entry}}}}}"#)).unwrap();
+            assert_eq!(again(None).as_deref(), Some(tools));
+            assert_eq!(again(None).as_deref(), Some(tools), "twice");
+            assert_eq!(std::fs::read_to_string(&f).unwrap().contains("KEY"), entry.contains("KEY"), "its variables stay");
+            assert_eq!(again(Some("reply")).as_deref(), Some("reply"), "the user's own choice");
+        }
+        // A web address (a token of its own): not turned into the full local server.
+        std::fs::write(&f, r#"{"mcpServers":{"mosaik":{"url":"http://127.0.0.1:8765/mcp"}}}"#).unwrap();
+        assert_eq!(again(None), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let codex = |t: &str, x: &str| codex_json(&format!(r#"WARNING x
+{{"enabled":true,"transport":{{"type":"stdio","command":"npx","args":["-y","mosaik-mcp"{t}],"env":null,"env_vars":[],"cwd":null}},"enabled_tools":{x},"disabled_tools":null}}"#));
+        assert_eq!(codex(r#","--tools","read""#, "null"), Entry::Tools("read".into()));
+        assert_eq!(codex("", "null"), Entry::Tools("full".into()));
+        assert_eq!(codex("", r#"["list_chats"]"#), Entry::Own);
     }
 }

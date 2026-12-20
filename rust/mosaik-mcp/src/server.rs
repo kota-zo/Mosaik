@@ -404,6 +404,12 @@ impl Server {
         let Some(g) = self.grant.clone() else { return self.run_tool_all(name, args).await };
         let deny = |why: String| CallToolResult::error(vec![ContentBlock::text(why)]);
         if !g.allows_tool(name) {
+            if self.via == crate::plans::Via::Local {
+                return deny(format!(
+                    "{name} isn't among the tools the user gave this app (--tools, or the Tools setting of the extension). They can change it: npx -y mosaik-mcp setup (advanced).{}",
+                    if name.starts_with("login_") { " To connect an account without it: npx -y mosaik-mcp login, in a terminal." } else { "" }
+                ));
+            }
             return deny(format!(
                 "{name} isn't allowed with this access token ({}{}). The user can make a token that allows it: mosaik-mcp token create.",
                 if g.read_only { "read-only" } else { "limited tools" },
@@ -1222,13 +1228,16 @@ pub struct LoginStatus {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct PlanArgs {
-    /// "account" (the user's subscription: plan, trial, renewal, price, cancellation, email, devices, the licence key for the Mosaik app, a link to Stripe's page; the default on a paid plan), "manage" (a link to Stripe's page: card, cancel, invoices), "status" (this install's plan, the discovery pack left on Free, and a purchase pending or active; the default on Free), "plans" (Free, MCP Pro, MCP Agent and their prices, and an offer running), "buy" (a payment page for `plan`: give the link to the user; the plan turns on by itself once paid), "cancel" (close the payment page waiting), "activate" (a licence key the user gives you; only as a fallback).
+    /// "account" (the user's subscription: plan, trial, renewal, price, cancellation, email, devices; the licence key for the Mosaik app only with show_key; the default on a paid plan), "manage" (a link to Stripe's page: card, cancel, invoices), "status" (this install's plan, the discovery pack left on Free, and a purchase pending or active; the default on Free), "plans" (Free, MCP Pro, MCP Agent and their prices, and an offer running), "buy" (a payment page for `plan`: give the link to the user; the plan turns on by itself once paid), "cancel" (close the payment page waiting), "activate" (a licence key the user gives you; only as a fallback).
     #[serde(default)]
     pub action: String,
     /// For buy: mcp_pro_monthly, mcp_pro_yearly, mcp_agent_monthly or mcp_agent_yearly (default mcp_pro_monthly).
     pub plan: Option<String>,
     /// For activate: the licence key, exactly as the user gave it. Never guess one.
     pub key: Option<String>,
+    /// For account: true to include the licence key and the link to Stripe's page. Only when the user asks for their key: it then stays in this conversation.
+    #[serde(default)]
+    pub show_key: bool,
     /// The CLI's language for account and manage (`mosaik-mcp account` in a terminal); not shown
     /// to the AI, which gets English.
     #[serde(default)]
@@ -2534,7 +2543,7 @@ impl Server {
         }
         match action.as_str() {
             "account" | "subscription" | "me" => {
-                let v = blocking(move || crate::account::account(&core, show, show, lang)).await;
+                let v = blocking(move || crate::account::account(&core, show && p.show_key, show && p.show_key, lang)).await;
                 ok(serde_json::to_string_pretty(&v).unwrap())
             }
             "manage" | "portal" => {

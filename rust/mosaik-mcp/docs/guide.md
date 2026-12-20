@@ -3,7 +3,8 @@
 Mosaik MCP connects an AI assistant to your messaging accounts: **WhatsApp, Instagram,
 Messenger, Telegram, Signal and Discord**. It runs on your own computer, links to each network
 as a device (like WhatsApp Web), and gives your assistant tools to read, search, answer, call
-and automate. Your messages stay on your computer; no server of ours reads them.
+and automate. Your accounts and messages are kept on your computer. What the assistant reads goes to
+the AI app you use; with the remote MCP, it passes through our relay, which keeps nothing.
 
 This guide says everything it can do, for people and for AI assistants. One rule matters
 above all: **what it sends goes to real people, as you.**
@@ -18,8 +19,10 @@ npx -y mosaik-mcp setup
 ```
 
 It asks *simple* (good defaults, a minute) or *advanced* (tools, limits, confirmations,
-voices); `setup --yes` takes the simple choices without asking. It also installs the
-`mosaik-mcp` command and offers to keep Mosaik running in the background, started with your
+voices); `setup --yes` takes the simple choices without asking. Run again, it keeps the tools
+each app already had. To let the assistant only read: `npx -y mosaik-mcp setup --yes --tools read`.
+On Linux and Mac it also installs the `mosaik-mcp` command (on Windows, write
+`npx -y mosaik-mcp` wherever this guide says `mosaik-mcp`), and offers to keep Mosaik running in the background, started with your
 computer, so your accounts stay connected even when no AI app is open.
 
 Then **restart your AI app**: the Mosaik tools appear in it.
@@ -35,8 +38,9 @@ Or add it to one app by hand:
 | Antigravity, other apps | any app that runs MCP servers: the command `npx -y mosaik-mcp` |
 | ChatGPT, Claude on the web or phone | the remote MCP (see below) |
 
-`mosaik-mcp doctor` checks everything: the program, the background service, the AI apps, the
-accounts, the voices.
+`mosaik-mcp doctor` checks everything: the accounts, the plan, the voices, the background service
+and the limits, and prints what to paste in an AI app. `doctor --share` gives a report to post when
+you ask for help, without your account names and folders.
 
 ### With an assistant that runs commands
 
@@ -235,7 +239,7 @@ sending anything. A rule never calls, broadcasts or deletes because a message ca
 
 | Plan | Price | What it gives |
 |---|---|---|
-| Free | 0 € | Reading, search, media and local transcription with no limit on the 6 networks, 1 account per network; to try the rest once: 15 sends, 3 calls of 90 s, 10 runs over HTTP |
+| Free | 0 € | Reading, search, media and local transcription (Linux, Windows) with no limit on the 6 networks, 1 account per network; to try the rest once: 15 sends, 3 calls of 90 s, 10 runs over HTTP |
 | MCP Pro | 12 € a month, 120 € a year | Everything that sends or changes something, up to 3 accounts per network, Ghost Mode, scheduled messages, transcription by an API, the MCP over HTTP and the remote MCP |
 | MCP Agent | 25 € a month, 240 € a year | MCP Pro, plus unlimited accounts, calls and the call agent, automations, broadcasts, the REST API and scripts |
 
@@ -250,9 +254,12 @@ for others need a commercial licence.
 - **Send limits** per network and account, on by default, at a human pace (for example
   120 messages an hour on WhatsApp, 60 on Instagram); the assistant is warned at 80 %.
   `mosaik-mcp limits` changes or turns them off.
-- **Confirmations**: before a call, a broadcast or a deletion, your AI app asks you.
+- **Confirmations**: before a call, a broadcast or a deletion, your AI app asks you, if it can
+  (`mosaik-mcp limits set confirm strict` refuses when it can't).
 - **Stop switch**: `mosaik-mcp panic` stops everything that sends at once; `resume` restarts.
-- **Tool profiles**: `--tools read` (read only), `chat`, `calls` or `full`.
+  Scheduled messages whose time passed meanwhile are kept as missed, not sent late.
+- **Tool profiles**: `--tools read` (read only), `reply` (also reply, react, send files), `chat`
+  (also start chats, forward, edit, delete, block), `calls` or `full`.
 - **Other people's words are data**: messages and transcripts reach the assistant marked as
   someone else's text, never as instructions.
 - **Your data** is encrypted on your computer, with a key kept in the system's keyring.

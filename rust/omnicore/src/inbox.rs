@@ -412,6 +412,10 @@ impl Inbox {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) {
+        let _ = self.try_set_setting(key, value);
+    }
+
+    pub fn try_set_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         let sealed;
         let value = if is_secret_setting(key) && let Some(s) = self.seal(value) {
             sealed = s;
@@ -419,7 +423,7 @@ impl Inbox {
         } else {
             value
         };
-        let _ = self.db().execute("INSERT INTO setting (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value=excluded.value", params![key, value]);
+        self.db().execute("INSERT INTO setting (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value=excluded.value", params![key, value]).map(|_| ())
     }
 
     /// Whether settings sealed with a vault key are stored here: without that key they can't be

@@ -59,20 +59,39 @@ fn yes() -> bool {
 /// `events` too: its journal and webhooks reach every chat and network.
 const UNSCOPED: [&str; 7] = ["mosaik_call", "run_script", "automations", "broadcast", "explore", "voice", "events"];
 
-/// The tool sets a client can ask for, to keep its context small: `read`, `chat`, `calls`, `full`,
-/// or a list of tool names (comma-separated).
+/// What `reply` adds to reading: answers in the chats already there, nothing else.
+const REPLY: [&str; 5] = ["send_message", "send_file", "react", "mark_read", "voice_message"];
+/// What `chat` adds to `reply`: new chats, and managing them (forward, edit, delete, block…).
+const MANAGE: [&str; 3] = ["start_chat", "manage_message", "manage_chat"];
+/// Connecting an account. The user signs in, by a code or on Mosaik's page: given with a named
+/// profile to the app on this computer (stdio), whose first step it is; never over HTTP.
+const SIGN_IN: [&str; 3] = ["login_start", "login_continue", "login_status"];
+
+/// A profile for an app on this computer: a named one can connect an account too.
+pub fn local_profile(p: &str) -> Result<Option<Vec<String>>, String> {
+    let named = matches!(p.trim(), "read" | "readonly" | "read_only" | "reply" | "chat" | "calls");
+    Ok(profile(p)?.map(|mut t| {
+        if named {
+            t.extend(SIGN_IN.map(str::to_string));
+        }
+        t
+    }))
+}
+
+/// The tool sets a client can ask for, to keep its context small: `read`, `reply`, `chat`,
+/// `calls`, `full`, or a list of tool names (comma-separated).
 pub fn profile(p: &str) -> Result<Option<Vec<String>>, String> {
-    const CHAT: [&str; 8] = ["send_message", "send_file", "react", "mark_read", "start_chat", "voice_message", "manage_message", "manage_chat"];
     let p = p.trim();
     let list: Vec<&str> = match p {
         "" | "full" | "all" => return Ok(None),
         "read" | "readonly" | "read_only" => READ_TOOLS.to_vec(),
-        "chat" => READ_TOOLS.iter().chain(CHAT.iter()).copied().collect(),
-        "calls" => READ_TOOLS.iter().chain(CHAT.iter()).chain(["call", "voice"].iter()).copied().collect(),
+        "reply" => READ_TOOLS.iter().chain(REPLY.iter()).copied().collect(),
+        "chat" => READ_TOOLS.iter().chain(REPLY.iter()).chain(MANAGE.iter()).copied().collect(),
+        "calls" => READ_TOOLS.iter().chain(REPLY.iter()).chain(MANAGE.iter()).chain(["call", "voice"].iter()).copied().collect(),
         _ => p.split(',').map(str::trim).filter(|x| !x.is_empty()).collect(),
     };
     if list.is_empty() {
-        return Err(format!("unknown tool profile {p:?}: read, chat, calls, full, or tool names"));
+        return Err(format!("unknown tool profile {p:?}: read, reply, chat, calls, full, or tool names"));
     }
     Ok(Some(list.into_iter().map(str::to_string).collect()))
 }
@@ -293,6 +312,22 @@ pub fn filter(v: &mut Value, g: &Grant) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_say_what_they_give() {
+        let reply = profile("reply").unwrap().unwrap();
+        for t in ["start_chat", "manage_chat", "manage_message", "call", "login_start"] {
+            assert!(!reply.iter().any(|x| x == t), "reply gives {t}");
+        }
+        assert!(reply.iter().any(|x| x == "send_message"));
+        // The first account can be connected from a limited app on this computer, not over HTTP.
+        for p in ["read", "reply", "chat", "calls"] {
+            assert!(local_profile(p).unwrap().unwrap().iter().any(|x| x == "login_start"), "{p}");
+            assert!(!profile(p).unwrap().unwrap().iter().any(|x| x == "login_start"), "{p}");
+        }
+        assert_eq!(local_profile("get_status").unwrap().unwrap(), ["get_status"], "a list is taken as it is");
+        assert!(local_profile("full").unwrap().is_none());
+    }
 
     #[test]
     fn audit_scope_and_owner() {

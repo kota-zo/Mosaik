@@ -7,6 +7,23 @@ use serde_json::{Value, json};
 
 use crate::i18n;
 
+/// What a shared report hides, replaced by what it stands for (doctor --share).
+static HIDE: std::sync::OnceLock<Vec<(String, &'static str)>> = std::sync::OnceLock::new();
+
+fn hidden(s: String) -> String {
+    HIDE.get().into_iter().flatten().fold(s, |s, (what, by)| s.replace(what.as_str(), by))
+}
+
+macro_rules! say {
+    ($($a:tt)*) => { println!("{}", hidden(format!($($a)*))) };
+}
+
+/// A path as a shell takes it, quoted when it needs to be.
+fn shell(s: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-~:\\".contains(c);
+    if s.chars().all(plain) { s.into() } else if cfg!(windows) { format!("\"{s}\"") } else { format!("'{}'", s.replace('\'', "'\\''")) }
+}
+
 fn text_of(r: &Value) -> Value {
     let t = r["content"][0]["text"].as_str().unwrap_or("");
     serde_json::from_str(t).unwrap_or_else(|_| json!(t))
@@ -18,29 +35,37 @@ fn line(ok: Option<bool>, what: &str, detail: &str) {
         Some(false) => "\x1b[31m✗\x1b[0m",
         None => "\x1b[33m•\x1b[0m",
     };
-    println!("  {mark} {what}{}{detail}", if detail.is_empty() { "" } else { ": " });
+    say!("  {mark} {what}{}{detail}", if detail.is_empty() { "" } else { ": " });
 }
 
 /// `tool` runs a tool here or in the mosaik-mcp that runs the engine.
-pub fn run(dir: &Path, tools_profile: &str, tool: &dyn Fn(&str, Value) -> Value) -> i32 {
+/// `share`: a report to post, without names, paths or what to paste in an app.
+pub fn run(dir: &Path, tools_profile: &str, share: bool, tool: &dyn Fn(&str, Value) -> Value) -> i32 {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "mosaik-mcp".into());
-    println!("{}\n", i18n::tf("mosaik-mcp {} — data folder {}", &[env!("CARGO_PKG_VERSION"), &dir.display().to_string()]));
+    if share {
+        let mut hide = vec![(dir.display().to_string(), "<data folder>")];
+        if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| h.to_string_lossy().to_string()).filter(|h| h.len() > 1) {
+            hide.push((h, "~"));
+        }
+        let _ = HIDE.set(hide);
+    }
+    say!("{}\n", i18n::tf("mosaik-mcp {} — data folder {}", &[env!("CARGO_PKG_VERSION"), &dir.display().to_string()]));
 
-    println!("{}", i18n::t("Accounts"));
+    say!("{}", i18n::t("Accounts"));
     let st = text_of(&tool("get_status", json!({})));
     let mut any = false;
     for net in st["connected"].as_array().into_iter().flatten() {
-        for a in net["accounts"].as_array().into_iter().flatten() {
+        for (i, a) in net["accounts"].as_array().into_iter().flatten().enumerate() {
             any = true;
             let state = a["state"].as_str().unwrap_or("?");
-            line(Some(state.eq_ignore_ascii_case("connected")), &format!("{} — {}", net["name"].as_str().unwrap_or("?"), a["name"].as_str().unwrap_or("")), &state.to_lowercase());
+            line(Some(state.eq_ignore_ascii_case("connected")), &format!("{} — {}", net["name"].as_str().unwrap_or("?"), if share { format!("{}", i + 1) } else { a["name"].as_str().unwrap_or("").to_string() }), &state.to_lowercase());
         }
     }
     if !any {
-        line(Some(false), i18n::t("no account connected"), &format!("{exe} login <network>"));
+        line(Some(false), i18n::t("no account connected"), "npx -y mosaik-mcp login");
     }
 
-    println!("\n{}", i18n::t("Plan"));
+    say!("\n{}", i18n::t("Plan"));
     let p = text_of(&tool("plan", json!({ "action": "status" })));
     let plan = p["plan"]["plan"].as_str().unwrap_or(i18n::t("unknown"));
     line(None, i18n::t("plan"), plan);
@@ -58,10 +83,11 @@ pub fn run(dir: &Path, tools_profile: &str, tool: &dyn Fn(&str, Value) -> Value)
         line(None, i18n::t("payment page waiting"), &i18n::tf("{} (mosaik-mcp upgrade opens it again)", &[p["purchase"]["plan"].as_str().unwrap_or("")]));
     }
 
-    println!("\n{}", i18n::t("Voice (calls and voice notes)"));
+    say!("\n{}", i18n::t("Voice (calls and voice notes)"));
     let calls = crate::calls::Calls::new(dir);
     match calls.installed_model() {
         Some((m, _)) => line(Some(true), i18n::t("local transcription (whisper)"), &i18n::tf("model {} installed", &[&m])),
+        None if !omnicore::can_transcribe() => line(None, i18n::t("local transcription (whisper)"), i18n::t("transcription on this computer needs Linux or Windows with an AVX2 processor (not macOS yet): use a provider instead (mosaik-mcp voice set stt gemini)")),
         None => line(None, i18n::t("local transcription (whisper)"), i18n::t("no model yet: mosaik-mcp whisper install base (60 MB)")),
     }
     let v = text_of(&tool("voice", json!({ "action": "status" })));
@@ -72,6 +98,11 @@ pub fn run(dir: &Path, tools_profile: &str, tool: &dyn Fn(&str, Value) -> Value)
             let prov = p["provider"].as_str().unwrap_or("?");
             if prov == "off" {
                 line(None, label, i18n::t("off (mosaik-mcp voice set ai <provider>)"));
+                continue;
+            }
+            // Chosen, but its model isn't here: not ready (said just above).
+            if k == "speech_to_text" && prov == "local" && calls.installed_model().is_none() {
+                line(None, label, i18n::t("local, once its model is installed"));
                 continue;
             }
             let needs_key = !matches!(prov, "local" | "system" | "ollama" | "compatible");
@@ -94,7 +125,7 @@ pub fn run(dir: &Path, tools_profile: &str, tool: &dyn Fn(&str, Value) -> Value)
     }
     line(None, i18n::t("check the keys"), "mosaik-mcp tool voice '{\"action\":\"test\"}'");
 
-    println!("\n{}", i18n::t("Background service"));
+    say!("\n{}", i18n::t("Background service"));
     let svc = crate::service::status(dir);
     let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
     match (svc.installed, svc.running) {
@@ -112,7 +143,7 @@ pub fn run(dir: &Path, tools_profile: &str, tool: &dyn Fn(&str, Value) -> Value)
         None => line(None, i18n::t("engine running in"), i18n::t("this command only")),
     }
 
-    println!("\n{}", i18n::t("Safety"));
+    say!("\n{}", i18n::t("Safety"));
     match crate::guard::paused(dir) {
         Some(why) => line(Some(false), i18n::t("stop switch"), &i18n::tf("ON — {} (mosaik-mcp resume)", &[&why])),
         None => line(Some(true), i18n::t("stop switch"), i18n::t("off (mosaik-mcp panic stops everything)")),
@@ -129,9 +160,9 @@ pub fn run(dir: &Path, tools_profile: &str, tool: &dyn Fn(&str, Value) -> Value)
             let f = |x: Option<u32>| x.filter(|v| *v > 0).map_or("-".to_string(), |v| v.to_string());
             let counts = [q.messages_per_hour, q.messages_per_day, q.calls_per_hour, q.calls_per_day, q.broadcast_per_hour, q.new_chats_per_hour, q.reactions_per_hour].map(f);
             let counts: Vec<&str> = counts.iter().map(String::as_str).collect();
-            println!("      {n:<10} {}", i18n::tf("messages {}/h {}/day · calls {}/h {}/day · broadcast {}/h · new chats {}/h · reactions {}/h", &counts));
+            say!("      {n:<10} {}", i18n::tf("messages {}/h {}/day · calls {}/h {}/day · broadcast {}/h · new chats {}/h · reactions {}/h", &counts));
         }
-        println!("      {}", i18n::t("(the others: mosaik-mcp limits)"));
+        say!("      {}", i18n::t("(the others: mosaik-mcp limits)"));
     }
     let confirm = l.confirm_mode();
     line(Some(confirm != "off"), i18n::t("asking you first (calls, broadcasts, deletions)"), match confirm {
@@ -145,15 +176,19 @@ pub fn run(dir: &Path, tools_profile: &str, tool: &dyn Fn(&str, Value) -> Value)
     let main = if dir.join("http_token").exists() || std::env::var("MOSAIK_MCP_TOKEN").is_ok() { i18n::t("created") } else { i18n::t("created at the first `http`") };
     line(None, i18n::t("HTTP access tokens"), &i18n::tf("{} named (mosaik-mcp token list); main token {}", &[&tokens.len().to_string(), main]));
 
-    println!("\n{}", i18n::t("Add it to an AI app"));
-    let data = dir.to_string_lossy();
-    println!("  Claude Code:\n    claude mcp add mosaik -- {exe} --data-dir {data} --tools chat\n");
-    let cursor = json!({ "mcpServers": { "mosaik": { "command": exe, "args": ["--data-dir", data, "--tools", "chat"] } } });
-    println!("  Cursor (~/.cursor/mcp.json), Claude Desktop (claude_desktop_config.json):\n{}\n", indent(&serde_json::to_string_pretty(&cursor).unwrap()));
-    println!("{}\n    {exe} --data-dir {data} http 127.0.0.1:8765", i18n::t("  Over HTTP (a server, ChatGPT, n8n):"));
-    println!("{}", i18n::tf("    then: {}", &["claude mcp add --transport http mosaik http://127.0.0.1:8765/mcp --header \"Authorization: Bearer <token>\""]));
-    println!("{}", i18n::t("    (the token is printed when `http` starts; give each tool its own: mosaik-mcp token create <name>)"));
-    println!("\n{}", i18n::tf("Help: {} (paste this report; it holds no secret, only your data folder's path)", &[crate::skill::SUPPORT]));
+    if share {
+        say!("\n{}", i18n::tf("Help: {} (this report names no account and no folder of yours)", &[crate::skill::SUPPORT]));
+        return 0;
+    }
+    say!("\n{}", i18n::t("Add it to an AI app"));
+    let (data, sh_exe, sh_data) = (dir.to_string_lossy(), shell(&exe), shell(&dir.to_string_lossy()));
+    say!("  Claude Code:\n    claude mcp add mosaik -- {sh_exe} --data-dir {sh_data} --tools reply\n");
+    let cursor = json!({ "mcpServers": { "mosaik": { "command": exe, "args": ["--data-dir", data, "--tools", "reply"] } } });
+    say!("  Cursor (~/.cursor/mcp.json), Claude Desktop (claude_desktop_config.json):\n{}\n", indent(&serde_json::to_string_pretty(&cursor).unwrap()));
+    say!("{}\n    {sh_exe} --data-dir {sh_data} http 127.0.0.1:8765", i18n::t("  Over HTTP (a server, ChatGPT, n8n):"));
+    say!("{}", i18n::tf("    then: {}", &["claude mcp add --transport http mosaik http://127.0.0.1:8765/mcp --header \"Authorization: Bearer <token>\""]));
+    say!("{}", i18n::t("    (the token is printed when `http` starts; give each tool its own: mosaik-mcp token create <name>)"));
+    say!("\n{}", i18n::tf("Help: {} (post the output of mosaik-mcp doctor --share: without your account names and folders)", &[crate::skill::SUPPORT]));
     0
 }
 

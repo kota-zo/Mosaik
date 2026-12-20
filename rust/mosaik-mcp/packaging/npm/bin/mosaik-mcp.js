@@ -14,7 +14,9 @@ const { spawn } = require("child_process");
 
 const { version } = require("../package.json");
 const sums = require("../checksums.json");
-const platform = `${process.platform}-${process.arch}`;
+// Windows on ARM runs x64 programs: no build of its own until there is one.
+const native = `${process.platform}-${process.arch}`;
+const platform = native === "win32-arm64" && !sums[native] ? "win32-x64" : native;
 const exe = process.platform === "win32" ? "mosaik-mcp.exe" : "mosaik-mcp";
 const base = process.env.MOSAIK_MCP_DOWNLOAD || `https://github.com/kota-zo/Mosaik/releases/download/mcp-v${version}`;
 

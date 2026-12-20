@@ -4,7 +4,7 @@
   "display_name": "Mosaik — your messaging apps",
   "version": "0.0.0",
   "description": "WhatsApp, Instagram, Messenger, Telegram, Signal, Discord: read, search, reply, voice notes, calls. Runs on your computer.",
-  "long_description": "Mosaik connects your messaging accounts on this computer (no cloud, no per-message fee) on 6 networks: WhatsApp, Instagram, Messenger, Telegram, Signal and Discord. Free: Claude reads and searches your chats and transcribes voice notes on this computer, with no limit, one account per network, plus a discovery pack (15 trial sends, 3 trial calls of 90 seconds, 10 runs over HTTP). MCP Pro (12 €/month or 120 €/year): replies, files, voice notes, reactions and everything else that sends or changes something, up to 3 accounts per network, Ghost Mode, scheduled messages. MCP Agent (25 €/month or 240 €/year): MCP Pro plus unlimited accounts, voice calls (WhatsApp, Telegram, Instagram, Messenger, Discord), automations, broadcasts, the REST API and scripts. Both: a 7-day free trial (once), Mosaik App Premium included. Read-only and limited tool profiles, a stop switch (mosaik-mcp panic) and send limits keep your accounts safe.",
+  "long_description": "Mosaik connects your messaging accounts on this computer (no cloud, no per-message fee) on 6 networks: WhatsApp, Instagram, Messenger, Telegram, Signal and Discord. Free: Claude reads and searches your chats and transcribes voice notes on this computer (Linux, Windows), with no limit, one account per network, plus a discovery pack (15 trial sends, 3 trial calls of 90 seconds, 10 runs over HTTP). MCP Pro (12 €/month or 120 €/year): replies, files, voice notes, reactions and everything else that sends or changes something, up to 3 accounts per network, Ghost Mode, scheduled messages. MCP Agent (25 €/month or 240 €/year): MCP Pro plus unlimited accounts, voice calls (WhatsApp, Telegram, Instagram, Discord), automations, broadcasts, the REST API and scripts. Both: a 7-day free trial (once), Mosaik App Premium included. Read-only and limited tool profiles, a stop switch (mosaik-mcp panic) and send limits keep your accounts safe.",
   "author": {
     "name": "Mosaik",
     "url": "https://github.com/kota-zo/Mosaik"
@@ -34,8 +34,8 @@
     "tools": {
       "type": "string",
       "title": "Tools",
-      "description": "What Claude may do: read (read and search only), chat (also reply), calls (also calls), full (everything).",
-      "default": "chat",
+      "description": "What Claude may do: read (read and search only), reply (also reply, react, send files), chat (also start chats, forward, edit, delete, block), calls (also calls), full (everything).",
+      "default": "reply",
       "required": false
     },
     "data_dir": {

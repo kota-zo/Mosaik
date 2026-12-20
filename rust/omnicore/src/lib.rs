@@ -83,6 +83,7 @@ mod wa;
 mod tg_session;
 mod tg_format;
 mod transcribe;
+pub use transcribe::supported as can_transcribe;
 mod whatsapp;
 
 pub use engine::{Engine, EngineError};

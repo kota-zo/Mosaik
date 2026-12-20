@@ -138,7 +138,9 @@ fn device_key(core: &crate::core::Core, fresh: bool) -> ed25519_dalek::SigningKe
     }
     let mut b = [0u8; 32];
     getrandom::getrandom(&mut b).expect("system randomness");
-    core.engine.set_mcp_state("remote.device_key", &b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+    if let Err(e) = core.engine.set_mcp_state("remote.device_key", &b.iter().map(|x| format!("{x:02x}")).collect::<String>()) {
+        log::warn!("remote MCP: its address couldn't be saved ({e}): another one at the next start");
+    }
     ed25519_dalek::SigningKey::from_bytes(&b)
 }
 
@@ -205,10 +207,28 @@ impl Remote {
         self.base.lock().unwrap().clone()
     }
 
-    /// Kept after each change (hashes only).
-    fn save(&self) {
-        let body = serde_json::to_string(&self.auth.lock().unwrap().saved).unwrap_or_default();
-        self.core.engine.set_mcp_state("remote.oauth", &body);
+    /// A change to the accesses, kept on disk (hashes only) before anyone is told it is done.
+    /// Not saved: an access just given is taken back (`Ok`), one taken away stays so in memory.
+    fn change<T, E>(&self, f: impl FnOnce(&mut Auth) -> Result<T, E>) -> Result<Result<T, E>, String> {
+        // Held until it is saved: an older state can't be written over a newer one.
+        let mut a = self.auth.lock().unwrap();
+        let before = a.saved.clone();
+        let out = f(&mut a);
+        if let Err(e) = save_auth(&self.core, &a) {
+            if out.is_ok() {
+                a.saved = before;
+            }
+            log::error!("remote MCP: the accesses couldn't be saved: {e}");
+            return Err(e);
+        }
+        Ok(out)
+    }
+
+    /// Takes accesses away. Not saved: still taken away in this process, and said.
+    fn revoke<T>(&self, f: impl FnOnce(&mut Auth) -> T) -> Result<T, String> {
+        let mut a = self.auth.lock().unwrap();
+        let out = f(&mut a);
+        save_auth(&self.core, &a).map(|()| out)
     }
 
     /// One request, its path relative to the public address.
@@ -240,13 +260,10 @@ impl Remote {
                     return json_response(400, &json!({"error": "invalid_client_metadata", "error_description": "send the client metadata as application/json"}));
                 }
                 let body: Value = serde_json::from_slice(&req.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default()).unwrap_or(Value::Null);
-                let r = self.auth.lock().unwrap().register(&body, now());
-                match r {
-                    Ok(v) => {
-                        self.save();
-                        json_response(201, &v)
-                    }
-                    Err((code, v)) => json_response(code, &v),
+                match self.change(|a| a.register(&body, now())) {
+                    Ok(Ok(v)) => json_response(201, &v),
+                    Ok(Err((code, v))) => json_response(code, &v),
+                    Err(_) => not_saved(),
                 }
             }
             ("GET", "/authorize") => self.authorize(&req, lang),
@@ -255,8 +272,8 @@ impl Remote {
             ("POST", "/token" | "/revoke") => {
                 let basic = basic_auth(header(&req, "authorization").as_deref());
                 let f = oauth::form(&String::from_utf8_lossy(&req.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default()));
-                let r = if path == "/token" { self.auth.lock().unwrap().token(&f, basic, now()) } else { self.auth.lock().unwrap().revoke(&f, basic, now()).map(|()| json!({})) };
-                self.save();
+                let r = if path == "/token" { self.change(|a| a.token(&f, basic, now())) } else { self.revoke(|a| a.revoke(&f, basic, now()).map(|()| json!({}))) };
+                let Ok(r) = r else { return not_saved() };
                 match r {
                     Ok(v) => json_response(200, &v),
                     Err((code, v)) => {
@@ -320,11 +337,11 @@ impl Remote {
                     .iter()
                     .map(|n| format!("<label class=\"net\"><input type=\"checkbox\" name=\"network\" value=\"{n}\"> {}</label>", esc(&network_label(n))))
                     .collect();
-                let radio = |v: &str, label: &str, checked: bool| format!("<label class=\"opt\"><input type=\"radio\" name=\"profile\" value=\"{v}\"{}> {}</label>", if checked { " checked" } else { "" }, esc(label));
+                let radio = |v: &str, checked: bool| format!("<label class=\"opt\"><input type=\"radio\" name=\"profile\" value=\"{v}\"{}> {}</label>", if checked { " checked" } else { "" }, esc(profile_label(l, v)));
                 let body = format!(
                     "<p>{ask}</p><p class=\"small\">{back} <code>{uri}</code></p>\
 <form method=\"post\" action=\"{action}\"><input type=\"hidden\" name=\"req\" value=\"{id}\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
-<h2>{what}</h2>{r1}{r2}{r3}{r4}<h2>{which}</h2><div class=\"nets\">{nets}</div>\
+<h2>{what}</h2>{profiles}<h2>{which}</h2><div class=\"nets\">{nets}</div>\
 <p class=\"note\">{note}</p><button name=\"go\" value=\"yes\">{cont}</button> <button name=\"go\" value=\"no\" class=\"secondary\">{cancel}</button></form>",
                     ask = esc(&i18n::trf(l, "{} asks to use your messaging accounts through mosaik-mcp on your computer.", &[&p.client_name])),
                     back = esc(i18n::tr(l, "It will come back to:")),
@@ -333,10 +350,7 @@ impl Remote {
                     id = p.id,
                     csrf = p.csrf,
                     what = esc(i18n::tr(l, "What may it do?")),
-                    r1 = radio("read", i18n::tr(l, "Read and search only"), true),
-                    r2 = radio("chat", i18n::tr(l, "Read and reply (messages, reactions, files, voice notes)"), false),
-                    r3 = radio("calls", i18n::tr(l, "Read, reply and call"), false),
-                    r4 = radio("full", i18n::tr(l, "Everything your plan allows (automations, broadcasts, scripts)"), false),
+                    profiles = oauth::PROFILES.iter().map(|p| radio(p, *p == "read")).collect::<String>(),
                     which = esc(i18n::tr(l, "Only these networks (none ticked: all)")),
                     note = esc(i18n::tr(l, "Nothing is granted on this page: you will confirm on your computer with a code.")),
                     cont = esc(i18n::tr(l, "Continue")),
@@ -398,6 +412,41 @@ impl Remote {
             }
             Wait::Gone(why) => page(400, l, i18n::tr(l, "This request can't go on"), &format!("<p>{}</p>", esc(&why))),
         }
+    }
+}
+
+fn save_auth(core: &crate::core::Core, a: &Auth) -> Result<(), String> {
+    core.engine.set_mcp_state("remote.oauth", &serde_json::to_string(&a.saved).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+/// Nothing was given: the state can't be written (disk full, locked database).
+fn not_saved() -> Response<Body> {
+    json_response(503, &json!({ "error": "temporarily_unavailable", "error_description": "mosaik-mcp couldn't save this on the computer: try again" }))
+}
+
+/// What an access may do, in words, for the approval in the terminal.
+pub fn access_words(c: &Choice) -> String {
+    let l = crate::i18n::lang();
+    let mut s = profile_label(l, &c.profile).to_string();
+    if !c.tools.is_empty() {
+        s.push_str(&format!(" [{}]", c.tools.join(", ")));
+    }
+    let nets = if c.networks.is_empty() { i18n::tr(l, "every network").to_string() } else { c.networks.iter().map(|n| network_label(n)).collect::<Vec<_>>().join(", ") };
+    s.push_str(&format!(" · {nets}"));
+    if !c.chats.is_empty() {
+        s.push_str(&format!(" · {}", c.chats.join(", ")));
+    }
+    s
+}
+
+/// A profile in words: the same on the page and in the terminal, all that it gives.
+fn profile_label(l: Lang, profile: &str) -> &'static str {
+    match profile {
+        "reply" => i18n::tr(l, "Read and reply (messages, reactions, files, voice notes)"),
+        "chat" => i18n::tr(l, "Read, reply and manage chats (start, forward, edit, delete, block)"),
+        "calls" => i18n::tr(l, "Read, reply, manage chats and call"),
+        "full" => i18n::tr(l, "Everything your plan allows (automations, broadcasts, scripts)"),
+        _ => i18n::tr(l, "Read and search only"),
     }
 }
 
@@ -776,13 +825,14 @@ pub fn spawn(rt: &tokio::runtime::Runtime, dir: PathBuf, server: Server) {
                         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
                         let (r, w2, d) = (remote.clone(), w.clone(), dir.clone());
                         let key = device_key(&core, std::mem::take(&mut fresh_key));
-                        let licence = core.engine.mcp_licence_token();
+                        let c = core.clone();
                         let task = tokio::spawn(async move {
                             let mut wait = 2u64;
                             loop {
                                 let started = std::time::Instant::now();
                                 let res = match &w2 {
-                                    Want::Relay(url) => relay(r.clone(), url.clone(), key.clone(), licence.clone(), stop_rx.clone()).await,
+                                    // The licence as it is now: renewed since, the old one is refused.
+                                    Want::Relay(url) => relay(r.clone(), url.clone(), key.clone(), c.engine.mcp_licence_token(), stop_rx.clone()).await,
                                     Want::Tunnel(url, port) => tunnel(r.clone(), url.clone(), *port, stop_rx.clone()).await,
                                     Want::Off(_) => return,
                                 };
@@ -816,21 +866,22 @@ pub fn control(args: &Value, core: Option<Arc<crate::core::Core>>) -> Value {
     let action = args["action"].as_str().unwrap_or("");
     // Clients and revocations work on the stored accesses even when the remote MCP is off.
     let with_auth = |f: &dyn Fn(&mut Auth) -> Value| -> Value {
+        let failed = |e: String| json!({ "error": format!("{} ({e})", i18n::t("This couldn't be saved on this computer, so it isn't done for good: try again. To close the remote address at once: mosaik-mcp remote off")) });
         if let Some(r) = &active {
-            let v = f(&mut r.auth.lock().unwrap());
-            r.save();
-            return v;
+            return r.revoke(f).unwrap_or_else(failed);
         }
         let Some(core) = &core else { return json!({ "error": "the engine isn't running here" }) };
         let saved = core.engine.mcp_state("remote.oauth").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let base = state_base(&state(&core.dir));
         let mut a = Auth::new(saved, &base);
         let v = f(&mut a);
-        core.engine.set_mcp_state("remote.oauth", &serde_json::to_string(&a.saved).unwrap_or_default());
-        v
+        save_auth(core, &a).map(|()| v).unwrap_or_else(failed)
     };
     match action {
-        "clients" => with_auth(&|a| a.list(now())),
+        "clients" => match &active {
+            Some(r) => r.auth.lock().unwrap().list(now()),
+            None => with_auth(&|a| a.list(now())),
+        },
         "revoke" => {
             let who = args["client"].as_str().unwrap_or("").to_string();
             with_auth(&|a| json!({ "revoked": a.revoke_client(&who, now()) }))
@@ -839,7 +890,7 @@ pub fn control(args: &Value, core: Option<Arc<crate::core::Core>>) -> Value {
             let Some(r) = active else { return json!({ "error": "not_running" }) };
             let mut a = r.auth.lock().unwrap();
             if action == "waiting" {
-                let list: Vec<Value> = a.waiting(now()).iter().map(|p| json!({ "code": p.code6, "client": p.client_name, "redirect_uri": p.redirect_uri, "access": p.choice.as_ref().map(Choice::describe), "choice": p.choice })).collect();
+                let list: Vec<Value> = a.waiting(now()).iter().map(|p| json!({ "code": p.code6, "client": p.client_name, "redirect_uri": p.redirect_uri, "access": p.choice.as_ref().map(access_words), "choice": p.choice })).collect();
                 return json!({ "waiting": list });
             }
             let narrower = serde_json::from_value::<Choice>(args["choice"].clone()).ok().filter(|c| !c.profile.is_empty());

@@ -265,7 +265,7 @@ Usage:
   mosaik-mcp daemon install | uninstall | status   start it with the computer (a background service)
   mosaik-mcp remote on | off | status | clients | revoke | approve   the remote MCP: ChatGPT, Claude on the web and phone (MCP Pro)
   mosaik-mcp setup [--yes]           set it up (simple or advanced): adds it to your AI apps, connects a network
-  mosaik-mcp doctor                  check everything (accounts, voices, plan, trials left, limits) and print client configs
+  mosaik-mcp doctor [--share]        check everything (accounts, voices, plan, trials left, limits) and print client configs
   mosaik-mcp upgrade [pro|agent] [monthly|yearly]   MCP Pro or MCP Agent (7 days free): pay on Stripe's page,
                                      the plan activates here automatically
   mosaik-mcp account                 your subscription: plan, renewal, price, cancellation, devices, and the licence key
@@ -300,14 +300,14 @@ Usage:
 
 Options:
   --no-limits        no send limits for this run
-  --tools <profile>  the tools the AI gets, to keep its context small: read, chat, calls, full (default),
+  --tools <profile>  the tools the AI gets, to keep its context small: read, reply, chat, calls, full (default),
                      or tool names (a,b,c); also MOSAIK_MCP_TOOLS, or /mcp?tools=… over HTTP
   --data-dir <dir>   where the engine keeps its data (default: your data folder / mosaik-mcp; or MOSAIK_MCP_DATA)
   --experimental     also Snapchat, TikTok, LinkedIn, RCS and SMS (beta, off by default; or MOSAIK_MCP_EXPERIMENTAL=1)
 
 Language: the system's language (English, French, German, Spanish, Italian, Portuguese); MOSAIK_MCP_LANG=en to choose.
 Add it to Claude Code:  claude mcp add mosaik -- mosaik-mcp
-More: https://github.com/kota-zo/Mosaik · Help: https://discord.gg/Nzz67Vp6ZQ (paste the report from mosaik-mcp doctor)",
+More: https://github.com/kota-zo/Mosaik · Help: https://discord.gg/Nzz67Vp6ZQ (paste the report from mosaik-mcp doctor --share)",
     // fr
     "mosaik-mcp : vos WhatsApp, Instagram, Messenger, Telegram, Signal et Discord pour les agents IA.
 
@@ -325,7 +325,7 @@ Utilisation :
   mosaik-mcp daemon install | uninstall | status   le démarrer avec l'ordinateur (un service en arrière-plan)
   mosaik-mcp remote on | off | status | clients | revoke | approve   le MCP à distance : ChatGPT, Claude sur le web et le téléphone (MCP Pro)
   mosaik-mcp setup [--yes]           l'installer (simple ou avancé) : l'ajoute à vos applis d'IA, connecte un réseau
-  mosaik-mcp doctor                  tout vérifier (comptes, voix, offre, essais restants, limites) et afficher les configs des clients
+  mosaik-mcp doctor [--share]        tout vérifier (comptes, voix, offre, essais restants, limites) et afficher les configs des clients
   mosaik-mcp upgrade [pro|agent] [monthly|yearly]   MCP Pro ou MCP Agent (7 jours gratuits) : paiement sur la page de Stripe,
                                      l'offre s'active ici d'elle-même
   mosaik-mcp account                 votre abonnement : offre, renouvellement, prix, résiliation, appareils, et la clé de licence
@@ -360,14 +360,14 @@ Utilisation :
 
 Options :
   --no-limits        aucune limite d'envoi pour cette exécution
-  --tools <profile>  les outils donnés à l'IA, pour garder son contexte léger : read, chat, calls, full (par défaut),
+  --tools <profile>  les outils donnés à l'IA, pour garder son contexte léger : read, reply, chat, calls, full (par défaut),
                      ou des noms d'outils (a,b,c) ; aussi MOSAIK_MCP_TOOLS, ou /mcp?tools=… en HTTP
   --data-dir <dir>   où le moteur garde ses données (par défaut : votre dossier de données / mosaik-mcp ; ou MOSAIK_MCP_DATA)
   --experimental     aussi Snapchat, TikTok, LinkedIn, RCS et SMS (bêta, désactivés par défaut ; ou MOSAIK_MCP_EXPERIMENTAL=1)
 
 Langue : celle du système (anglais, français, allemand, espagnol, italien, portugais) ; MOSAIK_MCP_LANG=fr pour la choisir.
 L'ajouter à Claude Code :  claude mcp add mosaik -- mosaik-mcp
-Plus : https://github.com/kota-zo/Mosaik · Aide : https://discord.gg/Nzz67Vp6ZQ (collez le rapport de mosaik-mcp doctor)",
+Plus : https://github.com/kota-zo/Mosaik · Aide : https://discord.gg/Nzz67Vp6ZQ (collez le rapport de mosaik-mcp doctor --share)",
     // de
     "mosaik-mcp: dein WhatsApp, Instagram, Messenger, Telegram, Signal und Discord für KI-Agenten.
 
@@ -385,7 +385,7 @@ Verwendung:
   mosaik-mcp daemon install | uninstall | status   mit dem Computer starten (ein Hintergrunddienst)
   mosaik-mcp remote on | off | status | clients | revoke | approve   das Remote-MCP: ChatGPT, Claude im Web und auf dem Handy (MCP Pro)
   mosaik-mcp setup [--yes]           einrichten (einfach oder erweitert): fügt es deinen KI-Apps hinzu, verbindet ein Netzwerk
-  mosaik-mcp doctor                  alles prüfen (Konten, Stimmen, Tarif, verbleibende Tests, Limits) und Client-Konfigurationen ausgeben
+  mosaik-mcp doctor [--share]        alles prüfen (Konten, Stimmen, Tarif, verbleibende Tests, Limits) und Client-Konfigurationen ausgeben
   mosaik-mcp upgrade [pro|agent] [monthly|yearly]   MCP Pro oder MCP Agent (7 Tage gratis): Zahlung auf der Stripe-Seite,
                                      der Tarif wird hier automatisch aktiviert
   mosaik-mcp account                 dein Abo: Tarif, Verlängerung, Preis, Kündigung, Geräte und der Lizenzschlüssel
@@ -420,14 +420,14 @@ Verwendung:
 
 Optionen:
   --no-limits        keine Sendelimits für diesen Lauf
-  --tools <profile>  die Werkzeuge der KI, damit ihr Kontext klein bleibt: read, chat, calls, full (Standard),
+  --tools <profile>  die Werkzeuge der KI, damit ihr Kontext klein bleibt: read, reply, chat, calls, full (Standard),
                      oder Werkzeugnamen (a,b,c); auch MOSAIK_MCP_TOOLS, oder /mcp?tools=… über HTTP
   --data-dir <dir>   wo die Engine ihre Daten ablegt (Standard: dein Datenordner / mosaik-mcp; oder MOSAIK_MCP_DATA)
   --experimental     auch Snapchat, TikTok, LinkedIn, RCS und SMS (Beta, standardmäßig aus; oder MOSAIK_MCP_EXPERIMENTAL=1)
 
 Sprache: die des Systems (Englisch, Französisch, Deutsch, Spanisch, Italienisch, Portugiesisch); MOSAIK_MCP_LANG=de zum Wählen.
 Zu Claude Code hinzufügen:  claude mcp add mosaik -- mosaik-mcp
-Mehr: https://github.com/kota-zo/Mosaik · Hilfe: https://discord.gg/Nzz67Vp6ZQ (füge den Bericht von mosaik-mcp doctor ein)",
+Mehr: https://github.com/kota-zo/Mosaik · Hilfe: https://discord.gg/Nzz67Vp6ZQ (füge den Bericht von mosaik-mcp doctor --share ein)",
     // es
     "mosaik-mcp: tu WhatsApp, Instagram, Messenger, Telegram, Signal y Discord para agentes de IA.
 
@@ -445,7 +445,7 @@ Uso:
   mosaik-mcp daemon install | uninstall | status   iniciarlo con el ordenador (un servicio en segundo plano)
   mosaik-mcp remote on | off | status | clients | revoke | approve   el MCP remoto: ChatGPT, Claude en la web y el móvil (MCP Pro)
   mosaik-mcp setup [--yes]           configurarlo (simple o avanzado): lo añade a tus apps de IA, conecta una red
-  mosaik-mcp doctor                  comprobarlo todo (cuentas, voces, plan, pruebas restantes, límites) y mostrar las configs de clientes
+  mosaik-mcp doctor [--share]        comprobarlo todo (cuentas, voces, plan, pruebas restantes, límites) y mostrar las configs de clientes
   mosaik-mcp upgrade [pro|agent] [monthly|yearly]   MCP Pro o MCP Agent (7 días gratis): pago en la página de Stripe,
                                      el plan se activa aquí automáticamente
   mosaik-mcp account                 tu suscripción: plan, renovación, precio, cancelación, dispositivos y la clave de licencia
@@ -480,14 +480,14 @@ Uso:
 
 Opciones:
   --no-limits        sin límites de envío en esta ejecución
-  --tools <profile>  las herramientas que recibe la IA, para mantener su contexto pequeño: read, chat, calls, full (por defecto),
+  --tools <profile>  las herramientas que recibe la IA, para mantener su contexto pequeño: read, reply, chat, calls, full (por defecto),
                      o nombres de herramientas (a,b,c); también MOSAIK_MCP_TOOLS, o /mcp?tools=… por HTTP
   --data-dir <dir>   dónde guarda el motor sus datos (por defecto: tu carpeta de datos / mosaik-mcp; o MOSAIK_MCP_DATA)
   --experimental     también Snapchat, TikTok, LinkedIn, RCS y SMS (beta, desactivados por defecto; o MOSAIK_MCP_EXPERIMENTAL=1)
 
 Idioma: el del sistema (inglés, francés, alemán, español, italiano, portugués); MOSAIK_MCP_LANG=es para elegirlo.
 Añadirlo a Claude Code:  claude mcp add mosaik -- mosaik-mcp
-Más: https://github.com/kota-zo/Mosaik · Ayuda: https://discord.gg/Nzz67Vp6ZQ (pega el informe de mosaik-mcp doctor)",
+Más: https://github.com/kota-zo/Mosaik · Ayuda: https://discord.gg/Nzz67Vp6ZQ (pega el informe de mosaik-mcp doctor --share)",
     // it
     "mosaik-mcp: il tuo WhatsApp, Instagram, Messenger, Telegram, Signal e Discord per gli agenti IA.
 
@@ -505,7 +505,7 @@ Uso:
   mosaik-mcp daemon install | uninstall | status   avviarlo con il computer (un servizio in background)
   mosaik-mcp remote on | off | status | clients | revoke | approve   l'MCP remoto: ChatGPT, Claude sul web e sul telefono (MCP Pro)
   mosaik-mcp setup [--yes]           configurarlo (semplice o avanzato): lo aggiunge alle tue app di IA, collega una rete
-  mosaik-mcp doctor                  controllare tutto (account, voci, piano, prove rimaste, limiti) e stampare le config dei client
+  mosaik-mcp doctor [--share]        controllare tutto (account, voci, piano, prove rimaste, limiti) e stampare le config dei client
   mosaik-mcp upgrade [pro|agent] [monthly|yearly]   MCP Pro o MCP Agent (7 giorni gratis): pagamento sulla pagina di Stripe,
                                      il piano si attiva qui automaticamente
   mosaik-mcp account                 il tuo abbonamento: piano, rinnovo, prezzo, disdetta, dispositivi e la chiave di licenza
@@ -540,14 +540,14 @@ Uso:
 
 Opzioni:
   --no-limits        nessun limite di invio per questa esecuzione
-  --tools <profile>  gli strumenti dati all'IA, per tenere piccolo il suo contesto: read, chat, calls, full (predefinito),
+  --tools <profile>  gli strumenti dati all'IA, per tenere piccolo il suo contesto: read, reply, chat, calls, full (predefinito),
                      o nomi di strumenti (a,b,c); anche MOSAIK_MCP_TOOLS, o /mcp?tools=… via HTTP
   --data-dir <dir>   dove il motore tiene i suoi dati (predefinito: la tua cartella dati / mosaik-mcp; o MOSAIK_MCP_DATA)
   --experimental     anche Snapchat, TikTok, LinkedIn, RCS e SMS (beta, disattivati per impostazione predefinita; o MOSAIK_MCP_EXPERIMENTAL=1)
 
 Lingua: quella del sistema (inglese, francese, tedesco, spagnolo, italiano, portoghese); MOSAIK_MCP_LANG=it per sceglierla.
 Aggiungerlo a Claude Code:  claude mcp add mosaik -- mosaik-mcp
-Altro: https://github.com/kota-zo/Mosaik · Aiuto: https://discord.gg/Nzz67Vp6ZQ (incolla il rapporto di mosaik-mcp doctor)",
+Altro: https://github.com/kota-zo/Mosaik · Aiuto: https://discord.gg/Nzz67Vp6ZQ (incolla il rapporto di mosaik-mcp doctor --share)",
     // pt
     "mosaik-mcp: seu WhatsApp, Instagram, Messenger, Telegram, Signal e Discord para agentes de IA.
 
@@ -565,7 +565,7 @@ Uso:
   mosaik-mcp daemon install | uninstall | status   iniciá-lo com o computador (um serviço em segundo plano)
   mosaik-mcp remote on | off | status | clients | revoke | approve   o MCP remoto: ChatGPT, Claude na web e no celular (MCP Pro)
   mosaik-mcp setup [--yes]           configurar (simples ou avançado): adiciona aos seus apps de IA, conecta uma rede
-  mosaik-mcp doctor                  verificar tudo (contas, vozes, plano, testes restantes, limites) e mostrar as configs dos clientes
+  mosaik-mcp doctor [--share]        verificar tudo (contas, vozes, plano, testes restantes, limites) e mostrar as configs dos clientes
   mosaik-mcp upgrade [pro|agent] [monthly|yearly]   MCP Pro ou MCP Agent (7 dias grátis): pagamento na página do Stripe,
                                      o plano é ativado aqui automaticamente
   mosaik-mcp account                 sua assinatura: plano, renovação, preço, cancelamento, dispositivos e a chave de licença
@@ -600,14 +600,14 @@ Uso:
 
 Opções:
   --no-limits        sem limites de envio nesta execução
-  --tools <profile>  as ferramentas que a IA recebe, para manter o contexto dela pequeno: read, chat, calls, full (padrão),
+  --tools <profile>  as ferramentas que a IA recebe, para manter o contexto dela pequeno: read, reply, chat, calls, full (padrão),
                      ou nomes de ferramentas (a,b,c); também MOSAIK_MCP_TOOLS, ou /mcp?tools=… via HTTP
   --data-dir <dir>   onde o motor guarda os dados (padrão: sua pasta de dados / mosaik-mcp; ou MOSAIK_MCP_DATA)
   --experimental     também Snapchat, TikTok, LinkedIn, RCS e SMS (beta, desativados por padrão; ou MOSAIK_MCP_EXPERIMENTAL=1)
 
 Idioma: o do sistema (inglês, francês, alemão, espanhol, italiano, português); MOSAIK_MCP_LANG=pt para escolher.
 Adicionar ao Claude Code:  claude mcp add mosaik -- mosaik-mcp
-Mais: https://github.com/kota-zo/Mosaik · Ajuda: https://discord.gg/Nzz67Vp6ZQ (cole o relatório do mosaik-mcp doctor)",
+Mais: https://github.com/kota-zo/Mosaik · Ajuda: https://discord.gg/Nzz67Vp6ZQ (cole o relatório do mosaik-mcp doctor --share)",
 ];
 
 /// English, then fr, de, es, it, pt. Short words first (units, yes), then by command.
@@ -626,14 +626,14 @@ const TABLE: &[(&str, [&str; 5])] = &[
 
     // main.rs: options and commands
     ("--data-dir needs a folder.", ["--data-dir attend un dossier.", "--data-dir braucht einen Ordner.", "--data-dir necesita una carpeta.", "--data-dir richiede una cartella.", "--data-dir precisa de uma pasta."]),
-    ("--tools needs a profile (read, chat, calls, full) or tool names.", ["--tools attend un profil (read, chat, calls, full) ou des noms d'outils.", "--tools braucht ein Profil (read, chat, calls, full) oder Werkzeugnamen.", "--tools necesita un perfil (read, chat, calls, full) o nombres de herramientas.", "--tools richiede un profilo (read, chat, calls, full) o nomi di strumenti.", "--tools precisa de um perfil (read, chat, calls, full) ou nomes de ferramentas."]),
+    ("--tools needs a profile (read, reply, chat, calls, full) or tool names.", ["--tools attend un profil (read, reply, chat, calls, full) ou des noms d'outils.", "--tools braucht ein Profil (read, reply, chat, calls, full) oder Werkzeugnamen.", "--tools necesita un perfil (read, reply, chat, calls, full) o nombres de herramientas.", "--tools vuole un profilo (read, reply, chat, calls, full) o nomi di strumenti.", "--tools precisa de um perfil (read, reply, chat, calls, full) ou de nomes de ferramentas."]),
     ("Stopped: nothing will be sent (messages, calls, automations, broadcasts, scheduled messages), and any call the AI is on hangs up within a second. `mosaik-mcp resume` turns sending back on.",
      ["Arrêté : plus rien ne sera envoyé (messages, appels, automatisations, diffusions, messages programmés), et tout appel en cours de l'IA raccroche en moins d'une seconde. `mosaik-mcp resume` réactive les envois.",
       "Gestoppt: Es wird nichts mehr gesendet (Nachrichten, Anrufe, Automationen, Broadcasts, geplante Nachrichten), und jeder laufende Anruf der KI wird innerhalb einer Sekunde beendet. `mosaik-mcp resume` schaltet das Senden wieder ein.",
       "Detenido: ya no se enviará nada (mensajes, llamadas, automatizaciones, difusiones, mensajes programados), y cualquier llamada en curso de la IA se corta en menos de un segundo. `mosaik-mcp resume` reactiva los envíos.",
       "Fermato: non verrà più inviato nulla (messaggi, chiamate, automazioni, broadcast, messaggi programmati) e ogni chiamata in corso dell'IA viene chiusa entro un secondo. `mosaik-mcp resume` riattiva gli invii.",
       "Parado: nada mais será enviado (mensagens, chamadas, automações, transmissões, mensagens agendadas), e qualquer chamada em andamento da IA é encerrada em menos de um segundo. `mosaik-mcp resume` reativa os envios."]),
-    ("Sending is back on.", ["Les envois sont réactivés.", "Das Senden ist wieder eingeschaltet.", "Los envíos están reactivados.", "Gli invii sono di nuovo attivi.", "Os envios foram reativados."]),
+    ("Sending is back on. Scheduled messages missed by more than 10 minutes meanwhile aren't sent: ask your AI for the missed ones.", ["Les envois sont réactivés. Les messages programmés en retard de plus de 10 minutes ne partent pas : demandez à votre IA ceux qui ont été manqués.", "Das Senden ist wieder eingeschaltet. Geplante Nachrichten mit mehr als 10 Minuten Verspätung werden nicht gesendet: Frag deine KI nach den verpassten.", "Los envíos están reactivados. Los mensajes programados con más de 10 minutos de retraso no se envían: pide a tu IA los que se perdieron.", "Gli invii sono di nuovo attivi. I messaggi programmati in ritardo di oltre 10 minuti non partono: chiedi alla tua IA quelli mancati.", "Os envios foram reativados. As mensagens agendadas com mais de 10 minutos de atraso não são enviadas: peça à sua IA as que foram perdidas."]),
     ("Nothing was stopped.", ["Rien n'était arrêté.", "Es war nichts gestoppt.", "No había nada detenido.", "Nulla era stato fermato.", "Nada tinha sido interrompido."]),
     ("Unknown command {}.", ["Commande inconnue {}.", "Unbekannter Befehl {}.", "Comando desconocido {}.", "Comando sconosciuto {}.", "Comando desconhecido {}."]),
     ("The arguments must be a JSON object: {}", ["Les arguments doivent être un objet JSON : {}", "Die Argumente müssen ein JSON-Objekt sein: {}", "Los argumentos deben ser un objeto JSON: {}", "Gli argomenti devono essere un oggetto JSON: {}", "Os argumentos devem ser um objeto JSON: {}"]),
@@ -788,6 +788,16 @@ const TABLE: &[(&str, [&str; 5])] = &[
     ("good defaults, 1 minute", ["bons réglages par défaut, 1 minute", "gute Standardwerte, 1 Minute", "buenos valores por defecto, 1 minuto", "buone impostazioni predefinite, 1 minuto", "bons padrões, 1 minuto"]),
     ("choose everything", ["tout choisir", "alles selbst wählen", "elegirlo todo", "scegliere tutto", "escolher tudo"]),
     ("What can the AI do?", ["Que peut faire l'IA ?", "Was darf die KI tun?", "¿Qué puede hacer la IA?", "Cosa può fare l'IA?", "O que a IA pode fazer?"]),
+    ("also start chats and manage them (forward, edit, delete, block)", ["aussi ouvrir des conversations et les gérer (transférer, modifier, supprimer, bloquer)", "auch Chats beginnen und verwalten (weiterleiten, bearbeiten, löschen, blockieren)", "también iniciar chats y gestionarlos (reenviar, editar, borrar, bloquear)", "anche avviare chat e gestirle (inoltrare, modificare, eliminare, bloccare)", "também iniciar conversas e gerenciá-las (encaminhar, editar, apagar, bloquear)"]),
+    ("Read, reply and manage chats (start, forward, edit, delete, block)", ["Lire, répondre et gérer les conversations (ouvrir, transférer, modifier, supprimer, bloquer)", "Lesen, antworten und Chats verwalten (beginnen, weiterleiten, bearbeiten, löschen, blockieren)", "Leer, responder y gestionar chats (iniciar, reenviar, editar, borrar, bloquear)", "Leggere, rispondere e gestire le chat (avviare, inoltrare, modificare, eliminare, bloccare)", "Ler, responder e gerenciar conversas (iniciar, encaminhar, editar, apagar, bloquear)"]),
+    ("every network", ["tous les réseaux", "alle Netzwerke", "todas las redes", "tutte le reti", "todas as redes"]),
+    ("  {}: its entry has settings of its own: left as it is", ["  {} : son entrée a ses propres réglages : laissée telle quelle", "  {}: Der Eintrag hat eigene Einstellungen: unverändert gelassen", "  {}: su entrada tiene ajustes propios: se deja como está", "  {}: la sua voce ha impostazioni proprie: lasciata com'è", "  {}: a entrada tem configurações próprias: deixada como está"]),
+    ("  {}: keeps its tools ({})", ["  {} : garde ses outils ({})", "  {}: behält seine Werkzeuge ({})", "  {}: conserva sus herramientas ({})", "  {}: mantiene i suoi strumenti ({})", "  {}: mantém suas ferramentas ({})"]),
+    ("This couldn't be saved on this computer, so it isn't done for good: try again. To close the remote address at once: mosaik-mcp remote off", ["Impossible de l'enregistrer sur cet ordinateur, ce n'est donc pas définitif : réessayez. Pour fermer tout de suite l'adresse distante : mosaik-mcp remote off", "Das konnte auf diesem Computer nicht gespeichert werden und gilt daher nicht dauerhaft: Versuch es noch einmal. Um die Remote-Adresse sofort zu schließen: mosaik-mcp remote off", "No se pudo guardar en este ordenador, así que no es definitivo: inténtalo de nuevo. Para cerrar ya la dirección remota: mosaik-mcp remote off", "Non è stato possibile salvarlo su questo computer, quindi non è definitivo: riprova. Per chiudere subito l'indirizzo remoto: mosaik-mcp remote off", "Não foi possível salvar neste computador, então não é definitivo: tente de novo. Para fechar já o endereço remoto: mosaik-mcp remote off"]),
+    ("This is the MCP server: an AI app starts it and talks to it. To set it up: mosaik-mcp setup · to check it: mosaik-mcp doctor · everything else: mosaik-mcp help", ["Ceci est le serveur MCP : une appli d'IA le lance et lui parle. Pour l'installer : mosaik-mcp setup · pour le vérifier : mosaik-mcp doctor · tout le reste : mosaik-mcp help", "Das ist der MCP-Server: Eine KI-App startet ihn und spricht mit ihm. Einrichten: mosaik-mcp setup · prüfen: mosaik-mcp doctor · alles andere: mosaik-mcp help", "Este es el servidor MCP: una app de IA lo inicia y habla con él. Para configurarlo: mosaik-mcp setup · para comprobarlo: mosaik-mcp doctor · todo lo demás: mosaik-mcp help", "Questo è il server MCP: un'app di IA lo avvia e gli parla. Per configurarlo: mosaik-mcp setup · per controllarlo: mosaik-mcp doctor · tutto il resto: mosaik-mcp help", "Este é o servidor MCP: um app de IA o inicia e fala com ele. Para configurar: mosaik-mcp setup · para verificar: mosaik-mcp doctor · todo o resto: mosaik-mcp help"]),
+    ("transcription on this computer needs Linux or Windows with an AVX2 processor (not macOS yet): use a provider instead (mosaik-mcp voice set stt gemini)", ["la transcription sur cet ordinateur demande Linux ou Windows avec un processeur AVX2 (pas encore macOS) : utilisez un fournisseur (mosaik-mcp voice set stt gemini)", "Transkription auf diesem Computer braucht Linux oder Windows mit AVX2-Prozessor (noch nicht macOS): Nimm einen Anbieter (mosaik-mcp voice set stt gemini)", "la transcripción en este ordenador necesita Linux o Windows con un procesador AVX2 (macOS aún no): usa un proveedor (mosaik-mcp voice set stt gemini)", "la trascrizione su questo computer richiede Linux o Windows con un processore AVX2 (non ancora macOS): usa un fornitore (mosaik-mcp voice set stt gemini)", "a transcrição neste computador precisa de Linux ou Windows com processador AVX2 (macOS ainda não): use um provedor (mosaik-mcp voice set stt gemini)"]),
+    ("local, once its model is installed", ["local, une fois son modèle installé", "lokal, sobald das Modell installiert ist", "local, cuando su modelo esté instalado", "locale, una volta installato il modello", "local, quando o modelo estiver instalado"]),
+    ("Help: {} (this report names no account and no folder of yours)", ["Aide : {} (ce rapport ne nomme aucun de vos comptes ni dossiers)", "Hilfe: {} (dieser Bericht nennt keines deiner Konten und keinen deiner Ordner)", "Ayuda: {} (este informe no nombra ninguna cuenta ni carpeta tuya)", "Aiuto: {} (questo rapporto non nomina alcun tuo account né cartella)", "Ajuda: {} (este relatório não cita nenhuma conta nem pasta sua)"]),
     ("read and search only", ["lire et chercher seulement", "nur lesen und suchen", "solo leer y buscar", "solo leggere e cercare", "só ler e buscar"]),
     ("also reply, react, send files and voice notes", ["aussi répondre, réagir, envoyer des fichiers et des messages vocaux", "auch antworten, reagieren, Dateien und Sprachnachrichten senden", "también responder, reaccionar, enviar archivos y notas de voz", "anche rispondere, reagire, inviare file e messaggi vocali", "também responder, reagir, enviar arquivos e mensagens de voz"]),
     ("also place and answer calls", ["aussi passer et prendre des appels", "auch Anrufe tätigen und annehmen", "también hacer y contestar llamadas", "anche fare e ricevere chiamate", "também fazer e atender chamadas"]),
@@ -924,7 +934,7 @@ const TABLE: &[(&str, [&str; 5])] = &[
     ("  Over HTTP (a server, ChatGPT, n8n):", ["  En HTTP (un serveur, ChatGPT, n8n) :", "  Über HTTP (ein Server, ChatGPT, n8n):", "  Por HTTP (un servidor, ChatGPT, n8n):", "  Via HTTP (un server, ChatGPT, n8n):", "  Via HTTP (um servidor, ChatGPT, n8n):"]),
     ("    then: {}", ["    puis : {}", "    dann: {}", "    después: {}", "    poi: {}", "    depois: {}"]),
     ("    (the token is printed when `http` starts; give each tool its own: mosaik-mcp token create <name>)", ["    (le jeton s'affiche au démarrage de `http` ; donnez à chaque outil le sien : mosaik-mcp token create <name>)", "    (das Token wird beim Start von `http` angezeigt; gib jedem Werkzeug sein eigenes: mosaik-mcp token create <name>)", "    (el token se muestra al iniciar `http`; da a cada herramienta el suyo: mosaik-mcp token create <name>)", "    (il token viene mostrato all'avvio di `http`; dai a ogni strumento il suo: mosaik-mcp token create <name>)", "    (o token aparece quando `http` inicia; dê a cada ferramenta o seu: mosaik-mcp token create <name>)"]),
-    ("Help: {} (paste this report; it holds no secret, only your data folder's path)", ["Aide : {} (collez ce rapport ; il ne contient aucun secret, seulement le chemin de votre dossier de données)", "Hilfe: {} (füge diesen Bericht ein; er enthält kein Geheimnis, nur den Pfad deines Datenordners)", "Ayuda: {} (pega este informe; no contiene ningún secreto, solo la ruta de tu carpeta de datos)", "Aiuto: {} (incolla questo rapporto; non contiene segreti, solo il percorso della tua cartella dati)", "Ajuda: {} (cole este relatório; ele não contém nenhum segredo, só o caminho da sua pasta de dados)"]),
+    ("Help: {} (post the output of mosaik-mcp doctor --share: without your account names and folders)", ["Aide : {} (publiez le résultat de mosaik-mcp doctor --share : sans les noms de vos comptes ni vos dossiers)", "Hilfe: {} (poste die Ausgabe von mosaik-mcp doctor --share: ohne deine Kontonamen und Ordner)", "Ayuda: {} (publica el resultado de mosaik-mcp doctor --share: sin los nombres de tus cuentas ni tus carpetas)", "Aiuto: {} (pubblica il risultato di mosaik-mcp doctor --share: senza i nomi dei tuoi account né le cartelle)", "Ajuda: {} (publique o resultado de mosaik-mcp doctor --share: sem os nomes das suas contas nem pastas)"]),
 
     // account.rs: the rows
     ("MCP plan", ["Offre MCP", "MCP-Tarif", "Plan MCP", "Piano MCP", "Plano MCP"]),
@@ -1122,8 +1132,8 @@ const TABLE: &[(&str, [&str; 5])] = &[
      ["MCP à distance : désactivé (mosaik-mcp remote on, ou remote tunnel <https URL>).", "Remote-MCP: aus (mosaik-mcp remote on, oder remote tunnel <https URL>).", "MCP remoto: desactivado (mosaik-mcp remote on, o remote tunnel <https URL>).", "MCP remoto: disattivato (mosaik-mcp remote on, o remote tunnel <https URL>).", "MCP remoto: desativado (mosaik-mcp remote on, ou remote tunnel <https URL>)."]),
     ("Mosaik's relay",
      ["le relais de Mosaik", "das Relay von Mosaik", "el relé de Mosaik", "il relay di Mosaik", "o relay do Mosaik"]),
-    ("  ChatGPT: Settings → Apps & Connectors → Create (developer mode). Claude: Settings → Connectors → Add custom connector.",
-     ["  ChatGPT : Settings → Apps & Connectors → Create (mode développeur). Claude : Settings → Connectors → Add custom connector.", "  ChatGPT: Settings → Apps & Connectors → Create (Entwicklermodus). Claude: Settings → Connectors → Add custom connector.", "  ChatGPT: Settings → Apps & Connectors → Create (modo desarrollador). Claude: Settings → Connectors → Add custom connector.", "  ChatGPT: Settings → Apps & Connectors → Create (modalità sviluppatore). Claude: Settings → Connectors → Add custom connector.", "  ChatGPT: Settings → Apps & Connectors → Create (modo desenvolvedor). Claude: Settings → Connectors → Add custom connector."]),
+    ("  ChatGPT: Plugins → + → Add custom MCP server. Claude: Customize → Connectors → + Add → Add custom connector.",
+     ["  ChatGPT : Plugins → + → Add custom MCP server. Claude : Customize → Connectors → + Add → Add custom connector.", "  ChatGPT: Plugins → + → Add custom MCP server. Claude: Customize → Connectors → + Add → Add custom connector.", "  ChatGPT: Plugins → + → Add custom MCP server. Claude: Customize → Connectors → + Add → Add custom connector.", "  ChatGPT: Plugins → + → Add custom MCP server. Claude: Customize → Connectors → + Add → Add custom connector.", "  ChatGPT: Plugins → + → Add custom MCP server. Claude: Customize → Connectors → + Add → Add custom connector."]),
     ("  Then type here the code its page shows: mosaik-mcp remote approve <code>.",
      ["  Puis tapez ici le code que sa page affiche : mosaik-mcp remote approve <code>.", "  Gib dann hier den Code ein, den seine Seite zeigt: mosaik-mcp remote approve <code>.", "  Luego escribe aquí el código que muestra su página: mosaik-mcp remote approve <code>.", "  Poi digita qui il codice mostrato dalla sua pagina: mosaik-mcp remote approve <code>.", "  Depois digite aqui o código que a página mostra: mosaik-mcp remote approve <code>."]),
     ("Point your tunnel at http://127.0.0.1:{} (for example: cloudflared tunnel --url http://127.0.0.1:{}).",
@@ -1156,8 +1166,7 @@ const TABLE: &[(&str, [&str; 5])] = &[
      ["Lire et chercher seulement", "Nur lesen und suchen", "Solo leer y buscar", "Solo leggere e cercare", "Só ler e pesquisar"]),
     ("Read and reply (messages, reactions, files, voice notes)",
      ["Lire et répondre (messages, réactions, fichiers, messages vocaux)", "Lesen und antworten (Nachrichten, Reaktionen, Dateien, Sprachnachrichten)", "Leer y responder (mensajes, reacciones, archivos, notas de voz)", "Leggere e rispondere (messaggi, reazioni, file, messaggi vocali)", "Ler e responder (mensagens, reações, arquivos, mensagens de voz)"]),
-    ("Read, reply and call",
-     ["Lire, répondre et appeler", "Lesen, antworten und anrufen", "Leer, responder y llamar", "Leggere, rispondere e chiamare", "Ler, responder e ligar"]),
+    ("Read, reply, manage chats and call", ["Lire, répondre, gérer les conversations et appeler", "Lesen, antworten, Chats verwalten und anrufen", "Leer, responder, gestionar chats y llamar", "Leggere, rispondere, gestire le chat e chiamare", "Ler, responder, gerenciar conversas e ligar"]),
     ("Everything your plan allows (automations, broadcasts, scripts)",
      ["Tout ce que votre offre permet (automatisations, diffusions, scripts)", "Alles, was dein Tarif erlaubt (Automationen, Broadcasts, Skripte)", "Todo lo que permite tu plan (automatizaciones, difusiones, scripts)", "Tutto ciò che il tuo piano consente (automazioni, broadcast, script)", "Tudo o que seu plano permite (automações, transmissões, scripts)"]),
     ("Only these networks (none ticked: all)",
@@ -1183,8 +1192,7 @@ const TABLE: &[(&str, [&str; 5])] = &[
     ("Connect {} to your Mosaik",
      ["Connecter {} à votre Mosaik", "{} mit deinem Mosaik verbinden", "Conectar {} a tu Mosaik", "Collega {} al tuo Mosaik", "Conectar {} ao seu Mosaik"]),
     // main.rs remote approve: --yes limits
-    ("--yes allows read or chat access only: for calls or everything, answer yes on the terminal (or narrow it with --read or --profile chat).",
-     ["--yes n'autorise qu'un accès en lecture ou en discussion : pour les appels ou tout, répondez oui dans le terminal (ou réduisez-le avec --read ou --profile chat).", "--yes erlaubt nur Lese- oder Chat-Zugriff: Für Anrufe oder alles antworte im Terminal mit Ja (oder schränke ihn mit --read oder --profile chat ein).", "--yes solo permite acceso de lectura o de chat: para llamadas o todo, responde sí en el terminal (o redúcelo con --read o --profile chat).", "--yes consente solo l'accesso in lettura o chat: per le chiamate o tutto, rispondi sì nel terminale (o restringilo con --read o --profile chat).", "--yes só permite acesso de leitura ou de conversa: para chamadas ou tudo, responda sim no terminal (ou reduza com --read ou --profile chat)."]),
+    ("--yes allows read or reply access only: for more, answer yes on the terminal (or narrow it with --read or --profile reply).", ["--yes n'autorise qu'un accès pour lire ou répondre : pour plus, répondez oui dans le terminal (ou réduisez-le avec --read ou --profile reply).", "--yes erlaubt nur Lesen oder Antworten: Für mehr antworte im Terminal mit Ja (oder schränke ihn mit --read oder --profile reply ein).", "--yes solo permite leer o responder: para más, responde sí en el terminal (o redúcelo con --read o --profile reply).", "--yes consente solo di leggere o rispondere: per altro, rispondi sì nel terminale (o restringilo con --read o --profile reply).", "--yes só permite ler ou responder: para mais, responda sim no terminal (ou reduza com --read ou --profile reply)."]),
 ];
 
 #[cfg(test)]

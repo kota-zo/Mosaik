@@ -274,7 +274,7 @@ pub fn account(core: &Core, show_key: bool, portal: bool, l: Lang) -> Value {
         out["licence_key"] = json!(key);
         out["use_the_key"] = json!(where_to_paste(l));
     } else {
-        out["licence_key"] = json!("hidden over this access: the user sees it with `mosaik-mcp account` in a terminal on this computer");
+        out["licence_key"] = json!("hidden: the user sees it with `mosaik-mcp account` in a terminal on this computer");
     }
     out
 }
