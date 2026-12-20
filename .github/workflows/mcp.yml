@@ -5,8 +5,9 @@
 #
 # Then, once the release is published, run it again with "publish_npm" ticked: the npm package
 # gets the SHA-256 of each binary (packaging/npm/checksums.json, the wrapper refuses any other
-# file) and is published. Needs the APK's secrets (TELEGRAM_APP_ENV, PREMIUM_ENV, RELEASE_ENV),
-# and NPM_TOKEN for the npm step only.
+# file) and is published, then listed in the official MCP registry (packaging/server.json). Needs
+# the APK's secrets (TELEGRAM_APP_ENV, PREMIUM_ENV, RELEASE_ENV). npm and the registry take no
+# token: both trust this workflow (npm: the package's Trusted Publisher is this file, mcp.yml).
 name: Build the MCP server
 
 on:
@@ -185,7 +186,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24 # npm 11.5.1 or later: trusted publishing
           registry-url: https://registry.npmjs.org
 
       - name: Checksums from the published release
@@ -197,6 +198,7 @@ jobs:
           [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false ] || { echo "::error::$tag isn't published yet"; exit 1; }
           npm_version=$(node -p 'require("./rust/mosaik-mcp/packaging/npm/package.json").version')
           [ "$npm_version" = "$version" ] || { echo "::error::packaging/npm/package.json is $npm_version, Cargo.toml $version"; exit 1; }
+          jq -e --arg v "$version" '.version == $v and .packages[0].version == $v' rust/mosaik-mcp/packaging/server.json > /dev/null || { echo "::error::packaging/server.json isn't at $version"; exit 1; }
           mkdir -p "$RUNNER_TEMP/rel"
           gh release download "$tag" --pattern '*.gz' --dir "$RUNNER_TEMP/rel"
           # The SHA-256 of each binary once unpacked: what the wrapper checks before running it.
@@ -213,11 +215,28 @@ jobs:
 
       - name: Publish
         working-directory: rust/mosaik-mcp/packaging/npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          [ -n "$NODE_AUTH_TOKEN" ] || { echo "::error::The secret NPM_TOKEN is missing"; exit 1; }
+          version=$(node -p 'require("./package.json").version')
+          # Run again after a registry failure: what npm already has isn't published twice.
+          if npm view "mosaik-mcp@$version" version 2> /dev/null | grep -qx "$version"; then echo "$version is already on npm"; exit 0; fi
           cp ../../README.md README.md
           cp ../../../../LICENSE LICENSE.md
           cp ../../../../COMMERCIAL.md COMMERCIAL.md
           npm publish --provenance --access public
+
+      - name: List it in the MCP registry
+        working-directory: rust/mosaik-mcp/packaging
+        env:
+          PUBLISHER: https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_linux_amd64.tar.gz
+          PUBLISHER_SHA256: 19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821
+        run: |
+          version=$(jq -r .version server.json)
+          for _ in $(seq 40); do
+            curl -sf "https://registry.npmjs.org/mosaik-mcp/$version" > /dev/null && break
+            sleep 15
+          done
+          curl -sfL -o "$RUNNER_TEMP/publisher.tar.gz" "$PUBLISHER"
+          echo "$PUBLISHER_SHA256  $RUNNER_TEMP/publisher.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/publisher.tar.gz" -C "$RUNNER_TEMP" mcp-publisher
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish

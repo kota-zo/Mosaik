@@ -1,0 +1,29 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.kota-zo/mosaik-mcp",
+  "title": "Mosaik",
+  "description": "WhatsApp, Instagram, Messenger, Telegram, Signal and Discord for your AI agent, on your computer.",
+  "websiteUrl": "https://kota-zo.github.io/Mosaik/mcp/",
+  "repository": {
+    "url": "https://github.com/kota-zo/Mosaik",
+    "source": "github",
+    "subfolder": "rust/mosaik-mcp"
+  },
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "mosaik-mcp",
+      "version": "0.1.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve"
+        }
+      ]
+    }
+  ]
+}
