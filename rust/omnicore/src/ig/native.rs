@@ -725,7 +725,7 @@ mod tests {
     ///   cargo test --lib ig::native::tests::live_login -- --ignored --nocapture
     /// The unauthenticated key fetch always runs. To also try a real login, set the
     /// credentials in the environment (they are never printed):
-    ///   IG_LOGIN_USER=daniel_gnd IG_LOGIN_PASS=... cargo test ... -- --ignored --nocapture
+    ///   IG_LOGIN_USER=test_account IG_LOGIN_PASS=... cargo test ... -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "hits the live Instagram servers"]
     async fn live_login() {

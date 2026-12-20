@@ -411,7 +411,7 @@ mod tests {
     }
 
     /// Reads, on the session `native::tests::live_login` saved, the account's own profile and
-    /// `danie1_brd`'s (or `IG_LIVE_PROFILE`'s): the name lookup, the profile (which fields
+    /// `test_account`'s (or `IG_LIVE_PROFILE`'s): the name lookup, the profile (which fields
     /// came), the follow state's keys, the first two pages of the Posts tab and the first of
     /// Reels and Tagged (counts, whether videos and a cursor came), the highlights (count), and
     /// the people search (count, whether the name is among them). Reads only; prints counts
@@ -423,7 +423,7 @@ mod tests {
         let Some(n) = live_native() else { return };
         let pause = || tokio::time::sleep(std::time::Duration::from_millis(1500));
         let me = n.saved_session().unwrap().user_id;
-        let other = std::env::var("IG_LIVE_PROFILE").unwrap_or_else(|_| "danie1_brd".into());
+        let other = std::env::var("IG_LIVE_PROFILE").unwrap_or_else(|_| "test_account".into());
         let other_pk = match n.user_by_username(&other).await {
             Ok(u) => {
                 println!("USERNAMEINFO: found, pk given: {}", u.get("pk").and_then(id_str).is_some());
@@ -491,20 +491,20 @@ mod tests {
         }
     }
 
-    /// Follows `danie1_brd` and unfollows it again (or the other way round when already
+    /// Follows `test_account` and unfollows it again (or the other way round when already
     /// followed), then the same with blocking: blocking ends following both ways, so it runs
-    /// only with `IG_LIVE_BLOCK=1`. Acts only when `IG_LIVE_TARGET=danie1_brd`. Prints the
+    /// only with `IG_LIVE_BLOCK=1`. Acts only when `IG_LIVE_TARGET=test_account`. Prints the
     /// follow state's flags after each step. Run with:
-    ///   IG_LIVE_DIR=... IG_LIVE_TARGET=danie1_brd [IG_LIVE_BLOCK=1] cargo test --lib ig::native::profile::tests::live_follow_block -- --ignored --nocapture
+    ///   IG_LIVE_DIR=... IG_LIVE_TARGET=test_account [IG_LIVE_BLOCK=1] cargo test --lib ig::native::profile::tests::live_follow_block -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "follows, unfollows (and blocks) an account on the live servers"]
     async fn live_follow_block() {
-        if std::env::var("IG_LIVE_TARGET").as_deref() != Ok("danie1_brd") {
-            return println!("(set IG_LIVE_TARGET=danie1_brd: the only account this may act on)");
+        if std::env::var("IG_LIVE_TARGET").as_deref() != Ok("test_account") {
+            return println!("(set IG_LIVE_TARGET=test_account: the only account this may act on)");
         }
         let Some(n) = live_native() else { return };
         let pause = || tokio::time::sleep(std::time::Duration::from_secs(3));
-        let pk = match n.user_by_username("danie1_brd").await.map(|u| u.get("pk").and_then(id_str)) {
+        let pk = match n.user_by_username("test_account").await.map(|u| u.get("pk").and_then(id_str)) {
             Ok(Some(pk)) => pk,
             other => return println!("USERNAMEINFO: no pk ({:?})", other.err().map(|e| e.to_string())),
         };

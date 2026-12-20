@@ -1119,11 +1119,11 @@ mod tests {
     }
 
     /// Acts, on the session `native::tests::live_login` saved, only on the account itself and
-    /// on `danie1_brd`: posts a plain coloured photo story then deletes it, posts a note then
-    /// deletes it; and, with `IG_LIVE_STORY_TARGET=danie1_brd`, marks that account's newest story
+    /// on `test_account`: posts a plain coloured photo story then deletes it, posts a note then
+    /// deletes it; and, with `IG_LIVE_STORY_TARGET=test_account`, marks that account's newest story
     /// seen and likes then unlikes it. Nothing runs unless `IG_LIVE_WRITE=self` is set. Prints
     /// ids' presence and errors only. Run with:
-    ///   IG_LIVE_DIR=... IG_LIVE_WRITE=self [IG_LIVE_STORY_TARGET=danie1_brd] cargo test --lib ig::native::stories::tests::live_stories_write -- --ignored --nocapture
+    ///   IG_LIVE_DIR=... IG_LIVE_WRITE=self [IG_LIVE_STORY_TARGET=test_account] cargo test --lib ig::native::stories::tests::live_stories_write -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "hits the live Instagram servers"]
     async fn live_stories_write() {
@@ -1171,11 +1171,11 @@ mod tests {
                 Err(e) => println!("NOTE error: {e}"),
             }
         }
-        if std::env::var("IG_LIVE_STORY_TARGET").as_deref() != Ok("danie1_brd") {
-            return println!("(set IG_LIVE_STORY_TARGET=danie1_brd to try seen and like on that account)");
+        if std::env::var("IG_LIVE_STORY_TARGET").as_deref() != Ok("test_account") {
+            return println!("(set IG_LIVE_STORY_TARGET=test_account to try seen and like on that account)");
         }
         pause().await;
-        let owner = match n.authed_get("users/danie1_brd/usernameinfo/", &[]).await {
+        let owner = match n.authed_get("users/test_account/usernameinfo/", &[]).await {
             Ok(v) => v.pointer("/user/pk").and_then(id_str).unwrap_or_default(),
             Err(e) => return println!("TARGET error: {e}"),
         };
