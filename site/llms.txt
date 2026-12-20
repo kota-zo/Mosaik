@@ -134,7 +134,7 @@ Install: `npx -y mosaik-mcp setup` (or run `npx -y mosaik-mcp` as an MCP server 
 
 ### What your assistant can do
 
-Read and search every chat, all the history, and transcribe voice notes with a model that runs on your computer: free and unlimited. Answer, send files and voice notes, react, mark as read, and everything else Mosaik does (groups, polls, scheduling, stories, Ghost Mode…), reached through a map of about 300 methods it explores a branch at a time: MCP Pro (Free gets 15 trial sends). Place or answer voice calls on WhatsApp, Telegram, Instagram and Discord, speaking and listening itself, and run scripts that do in one call what would take fifty: MCP Agent (Free gets 3 trial calls of 90 seconds).
+Read and search every chat, all the history, and transcribe voice notes with a model that runs on your computer (Linux, Windows): free and unlimited. Answer, send files and voice notes, react, mark as read, and everything else Mosaik does (groups, polls, scheduling, stories, Ghost Mode…), reached through a map of about 300 methods it explores a branch at a time: MCP Pro (Free gets 15 trial sends). Place or answer voice calls on WhatsApp, Telegram, Instagram and Discord, speaking and listening itself, and run scripts that do in one call what would take fifty: MCP Agent (Free gets 3 trial calls of 90 seconds).
 
 ### Automations (MCP Agent)
 

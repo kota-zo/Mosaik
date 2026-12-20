@@ -1,7 +1,7 @@
 // What a new user does, on a throwaway computer (GitHub's Windows and Mac machines): the npm
 // package, the server as an AI app starts it, setup, doctor, the background service, the bundle
 // for Claude Desktop. It writes in the home folder: never on a computer someone uses.
-//   CI=true node install-test.mjs [version]       (MOSAIK_BIN=<program>: that one instead of npm's)
+//   CI=true node install-test.mjs [version | installed (npm install -g done)]       (MOSAIK_BIN=<program>: that one instead of npm's)
 import { spawn, execSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
@@ -11,7 +11,7 @@ if (!process.env.CI) { console.error("Only on a throwaway machine (CI=true)."); 
 const version = process.argv[2] || "latest"
 const win = process.platform === "win32"
 const own = process.env.MOSAIK_BIN
-const base = own ? [own] : ["npx", "-y", `mosaik-mcp@${version}`]
+const base = own ? [own] : ["npx", "-y", version === "installed" ? "mosaik-mcp" : `mosaik-mcp@${version}`]
 const q = s => (win && /[\s"]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s)
 const start = (cmd, args, env = {}) => {
   // npm's programs are .cmd files on Windows: through the shell there.
