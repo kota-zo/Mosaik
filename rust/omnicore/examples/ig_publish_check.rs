@@ -79,7 +79,7 @@ fn main() {
         println!("      ids photo {:?} video {:?}", photo, video);
         for i in 0..6 {
             std::thread::sleep(std::time::Duration::from_secs(10));
-            let st = j(e.instagram_story_items(l.clone(), "71661926453".into()).unwrap_or_default());
+            let st = j(e.instagram_story_items(l.clone(), std::env::var("IG_STORY_OWNER").expect("IG_STORY_OWNER: the account's numeric id")).unwrap_or_default());
             let ids: Vec<String> = st.as_array().into_iter().flatten().map(|x| format!("{}:{}", x["id"], x["kind"])).collect();
             println!("      after {}s: {:?}", (i + 1) * 10, ids);
             if ids.len() >= 2 { break }
@@ -87,7 +87,7 @@ fn main() {
         for id in [photo, video].into_iter().flatten() {
             ok(&format!("delete story {id}"), e.instagram_delete_post(l.clone(), id));
         }
-        let st = j(e.instagram_story_items(l.clone(), "71661926453".into()).unwrap_or_default());
+        let st = j(e.instagram_story_items(l.clone(), std::env::var("IG_STORY_OWNER").expect("IG_STORY_OWNER: the account's numeric id")).unwrap_or_default());
         println!("      left: {}", st.as_array().map(|a| a.len()).unwrap_or(0));
         return;
     }
@@ -96,7 +96,7 @@ fn main() {
         for x in p["posts"].as_array().into_iter().flatten() { println!("post {} {} {}", x["id"], x["kind"], x["caption"]); }
         let me = j(e.instagram_profile(l.clone(), std::env::var("IG_USER").expect("IG_USER").into()).unwrap_or_default());
         println!("me keys {:?}", me.as_object().map(|o| o.keys().take(12).cloned().collect::<Vec<_>>()));
-        let st = j(e.instagram_story_items(l.clone(), "71661926453".into()).unwrap_or_default());
+        let st = j(e.instagram_story_items(l.clone(), std::env::var("IG_STORY_OWNER").expect("IG_STORY_OWNER: the account's numeric id")).unwrap_or_default());
         for x in st.as_array().into_iter().flatten() { println!("story {} {}", x["id"], x["media_id"]); }
         return;
     }

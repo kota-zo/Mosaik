@@ -48,6 +48,13 @@ pub(crate) mod calls;
 pub(crate) use device::Device;
 pub use caa::{Pending, PendingKind};
 
+/// The only account the live checks may write to or call: `IG_TEST_ACCOUNT` when they are built.
+#[cfg(test)]
+pub(crate) const TEST_ACCOUNT: &str = match option_env!("IG_TEST_ACCOUNT") {
+    Some(a) => a,
+    None => "test_account",
+};
+
 /// The private API the logged-in app talks to.
 const API: &str = "https://i.instagram.com/api/v1/";
 
@@ -725,7 +732,7 @@ mod tests {
     ///   cargo test --lib ig::native::tests::live_login -- --ignored --nocapture
     /// The unauthenticated key fetch always runs. To also try a real login, set the
     /// credentials in the environment (they are never printed):
-    ///   IG_LOGIN_USER=daniel_gnd IG_LOGIN_PASS=... cargo test ... -- --ignored --nocapture
+    ///   IG_LOGIN_USER=test_account IG_LOGIN_PASS=... cargo test ... -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "hits the live Instagram servers"]
     async fn live_login() {

@@ -1,2 +1,6 @@
 /target
 /dist/
+# Internal working notes: kept in lab/notes-mcp, never here (this folder is published).
+HANDOFF.md
+LAUNCH-CHECK.md
+RAPPORT-*.md

@@ -675,14 +675,14 @@ mod tests {
     /// Likes and unlikes a post, writes a comment and a reply to it, likes and unlikes the
     /// comment, deletes both, then reposts the post and takes the repost back, on the session
     /// `native::tests::live_login` saved. `IG_SOCIAL_WRITE_MEDIA` names the post (a media pk);
-    /// it is refused unless the post is the account's own or danie1_brd's. Prints what each
+    /// it is refused unless the post is the account's own or test_account's. Prints what each
     /// step answered, never names or text. Run with:
     ///   IG_LIVE_DIR=... IG_SOCIAL_WRITE_MEDIA=<media pk> cargo test --lib ig::native::social::tests::live_social_write -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "likes, comments and reposts on Instagram"]
     async fn live_social_write() {
         let Ok(media) = std::env::var("IG_SOCIAL_WRITE_MEDIA") else {
-            return println!("(set IG_SOCIAL_WRITE_MEDIA to a post of the account's own or of danie1_brd)");
+            return println!("(set IG_SOCIAL_WRITE_MEDIA to a post of the account's own or of test_account)");
         };
         let Some(n) = live_native() else { return };
         let pause = || tokio::time::sleep(std::time::Duration::from_millis(2500));
@@ -693,8 +693,8 @@ mod tests {
         };
         let owner_pk = info.pointer("/items/0/user/pk").and_then(id_str).unwrap_or_default();
         let owner_name = info.pointer("/items/0/user/username").and_then(Value::as_str).unwrap_or("");
-        if owner_pk != uid && owner_name != "danie1_brd" {
-            return println!("(refused: the post is neither the account's own nor danie1_brd's)");
+        if owner_pk != uid && owner_name != crate::ig::native::TEST_ACCOUNT {
+            return println!("(refused: the post is neither the account's own nor test_account's)");
         }
         let step = |what: &str, r: R<()>| match r {
             Ok(()) => println!("{what}: ok"),

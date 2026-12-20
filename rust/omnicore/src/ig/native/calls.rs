@@ -86,15 +86,15 @@ mod tests {
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["authorization"], "Bearer IGT:2:abc");
     }
 
-    /// Asks for a call room for danie1_brd's chat with the website's InstagramEnterCallMutation
+    /// Asks for a call room for test_account's chat with the website's InstagramEnterCallMutation
     /// sent to the app's GraphQL by its relay doc id. A room alone rings no one. Prints whether
     /// a room came back.
-    ///   IG_LIVE_DIR=... IG_LIVE_CALL=danie1_brd cargo test --lib ig::native::calls::tests::live_enter_call_probe -- --ignored --nocapture
+    ///   IG_LIVE_DIR=... IG_LIVE_CALL=test_account cargo test --lib ig::native::calls::tests::live_enter_call_probe -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "asks Instagram for a call room"]
     async fn live_enter_call_probe() {
-        if std::env::var("IG_LIVE_CALL").as_deref() != Ok("danie1_brd") {
-            return println!("(set IG_LIVE_CALL=danie1_brd)");
+        if std::env::var("IG_LIVE_CALL").as_deref() != Ok(crate::ig::native::TEST_ACCOUNT) {
+            return println!("(set IG_LIVE_CALL=test_account)");
         }
         let Ok(dir) = std::env::var("IG_LIVE_DIR") else { return println!("(set IG_LIVE_DIR)") };
         struct Quiet;
@@ -105,8 +105,8 @@ mod tests {
         let n = Native::new(inbox, 0).unwrap();
         let fbid = n.own_fbid().await.expect("fbid");
         let page = n.inbox(None, 20).await.expect("inbox");
-        let Some(t) = page.threads.iter().find(|t| !t.is_group && t.users.len() == 1 && t.users[0].username == "danie1_brd") else {
-            return println!("(no chat with danie1_brd in the first page)");
+        let Some(t) = page.threads.iter().find(|t| !t.is_group && t.users.len() == 1 && t.users[0].username == crate::ig::native::TEST_ACCOUNT) else {
+            return println!("(no chat with test_account in the first page)");
         };
         let peer_pk = t.users[0].pk.clone();
         let peer_fbid = n

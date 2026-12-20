@@ -668,23 +668,23 @@ pub(crate) mod tests {
     /// Mutes, pins and marks unread ONE chat, each then put back as it was (unmuted, unpinned,
     /// read when it started so), checking each state on the thread as Instagram then gives it;
     /// prints states only. The chat must be
-    /// the 1:1 with danie1_brd (`IG_LIVE_THREAD=danie1_brd`) or a group whose title holds
+    /// the 1:1 with test_account (`IG_LIVE_THREAD=test_account`) or a group whose title holds
     /// "test" (`IG_LIVE_THREAD=<its thread id>`); anything else is refused. Run with:
-    ///   IG_LIVE_DIR=... IG_LIVE_THREAD=danie1_brd cargo test --lib ig::native::threads::tests::live_thread_state_roundtrip -- --ignored --nocapture
-    /// Sends a short text to danie1_brd and edits it, then reads it back: prints whether the
+    ///   IG_LIVE_DIR=... IG_LIVE_THREAD=test_account cargo test --lib ig::native::threads::tests::live_thread_state_roundtrip -- --ignored --nocapture
+    /// Sends a short text to test_account and edits it, then reads it back: prints whether the
     /// edit was taken and the text changed, never the text. Run with:
-    ///   IG_LIVE_DIR=... IG_LIVE_EDIT=danie1_brd cargo test --lib ig::native::threads::tests::live_edit_message -- --ignored --nocapture
+    ///   IG_LIVE_DIR=... IG_LIVE_EDIT=test_account cargo test --lib ig::native::threads::tests::live_edit_message -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "sends and edits a message on Instagram"]
     async fn live_edit_message() {
-        if std::env::var("IG_LIVE_EDIT").as_deref() != Ok("danie1_brd") {
-            return println!("(set IG_LIVE_EDIT=danie1_brd: this sends and edits a message there)");
+        if std::env::var("IG_LIVE_EDIT").as_deref() != Ok(crate::ig::native::TEST_ACCOUNT) {
+            return println!("(set IG_LIVE_EDIT=test_account: this sends and edits a message there)");
         }
         let Some(n) = live_native() else { return };
         let pause = || tokio::time::sleep(std::time::Duration::from_millis(3000));
         let page = n.inbox(None, 20).await.expect("inbox read");
-        let Some(t) = page.threads.iter().find(|t| !t.is_group && t.users.len() == 1 && t.users[0].username == "danie1_brd") else {
-            return println!("(danie1_brd's chat is not in the inbox's first page)");
+        let Some(t) = page.threads.iter().find(|t| !t.is_group && t.users.len() == 1 && t.users[0].username == crate::ig::native::TEST_ACCOUNT) else {
+            return println!("(test_account's chat is not in the inbox's first page)");
         };
         let tid = t.thread_id.clone();
         let item = match n.send_text(&tid, "Mosaik check", None).await {
@@ -712,14 +712,14 @@ pub(crate) mod tests {
     #[ignore = "hits the live Instagram servers"]
     async fn live_thread_state_roundtrip() {
         let Ok(target) = std::env::var("IG_LIVE_THREAD") else {
-            return println!("(set IG_LIVE_THREAD to danie1_brd or a test group's thread id)");
+            return println!("(set IG_LIVE_THREAD to test_account or a test group's thread id)");
         };
         let Some(n) = live_native() else { return };
         let pause = || tokio::time::sleep(std::time::Duration::from_millis(2000));
         let page = n.inbox(None, 20).await.expect("inbox read");
         let thread = page.threads.iter().find(|t| {
-            if target == "danie1_brd" {
-                !t.is_group && t.users.len() == 1 && t.users[0].username == "danie1_brd"
+            if target == crate::ig::native::TEST_ACCOUNT {
+                !t.is_group && t.users.len() == 1 && t.users[0].username == crate::ig::native::TEST_ACCOUNT
             } else {
                 t.thread_id == target && t.is_group && t.title.to_lowercase().contains("test")
             }

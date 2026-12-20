@@ -1360,7 +1360,7 @@ mod mqtt_tests {
     /// Connects the test account as the Android app and shows it active only while its chat
     /// with `IG_LIVE_CALL` (a username) is "open": closed for 40 s, open for 60 s, closed for
     /// 60 s, printing each phase and what the realtime publishes. Prints no names. Run with:
-    ///   IG_LIVE_DIR=... IG_LIVE_CALL=danie1_brd cargo test --lib ig::call::mqtt_tests::live_app_presence -- --ignored --nocapture
+    ///   IG_LIVE_DIR=... IG_LIVE_CALL=test_account cargo test --lib ig::call::mqtt_tests::live_app_presence -- --ignored --nocapture
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "changes the account's presence on the live Instagram servers"]
     async fn live_app_presence() {
@@ -1420,9 +1420,9 @@ mod mqtt_tests {
     }
 
     /// Connects the test account as the Android app and calls `IG_LIVE_CALL` (a username,
-    /// danie1_brd for our checks) from their 1:1 chat; prints the call's states for up to 45
+    /// test_account for our checks) from their 1:1 chat; prints the call's states for up to 45
     /// s (silence sent once connected, 15 s), then hangs up. Prints no names or ids. Run with:
-    ///   IG_LIVE_DIR=... IG_LIVE_CALL=danie1_brd cargo test --lib ig::call::mqtt_tests::live_app_place_call -- --ignored --nocapture
+    ///   IG_LIVE_DIR=... IG_LIVE_CALL=test_account cargo test --lib ig::call::mqtt_tests::live_app_place_call -- --ignored --nocapture
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "places a call on the live Instagram servers"]
     async fn live_app_place_call() {
