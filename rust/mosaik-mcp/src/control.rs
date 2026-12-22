@@ -174,10 +174,49 @@ pub fn other_engine(dir: &Path) -> Option<(u64, String, bool)> {
     Some((pid, version, older))
 }
 
-/// Whether version `a` is after `b` (1.2.10 after 1.2.9).
-fn newer(a: &str, b: &str) -> bool {
-    let n = |s: &str| s.split(['.', '-', '+']).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    n(a) > n(b)
+/// Whether version `a` is after `b`, in SemVer's order: 1.2.10 after 1.2.9, a release after
+/// its pre-releases (1.0.0 after 1.0.0-rc.2), rc.10 after rc.9; the build (+…) doesn't count.
+pub fn newer(a: &str, b: &str) -> bool {
+    semver_cmp(a, b) == std::cmp::Ordering::Greater
+}
+
+pub fn semver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let split = |v: &str| {
+        let v = v.trim().trim_start_matches('v').split('+').next().unwrap_or("").to_string();
+        let (core, pre) = match v.split_once('-') {
+            Some((c, p)) => (c.to_string(), p.to_string()),
+            None => (v, String::new()),
+        };
+        let mut n = core.split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+        n.resize(3, 0);
+        (n, pre)
+    };
+    let ((x, p), (y, q)) = (split(a), split(b));
+    match x.cmp(&y) {
+        Ordering::Equal => {}
+        o => return o,
+    }
+    match (p.is_empty(), q.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        _ => {}
+    }
+    let (p, q): (Vec<&str>, Vec<&str>) = (p.split('.').collect(), q.split('.').collect());
+    for (i, j) in p.iter().zip(&q) {
+        let o = match (i.parse::<u64>(), j.parse::<u64>()) {
+            (Ok(i), Ok(j)) => i.cmp(&j),
+            // Numbers come before words.
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            _ => i.cmp(j),
+        };
+        if o != Ordering::Equal {
+            return o;
+        }
+    }
+    p.len().cmp(&q.len())
 }
 
 /// For the AI: the engine runs in another build, what that means and what to do (None: this one).
@@ -217,7 +256,23 @@ pub fn request_full(dir: &Path, tool: &str, arguments: Value, ctx: &Ctx, timeout
             None => return Err("the mosaik-mcp that runs the engine has no control port yet".into()),
         }
     };
-    let stream = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("can't reach the running mosaik-mcp: {e}"))?;
+    // Nothing sent yet: an address that no longer answers (the engine's process started again
+    // on another port) is looked up again, for a couple of seconds.
+    let (mut port, mut token) = (port, token);
+    let mut tries = 0;
+    let stream = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(s) => break s,
+            Err(e) if tries >= 8 => return Err(format!("can't reach the running mosaik-mcp: {e}")),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(250));
+                if let Some(e) = endpoint(dir) {
+                    (port, token) = e;
+                }
+            }
+        }
+    };
     stream.set_read_timeout(Some(timeout)).ok();
     let mut w = stream.try_clone().map_err(|e| e.to_string())?;
     let req = json!({ "token": token, "tool": tool, "arguments": arguments, "via": ctx.via.as_str(), "key_shown": ctx.key_shown, "confirmed": ctx.confirmed, "incoming": ctx.incoming });
@@ -234,6 +289,10 @@ mod tests {
     #[test]
     fn versions() {
         assert!(newer("1.2.10", "1.2.9") && newer("1.0.0", "0.9.9") && !newer("1.0.0", "1.0.0") && !newer("0.9.0", "1.0.0"));
+        // Pre-releases: before their release, numbers as numbers.
+        assert!(newer("1.0.0", "1.0.0-rc.1") && !newer("1.0.0-rc.1", "1.0.0"));
+        assert!(newer("1.0.0-rc.10", "1.0.0-rc.9") && newer("1.0.0-beta.1", "1.0.0-alpha.3") && newer("1.0.0-rc.1", "1.0.0-rc"));
+        assert!(!newer("1.0.0+abc", "1.0.0") && newer("1.0.1-rc.1", "1.0.0"));
     }
 
     #[test]

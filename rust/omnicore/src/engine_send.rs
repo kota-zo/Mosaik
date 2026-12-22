@@ -19,34 +19,27 @@ fn supports_ephemeral_upload(network: &str) -> bool {
 #[uniffi::export]
 impl Engine {
     pub fn send_file(&self, room_id: String, path: String, caption: String) -> R<String> {
-        let name = file_name(&path);
-        let mime = mime_of(&name);
-        let (msgtype, out) = if mime.starts_with("image/") && mime != "image/gif" {
-            ("m.image", Outgoing::Image { w: 0, h: 0 })
-        } else if mime.starts_with("video/") || mime == "image/gif" {
-            ("m.video", Outgoing::Video { secs: 0, gif: mime == "image/gif" })
-        } else if mime.starts_with("audio/") {
-            ("m.audio", Outgoing::Audio { secs: 0, voice: false, waveform: vec![] })
-        } else {
-            ("m.file", Outgoing::Document { name: name.clone() })
-        };
-        let body = if caption.is_empty() { name.clone() } else { caption.clone() };
-        let content = json!({ "msgtype": msgtype, "body": body, "filename": name });
-        self.send_upload(&room_id, &path, content, out, &caption)
+        self.send_file_as(&room_id, &path, &caption, Value::Null)
+    }
+
+    /// Sends a file as the answer to a message (`reply_to`: its event ID, "" for none), in the
+    /// chats whose caps say `reply_media` (Slack: the file goes to the message's thread).
+    /// `mentions_json`: the members named "@Name" in the caption, `[{user_id, name}]`.
+    /// `in_channel`: also shown in the channel itself (caps `reply_in_channel`).
+    pub fn send_file_reply(&self, room_id: String, path: String, caption: String, reply_to: String, mentions_json: String, in_channel: bool) -> R<String> {
+        let extra = self.sk_answer(&room_id, &caption, &reply_to, &mentions_json, in_channel)?;
+        self.send_file_as(&room_id, &path, &caption, extra)
     }
 
     pub fn send_voice(&self, room_id: String, path: String, duration_ms: i64, waveform_json: String) -> R<String> {
-        // The app's waveform: values 0..1024 (as Matrix); WhatsApp wants 64 values 0..100.
-        let wave: Vec<i64> = serde_json::from_str(&waveform_json).unwrap_or_default();
-        let content = json!({
-            "msgtype": "m.audio", "body": "Voice message",
-            "org.matrix.msc3245.voice": {},
-            "org.matrix.msc1767.audio": { "duration": duration_ms, "waveform": wave },
-        });
-        let out = Outgoing::Audio { secs: (duration_ms / 1000).max(1) as u32, voice: true, waveform: wa_waveform(&wave) };
-        let mut content = content;
-        content["info"] = json!({ "duration": duration_ms });
-        self.send_upload(&room_id, &path, content, out, "")
+        self.send_voice_as(&room_id, &path, duration_ms, &waveform_json, Value::Null)
+    }
+
+    /// Sends a voice note as the answer to a message, in the chats whose caps say `reply_media`
+    /// (see `send_file_reply`).
+    pub fn send_voice_reply(&self, room_id: String, path: String, duration_ms: i64, waveform_json: String, reply_to: String, in_channel: bool) -> R<String> {
+        let extra = self.sk_answer(&room_id, "", &reply_to, "", in_channel)?;
+        self.send_voice_as(&room_id, &path, duration_ms, &waveform_json, extra)
     }
 
     pub fn send_sticker(&self, room_id: String, path: String) -> R<String> {
@@ -224,7 +217,7 @@ impl Engine {
         if let Ok((uri, _)) = self.inbox.clone().save_media("", &data, &mime, &name) {
             content["url"] = json!(uri);
         }
-        let event = self.inbox.clone().add_pending(&network, &room_id, content);
+        let event = self.pending(&network, &room_id, content)?;
         let snap = self.snap_of(&room_id);
         let inbox = self.inbox.clone();
         let ev = event.clone();
@@ -254,7 +247,7 @@ impl Engine {
             "msgtype": "m.location", "body": if name.is_empty() { "Location".to_string() } else { name.clone() },
             "geo_uri": format!("geo:{lat},{lon}"),
         });
-        let event = self.inbox.clone().add_pending(&network, &room_id, content);
+        let event = self.pending(&network, &room_id, content)?;
         match network.as_str() {
             "whatsapp" => {
                 let wa = self.wa_of(&room_id);
@@ -297,6 +290,10 @@ impl Engine {
                     }
                 });
             }
+            "slack" => {
+                let link = if name.is_empty() { format!("https://maps.google.com/?q={lat},{lon}") } else { format!("{name}\nhttps://maps.google.com/?q={lat},{lon}") };
+                self.sk_dispatch_text(&room_id, &event, portal, link, None);
+            }
             _ => self.inbox.clone().sent(&event, None, Some("network not available")),
         }
         Ok(event)
@@ -321,7 +318,7 @@ impl Engine {
             "msgtype": "m.location", "body": "Live location", "geo_uri": format!("geo:{lat},{lon}"),
             "com.omnichat.live_location": { "seq": 1, "until": crate::inbox::now_ms() + secs as i64 * 1000, "mine": true },
         });
-        let event = self.inbox.clone().add_pending(&network, &room_id, content);
+        let event = self.pending(&network, &room_id, content)?;
         let (tg, inbox, ev) = (self.tg_of(&room_id), self.inbox.clone(), event.clone());
         self.rt.spawn(async move {
             match tg.send_live_location(&portal, lat, lon, secs).await {
@@ -349,6 +346,17 @@ impl Engine {
 }
 
 impl Engine {
+    /// The message shown while it is sent, stored before anything goes to the network: one that
+    /// can't be stored is not sent (it would leave no trace here, and sending it again would
+    /// send it twice).
+    pub(crate) fn pending(&self, network: &str, room: &str, content: Value) -> R<String> {
+        let event = self.inbox.add_pending(network, room, content);
+        if event.is_empty() {
+            return Err(EngineError::msg("The message couldn't be saved on this device, so it wasn't sent."));
+        }
+        Ok(event)
+    }
+
     fn live_location_change(&self, room_id: String, event_id: String, lat: f64, lon: f64, stop: bool) -> R<()> {
         let (network, _, portal) = self.portal(&room_id)?;
         if network != crate::tg::NET {
@@ -356,6 +364,10 @@ impl Engine {
         }
         let (_, remote, _) = self.inbox.remote_of(&event_id).ok_or_else(|| EngineError::msg("message not found"))?;
         let id: i32 = remote.parse().map_err(|_| EngineError::msg("not sent yet"))?;
+        // Telegram first: the chat shows the share moved or ended only once Telegram took it
+        // (a stop that failed stays a share still going, to be stopped again).
+        let tg = self.tg_of(&room_id);
+        self.rt.block_on(async move { tg.move_live_location(&portal, id, lat, lon, stop).await })?;
         self.inbox.update_content(&room_id, &remote, |c| {
             if c.get("com.omnichat.live_location").is_none() {
                 return false;
@@ -368,8 +380,7 @@ impl Engine {
             }
             true
         });
-        let tg = self.tg_of(&room_id);
-        self.rt.block_on(async move { tg.move_live_location(&portal, id, lat, lon, stop).await })
+        Ok(())
     }
 }
 
@@ -429,6 +440,39 @@ impl StatsFilter {
 }
 
 impl Engine {
+    /// `extra`: fields added to the message's content (what it answers).
+    fn send_file_as(&self, room_id: &str, path: &str, caption: &str, extra: Value) -> R<String> {
+        let name = file_name(path);
+        let mime = mime_of(&name);
+        let (msgtype, out) = if mime.starts_with("image/") && mime != "image/gif" {
+            ("m.image", Outgoing::Image { w: 0, h: 0 })
+        } else if mime.starts_with("video/") || mime == "image/gif" {
+            ("m.video", Outgoing::Video { secs: 0, gif: mime == "image/gif" })
+        } else if mime.starts_with("audio/") {
+            ("m.audio", Outgoing::Audio { secs: 0, voice: false, waveform: vec![] })
+        } else {
+            ("m.file", Outgoing::Document { name: name.clone() })
+        };
+        let body = if caption.is_empty() { name.clone() } else { caption.to_string() };
+        let mut content = json!({ "msgtype": msgtype, "body": body, "filename": name });
+        crate::engine::merge_caps(&mut content, if extra.is_object() { extra } else { json!({}) });
+        self.send_upload(room_id, path, content, out, caption)
+    }
+
+    fn send_voice_as(&self, room_id: &str, path: &str, duration_ms: i64, waveform_json: &str, extra: Value) -> R<String> {
+        // The app's waveform: values 0..1024 (as Matrix); WhatsApp wants 64 values 0..100.
+        let wave: Vec<i64> = serde_json::from_str(waveform_json).unwrap_or_default();
+        let mut content = json!({
+            "msgtype": "m.audio", "body": "Voice message",
+            "org.matrix.msc3245.voice": {},
+            "org.matrix.msc1767.audio": { "duration": duration_ms, "waveform": wave },
+            "info": { "duration": duration_ms },
+        });
+        crate::engine::merge_caps(&mut content, if extra.is_object() { extra } else { json!({}) });
+        let out = Outgoing::Audio { secs: (duration_ms / 1000).max(1) as u32, voice: true, waveform: wa_waveform(&wave) };
+        self.send_upload(room_id, path, content, out, "")
+    }
+
     fn send_upload(&self, room_id: &str, path: &str, content: Value, out: Outgoing, caption: &str) -> R<String> {
         self.send_upload_with(room_id, path, content, out, caption, false)
     }
@@ -476,7 +520,7 @@ impl Engine {
         }
         content["info"]["mimetype"] = json!(mime);
         content["info"]["size"] = json!(size);
-        let event = self.inbox.clone().add_pending(&network, room_id, content);
+        let event = self.pending(&network, room_id, content)?;
         match network.as_str() {
             "whatsapp" => {
                 let wa = self.wa_of(room_id);
@@ -611,6 +655,7 @@ impl Engine {
                     }
                 });
             }
+            crate::slack::NET => self.sk_send_media(room_id, &event, portal, data, name, mime, matches!(out, Outgoing::Audio { voice: true, .. }), caption.to_string()),
             crate::linkedin::NET => {
                 let (voice, ms) = match &out {
                     Outgoing::Audio { voice: true, secs, .. } => (true, *secs as i64 * 1000),

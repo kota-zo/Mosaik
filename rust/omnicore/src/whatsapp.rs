@@ -26,7 +26,7 @@ struct Inner {
 
 impl WhatsApp {
     pub fn new(shared: Arc<Shared>) -> Self {
-        let state = if shared.store.setting("whatsapp.paired").is_some() { AccountState::Disconnected { reason: String::new() } } else { AccountState::LoggedOut };
+        let state = if shared.store.setting("whatsapp.paired").is_some_and(|v| !v.is_empty()) { AccountState::Disconnected { reason: String::new() } } else { AccountState::LoggedOut };
         Self { shared, inner: Arc::new(Mutex::new(Inner { state, client: None, handle: None })) }
     }
 
@@ -197,7 +197,11 @@ impl WhatsApp {
         }
     }
 
-    pub async fn send_text(&self, chat: &str, remote: &str, text: &str, _reply_to: Option<String>) -> Result<Message, CoreError> {
+    pub async fn send_text(&self, chat: &str, remote: &str, text: &str, reply_to: Option<String>) -> Result<Message, CoreError> {
+        // This older API can't quote: refused rather than sent as a message of its own.
+        if reply_to.is_some() {
+            return Err(CoreError::Failed("replies are not supported here".into()));
+        }
         let client = self.client()?;
         let jid: Jid = remote.parse().map_err(|e| CoreError::Failed(format!("{e:?}")))?;
         let mut proto = wa::Message::default();

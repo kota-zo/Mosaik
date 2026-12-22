@@ -66,7 +66,7 @@ impl Engine {
         if !digits(&user_id) {
             return Err(EngineError::msg("bad user ID"));
         }
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let out = self.rt.block_on(async move { set_follow(&ig, &user_id, follow).await })?;
         Ok(out.to_string())
     }
@@ -76,7 +76,7 @@ impl Engine {
         if !digits(&user_id) {
             return Err(EngineError::msg("bad user ID"));
         }
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let v = self.rt.block_on(async move { ig.api_post(&format!("friendships/remove_follower/{user_id}/"), &[]).await })?;
         if v.get("status").and_then(Value::as_str) != Some("ok") || v.pointer("/friendship_status/followed_by").and_then(Value::as_bool) == Some(true) {
             return Err(EngineError::msg("Instagram did not remove this follower"));

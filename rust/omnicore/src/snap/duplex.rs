@@ -134,9 +134,9 @@ pub(super) fn frame(path: &str, contents: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What a message on `path` is about. The page's own handlers: "pcs" (presence and calls) and
-/// the Bitmoji plaza; the messaging core registers the others, which are not named in the page.
-/// Anything not known to be presence counts as a change of the chats.
+/// What a message on `path` is about. "mcs" is the chats (a message, a change of one, a chat's new
+/// version); "pcs" is presence and calls, the Bitmoji plaza has its own, and "friend-activity"
+/// says what friends listen to: none of those changes a chat. Any other counts as a change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Kind {
     Presence,
@@ -145,7 +145,7 @@ pub(super) enum Kind {
 
 pub(super) fn kind(path: &str) -> Kind {
     let p = path.to_ascii_lowercase();
-    if p == "pcs" || ["plaza", "bitmoji", "presence", "talk"].iter().any(|w| p.contains(w)) {
+    if p == "pcs" || ["plaza", "bitmoji", "presence", "talk", "friend-activity"].iter().any(|w| p.contains(w)) {
         Kind::Presence
     } else {
         Kind::Chats
@@ -560,6 +560,7 @@ mod tests {
     fn presence_does_not_sync_anything_else_does() {
         assert_eq!(kind("pcs"), Kind::Presence);
         assert_eq!(kind("bitmoji_plaza"), Kind::Presence);
+        assert_eq!(kind("friend-activity"), Kind::Presence);
         assert_eq!(kind("mcs"), Kind::Chats);
         assert_eq!(kind(""), Kind::Chats);
         assert_eq!(shown_path("messaging"), "messaging");

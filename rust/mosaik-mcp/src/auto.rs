@@ -87,7 +87,7 @@ pub struct Rule {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
 pub struct AiReply {
-    /// How to answer: who the user is, the tone, what to say or never say, e.g. "I'm Daniel's
+    /// How to answer: who the user is, the tone, what to say or never say, e.g. "I'm Thomas's
     /// assistant: say he is away until Monday, answer questions about the shop's hours (9-18)".
     pub instructions: String,
     /// Send the answer at once (the send limits hold). Default false: a draft goes to the queue
@@ -223,7 +223,9 @@ fn week() -> Vec<u8> {
 
 fn minutes(hhmm: &str) -> Option<i64> {
     let (h, m) = hhmm.trim().split_once(':')?;
-    Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?)
+    let (h, m) = (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?);
+    // 09:99 or 25:00 isn't a time.
+    ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
 }
 
 impl Hours {
@@ -290,6 +292,14 @@ pub struct Auto {
     /// Timed rules some sends of which failed: (rule's day, tried again until then (ms), the chats
     /// still to send to). Kept on disk with `ran`.
     retry_until: Mutex<HashMap<String, (i64, i64, Vec<String>)>>,
+}
+
+/// A timed rule missed at its time (the computer off or asleep) still runs within this long.
+const LATE_MAX_MS: i64 = 3_600_000;
+
+/// Whether a timed rule's time passed less than `within` ms ago.
+fn just_due(r: &Rule, now: i64, within: i64) -> bool {
+    r.at.as_ref().is_some_and(|a| a.due(now).is_some() && a.due(now - within) != a.due(now))
 }
 
 fn random_ms(lo: u64, hi: u64) -> u64 {
@@ -381,7 +391,7 @@ impl Auto {
 
     /// A rule's script, its message as `message`.
     fn run_script(&self, core: &Arc<Core>, name: &str, code: &str, allow: &[String], incoming: bool, message: Value) {
-        let allow = if incoming { crate::guard::incoming_allow(allow) } else { allow.to_vec() };
+        let allow = if incoming { crate::guard::incoming_allow(allow) } else { crate::guard::timed_allow(allow) };
         let out = crate::script::run_with(core.clone(), self.pace.clone(), code, Duration::from_secs(30), Some(allow), crate::script::to_dyn(message), true);
         self.note(json!({ "rule": name, "script": out.json() }));
     }
@@ -391,8 +401,9 @@ impl Auto {
         loop {
             std::thread::sleep(Duration::from_secs(20));
             let Ok(rules) = Auto::rules(&core) else { continue };
-            let now = text::now_ms();
             for (name, r) in rules.iter().filter(|(_, r)| r.on) {
+                // Read for each rule: the one before may have taken minutes to send.
+                let now = text::now_ms();
                 let Some(day) = r.at.as_ref().and_then(|a| a.due(now)) else { continue };
                 // A retry of today's run whose sends partly failed: only the chats left, no script again.
                 let retry = self.retry_until.lock().unwrap().get(name).filter(|(d, until, _)| *d == day && now < *until).cloned();
@@ -401,8 +412,17 @@ impl Auto {
                     match ran.get(name) {
                         Some(d) if *d >= day && retry.is_none() => continue,
                         // Started after today's time had passed: not run late, from tomorrow on.
-                        None if retry.is_none() && !self.just_due(r, now) => {
+                        None if retry.is_none() && !just_due(r, now, 120_000) => {
                             ran.insert(name.clone(), day);
+                            continue;
+                        }
+                        // It ran on other days, but its time today passed long ago (the computer
+                        // was off or asleep): a "good morning" isn't sent in the evening.
+                        Some(_) if retry.is_none() && !just_due(r, now, LATE_MAX_MS) => {
+                            ran.insert(name.clone(), day);
+                            drop(ran);
+                            self.note(json!({ "rule": name, "skipped": "its time passed more than an hour ago (this computer was off or asleep): not run late" }));
+                            self.save_state(&core.dir);
                             continue;
                         }
                         _ => {}
@@ -460,11 +480,6 @@ impl Auto {
         }
     }
 
-    /// Whether a timed rule's time passed less than two minutes ago (so a restart doesn't run it late).
-    fn just_due(&self, r: &Rule, now: i64) -> bool {
-        r.at.as_ref().is_some_and(|a| a.due(now).is_some() && a.due(now - 120_000).is_none_or(|d| d != a.due(now).unwrap_or(-1)))
-    }
-
     fn enqueue(&self, item: Value) {
         let mut q = self.queue.lock().unwrap();
         q.push_back(item);
@@ -497,7 +512,13 @@ impl Auto {
     fn keep_queue(&self, q: &VecDeque<Value>) {
         let Some(dir) = self.dir.lock().unwrap().clone() else { return };
         let file = dir.join(QUEUE);
-        let mut all: Vec<Value> = self.leased.lock().unwrap().values().flat_map(|(_, v)| v.iter().cloned()).collect();
+        // The batches in the order they were taken.
+        let mut all: Vec<Value> = {
+            let l = self.leased.lock().unwrap();
+            let mut batches: Vec<_> = l.values().collect();
+            batches.sort_by_key(|(t, _)| *t);
+            batches.into_iter().flat_map(|(_, v)| v.iter().cloned()).collect()
+        };
         all.extend(q.iter().cloned());
         if all.is_empty() {
             let _ = std::fs::remove_file(&file);
@@ -515,9 +536,17 @@ impl Auto {
     /// The same; `confirm`: the items stay reserved under a batch id until `ack(batch)`, and wait
     /// again if not confirmed within 10 minutes (a flow that fails midway loses nothing).
     pub fn take_with(&self, wait: Duration, confirm: bool) -> (Option<String>, Vec<Value>) {
-        self.expire_leases();
-        let q = self.queue.lock().unwrap();
-        let (mut q, _) = self.arrived.wait_timeout_while(q, wait, |q| q.is_empty()).unwrap();
+        let deadline = std::time::Instant::now() + wait;
+        let mut q = loop {
+            // Looked at while waiting too: a batch not confirmed comes back during a long wait.
+            self.expire_leases();
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let q = self.queue.lock().unwrap();
+            let (q, _) = self.arrived.wait_timeout_while(q, left.min(Duration::from_secs(15)), |q| q.is_empty()).unwrap();
+            if !q.is_empty() || std::time::Instant::now() >= deadline {
+                break q;
+            }
+        };
         let items: Vec<Value> = q.drain(..).collect();
         if items.is_empty() {
             return (None, items);
@@ -597,6 +626,20 @@ impl Auto {
                 self.consider(&core, &rules, &a.room_id, &a.event_id, &a.network, a.at);
             }
         }
+    }
+
+    /// A rule answered a chat, or couldn't: its delay there (`every_hours`) starts, or doesn't.
+    fn answered(&self, dir: &std::path::Path, rule: &str, room_id: &str, sent: bool, now: i64) {
+        let key = format!("{rule}\t{room_id}");
+        {
+            let mut last = self.last.lock().unwrap();
+            if sent {
+                last.insert(key, now);
+            } else {
+                last.remove(&key);
+            }
+        }
+        self.save_state(dir);
     }
 
     fn consider(&self, core: &Arc<Core>, rules: &[(String, Rule)], room_id: &str, event_id: &str, network: &str, arrived: i64) {
@@ -683,16 +726,12 @@ impl Auto {
                         };
                         ai_sent = sent.is_ok();
                         // Not sent: the rule may answer this chat again (its delay starts only once it did).
-                        if sent.is_err() {
-                            self.last.lock().unwrap().remove(&format!("{name}\t{room_id}"));
-                            self.save_state(&core.dir);
-                        }
+                        self.answered(&core.dir, name, room_id, sent.is_ok(), now);
                         self.note(json!({ "rule": name, "chat": chat, "ai_reply": if sent.is_ok() { "sent" } else { "not sent" }, "error": sent.err() }));
                     }
                     Err(e) => {
                         // The model failed: nothing was answered, the rule may answer this chat again.
-                        self.last.lock().unwrap().remove(&format!("{name}\t{room_id}"));
-                        self.save_state(&core.dir);
+                        self.answered(&core.dir, name, room_id, false, now);
                         self.note(json!({ "rule": name, "chat": chat, "ai_reply": "failed", "error": e }));
                     }
                 }
@@ -708,10 +747,9 @@ impl Auto {
                     Err(e) => Err(e),
                     Ok(_) => core.engine.send_paid_text("automations".into(), room_id.into(), t).map_err(|e| e.to_string()),
                 };
-                if res.is_err() {
-                    self.last.lock().unwrap().remove(&format!("{name}\t{room_id}"));
-                    self.save_state(&core.dir);
-                }
+                // Sent: the delay counts again, even when the AI reply before it failed and ended it
+                // (or this same reply would go to each new message while the model is down).
+                self.answered(&core.dir, name, room_id, res.is_ok(), now);
                 self.note(json!({ "rule": name, "chat": chat, "replied": res.is_ok(), "error": res.err() }));
             }
         }
@@ -905,6 +943,22 @@ pub fn templates() -> Value {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_timed_rule_is_not_run_hours_late() {
+        let r = super::Rule { at: Some(super::At { time: "08:00".into(), days: super::every_day(), utc_offset_minutes: 0 }), ..serde_json::from_str("{}").unwrap() };
+        let at = |min: i64| 20_000 * 86_400_000 + min * 60_000;
+        let late = |min| super::just_due(&r, at(min), super::LATE_MAX_MS);
+        assert!(!late(7 * 60 + 59), "not yet");
+        assert!(late(8 * 60) && late(8 * 60 + 59));
+        assert!(!late(9 * 60 + 1) && !late(23 * 60));
+        assert!(!super::just_due(&r, at(8 * 60 + 3), 120_000));
+        // Not times of a day.
+        for t in ["09:99", "25:00", "24:00", "-1:00", "9", ""] {
+            assert_eq!(super::minutes(t), None, "{t:?}");
+        }
+        assert_eq!(super::minutes("23:59"), Some(1439));
+    }
+
+    #[test]
     fn a_confirmed_batch_waits_until_acked() {
         let dir = std::env::temp_dir().join(format!("mosaik-auto-lease-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -942,6 +996,23 @@ mod tests {
         assert_eq!(got[0]["text"], "call back");
         assert!(!dir.join(super::QUEUE).exists(), "taken: nothing left to give again");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_fixed_reply_after_a_failed_ai_reply_keeps_the_delay() {
+        let dir = std::env::temp_dir().join(format!("mosaik-auto-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, now) = (super::Auto::default(), crate::text::now_ms());
+        a.last.lock().unwrap().insert("away\t!r".into(), now);
+        // The model is down: nothing answered yet, the rule may try again.
+        a.answered(&dir, "away", "!r", false, now);
+        assert!(!a.last.lock().unwrap().contains_key("away\t!r"));
+        // Its fixed reply went instead: not again before the delay, restart or not.
+        a.answered(&dir, "away", "!r", true, now);
+        let b = super::Auto::default();
+        b.load_state(&dir);
+        assert_eq!(b.last.lock().unwrap().get("away\t!r"), Some(&now));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

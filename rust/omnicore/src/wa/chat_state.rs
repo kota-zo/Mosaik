@@ -77,10 +77,74 @@ impl Wa {
         self.inbox.emit("room", &room, "", NET, None);
     }
 
-    /// A message starred or unstarred on the phone (`id`: its WhatsApp ID).
-    pub(crate) fn on_star(&self, jid: &str, id: &str, starred: bool) {
-        let Some(room) = self.chat_room(jid) else { return };
-        let Some(event) = self.inbox.event_of(&room, id) else { return };
+    pub(super) fn init_stars(&self) {
+        let _ = self.inbox.db().execute_batch(
+            "CREATE TABLE IF NOT EXISTS wa_star (slot INTEGER NOT NULL, id TEXT NOT NULL, starred INTEGER NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY (slot, id))",
+        );
+    }
+
+    /// Keeps a message's star state and its time; false when a newer one is already kept (an
+    /// old star replayed by a snapshot never undoes a later unstar).
+    pub(super) fn note_star(&self, id: &str, starred: bool, ts: i64) -> bool {
+        self.inbox
+            .db()
+            .execute(
+                "INSERT INTO wa_star (slot, id, starred, ts) VALUES (?1,?2,?3,?4)
+                 ON CONFLICT (slot, id) DO UPDATE SET starred=excluded.starred, ts=excluded.ts WHERE excluded.ts>=wa_star.ts",
+                params![self.slot, id, starred, ts],
+            )
+            .is_ok_and(|n| n > 0)
+    }
+
+    pub(super) fn forget_stars(&self) {
+        let _ = self.inbox.db().execute("DELETE FROM wa_star WHERE slot=?", [self.slot]);
+    }
+
+    /// A message just filed that the phone had starred before it was here (the history often
+    /// comes after the stars).
+    pub(super) fn star_filed(&self, room: &str, id: &str) {
+        let starred = self.inbox.db().query_row("SELECT starred FROM wa_star WHERE slot=? AND id=?", params![self.slot, id], |r| r.get::<_, bool>(0));
+        if starred.unwrap_or(false) {
+            self.show_star(room, id, true);
+        }
+    }
+
+    /// A message starred or unstarred on the phone (`id`: its WhatsApp ID) at `ts`.
+    pub(crate) fn on_star(&self, jid: &str, id: &str, starred: bool, ts: i64) {
+        if !self.note_star(id, starred, ts) {
+            return;
+        }
+        if let Some(room) = self.chat_room(jid) {
+            self.show_star(&room, id, starred);
+        }
+    }
+
+    /// The phone's favourite chats (its "Favourites" filter, not its pins), whole and in order:
+    /// kept as the phone files them, unless a newer list is already here.
+    pub(crate) fn on_favorites(&self, chats: Vec<String>, ts: i64) {
+        let key = self.skey("favorites");
+        let kept = self.inbox.setting(&key).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+        if kept.is_some_and(|k| k["ts"].as_i64().unwrap_or(0) > ts) {
+            return;
+        }
+        self.inbox.set_setting(&key, &serde_json::json!({ "ts": ts, "chats": chats }).to_string());
+    }
+
+    /// The rooms of the phone's favourite chats, in its order; None: its list isn't known yet
+    /// (nothing may be sent back then, it would erase favourites not seen here).
+    pub fn favorites(&self) -> Option<Vec<String>> {
+        let kept: serde_json::Value = serde_json::from_str(&self.inbox.setting(&self.skey("favorites"))?).ok()?;
+        let mut rooms: Vec<String> = vec![];
+        for room in kept["chats"].as_array()?.iter().filter_map(|c| self.chat_room(c.as_str()?)) {
+            if !rooms.contains(&room) {
+                rooms.push(room);
+            }
+        }
+        Some(rooms)
+    }
+
+    fn show_star(&self, room: &str, id: &str, starred: bool) {
+        let Some(event) = self.inbox.event_of(room, id) else { return };
         let db = self.inbox.db();
         let changed = if starred {
             db.execute("INSERT OR IGNORE INTO starred (event_id, room_id, ts) VALUES (?,?,?)", params![event, room, crate::inbox::now_ms()])
@@ -90,7 +154,7 @@ impl Wa {
         .unwrap_or(0);
         drop(db);
         if changed > 0 {
-            self.inbox.emit("starred", &room, &event, NET, None);
+            self.inbox.emit("starred", room, &event, NET, None);
         }
     }
 
@@ -156,6 +220,47 @@ impl Wa {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    use crate::inbox::{Inbox, NewMessage};
+
+    struct Quiet;
+    impl crate::inbox::ChangeListener for Quiet {
+        fn on_change(&self, _: String) {}
+    }
+
+    /// Stars from the phone: one that came before its message, and an old one replayed after a
+    /// later unstar. Its favourite chats: the newest list wins, unknown until one comes.
+    #[test]
+    fn stars_and_favorites_of_the_phone() {
+        let dir = std::env::temp_dir().join(format!("omni-wa-stars-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let inbox = Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap());
+        inbox.set_setting("wa.me", "41790000000@s.whatsapp.net");
+        let wa = Wa::new(inbox.clone(), dir.clone(), 0);
+        let chat = "41790000001@s.whatsapp.net";
+        let room = wa.room(chat, false, "Bob").unwrap();
+        let stars = || -> i64 { inbox.db().query_row("SELECT COUNT(*) FROM starred", [], |r| r.get(0)).unwrap() };
+        wa.on_star(chat, "M1", true, 100);
+        assert_eq!(stars(), 0);
+        inbox.add_message(NET, NewMessage { room: &room, remote_id: "M1", remote_sender: chat, mine: false, ts: 50, content: serde_json::json!({ "msgtype": "m.text", "body": "hi" }), status: "sent", live: false });
+        wa.star_filed(&room, "M1");
+        assert_eq!(stars(), 1);
+        wa.on_star(chat, "M1", false, 300);
+        wa.on_star(chat, "M1", true, 200);
+        assert_eq!(stars(), 0, "the later unstar stays");
+        wa.on_star(chat, "M1", true, 400);
+        assert_eq!(stars(), 1);
+
+        assert_eq!(wa.favorites(), None);
+        wa.on_favorites(vec![chat.into(), "unknown@g.us".into()], 200);
+        wa.on_favorites(vec![], 100);
+        assert_eq!(wa.favorites(), Some(vec![room]));
+        wa.on_favorites(vec![], 300);
+        assert_eq!(wa.favorites(), Some(vec![]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Mutes set on the phone (WhatsApp's 8 hours, 1 week, Always, or unmuted) as kept here.
     #[test]

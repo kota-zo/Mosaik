@@ -47,9 +47,11 @@ fn kind_of(c: &Value) -> Option<(String, String)> {
     }
 }
 
-/// Whether two contents are the same message's (see [kind_of]).
-fn same_kind(a: &Value, b: &Value) -> bool {
-    matches!((kind_of(a), kind_of(b)), (Some(x), Some(y)) if x == y)
+/// Whether two contents, `apart` ms from each other, are the same message's (see [kind_of]).
+/// A file has no words to tell it from the next one sent: only at the very same time (when in
+/// doubt, both are kept).
+fn same_kind(a: &Value, b: &Value, apart: i64) -> bool {
+    matches!((kind_of(a), kind_of(b)), (Some(x), Some(y)) if x == y && (apart == 0 || !x.1.is_empty()))
 }
 
 /// An app id (digits only).
@@ -245,7 +247,7 @@ impl Ig {
         };
         let same: Vec<(String, i64)> = found
             .into_iter()
-            .filter(|(_, c, _)| serde_json::from_str::<Value>(c).is_ok_and(|c| same_kind(&c, &content)))
+            .filter(|(_, c, ts)| serde_json::from_str::<Value>(c).is_ok_and(|c| same_kind(&c, &content, ts - it.ts_ms)))
             .map(|(ev, _, ts)| (ev, ts))
             .collect();
         let pick = match same.as_slice() {
@@ -276,10 +278,10 @@ impl Ig {
     /// neither with another match), is kept once: the web's message (replies, stars and the
     /// user's choices point at it) with the app's id and reactions. Returns how many went.
     pub(super) fn fold_web_copies(&self, room: &str) -> usize {
-        let rows: Vec<(String, String, String, String, String)> = {
+        let rows: Vec<(String, String, String, String, String, i64)> = {
             let db = self.inbox.db();
             let Ok(mut st) = db.prepare(
-                "SELECT w.event_id, w.content, a.event_id, a.content, am.remote_id FROM rs_message wm
+                "SELECT w.event_id, w.content, a.event_id, a.content, am.remote_id, a.ts-w.ts FROM rs_message wm
                    JOIN event w ON w.event_id=wm.event_id
                    JOIN event a ON a.room_id=w.room_id AND a.sender=w.sender AND a.type=w.type AND a.ts BETWEEN w.ts-?2 AND w.ts+?2
                    JOIN rs_message am ON am.event_id=a.event_id
@@ -288,17 +290,17 @@ impl Ig {
             ) else {
                 return 0;
             };
-            st.query_map(params![room, SAME_TIME_MS], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            st.query_map(params![room, SAME_TIME_MS], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
                 .map(|rows| rows.flatten().collect())
                 .unwrap_or_default()
         };
         let pairs: Vec<(String, String, String)> = rows
             .into_iter()
-            .filter(|(_, wc, _, ac, _)| match (serde_json::from_str::<Value>(wc), serde_json::from_str::<Value>(ac)) {
-                (Ok(w), Ok(a)) => same_kind(&w, &a),
+            .filter(|(_, wc, _, ac, _, apart)| match (serde_json::from_str::<Value>(wc), serde_json::from_str::<Value>(ac)) {
+                (Ok(w), Ok(a)) => same_kind(&w, &a, *apart),
                 _ => false,
             })
-            .map(|(w, _, a, _, id)| (w, a, id))
+            .map(|(w, _, a, _, id, _)| (w, a, id))
             .collect();
         let alone = |p: &&(String, String, String)| pairs.iter().filter(|q| q.0 == p.0).count() == 1 && pairs.iter().filter(|q| q.1 == p.1).count() == 1;
         let certain: Vec<(String, String, String)> = pairs.iter().filter(alone).cloned().collect();
@@ -455,6 +457,15 @@ mod tests {
 
     fn uid(id: &str) -> String {
         Inbox::user_id(NET, id)
+    }
+
+    #[test]
+    fn two_files_sent_close_together_are_not_one() {
+        let photo = |u: &str| json!({ "msgtype": "m.image", "body": "photo", "url": u });
+        assert!(same_kind(&photo("a"), &photo("b"), 0));
+        assert!(!same_kind(&photo("a"), &photo("b"), 1_500));
+        let words = json!({ "msgtype": "m.text", "body": "hello" });
+        assert!(same_kind(&words, &words, 1_500));
     }
 
     #[test]

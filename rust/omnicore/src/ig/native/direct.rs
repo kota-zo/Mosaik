@@ -65,6 +65,8 @@ pub struct NThread {
     /// Newest first, as the API gives them.
     pub items: Vec<NItem>,
     pub has_older: bool,
+    /// The answer says where older items start, or that there are none (a preview may not).
+    pub older_known: bool,
     /// Where the next (older) page of items starts.
     pub oldest_cursor: String,
     pub muted: bool,
@@ -367,6 +369,7 @@ pub fn parse_thread(v: &Value) -> Option<NThread> {
         .and_then(|l| l.as_object())
         .map(|m| m.iter().map(|(pk, seen)| (pk.clone(), us_to_ms(seen.get("timestamp")))).collect())
         .unwrap_or_default();
+    let oldest_cursor = t.get("oldest_cursor").and_then(id_str);
     // Older answers leave `is_group` out; more than one other participant is a group.
     let is_group = t.get("is_group").and_then(|g| g.as_bool()).unwrap_or(users.len() > 1);
     Some(NThread {
@@ -377,8 +380,10 @@ pub fn parse_thread(v: &Value) -> Option<NThread> {
         users,
         last_activity_ms: us_to_ms(t.get("last_activity_at")),
         items,
-        has_older: b(t, "has_older"),
-        oldest_cursor: t.get("oldest_cursor").and_then(id_str).unwrap_or_default(),
+        // Left out: trusted on its cursor, as the inbox's.
+        has_older: t.get("has_older").and_then(|h| h.as_bool()).unwrap_or(oldest_cursor.is_some()),
+        older_known: t.get("has_older").is_some_and(Value::is_boolean) || oldest_cursor.is_some(),
+        oldest_cursor: oldest_cursor.unwrap_or_default(),
         muted: b(t, "muted"),
         pinned: b(t, "is_pin"),
         read_upto,
@@ -584,6 +589,10 @@ mod tests {
         assert_eq!(t.last_activity_ms, 1_765_600_002_000);
         assert_eq!(t.items.iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), ["link", "media", "text"]);
         assert_eq!(t.oldest_cursor, "31958491200000000000000000000000001");
+        // `has_older` left out: the cursor says it; neither: not known (a preview).
+        let cut = parse_thread(&json!({ "thread_id": "1", "oldest_cursor": "9" })).unwrap();
+        assert!(cut.has_older && cut.older_known);
+        assert!(!parse_thread(&json!({ "thread_id": "1" })).unwrap().older_known);
         let mut seen = t.read_upto.clone();
         seen.sort();
         assert_eq!(seen, vec![("2222".to_string(), 1_765_600_001_500), ("3333".to_string(), 1_765_600_000_200)]);

@@ -118,8 +118,13 @@ pub fn offer_from_delta(remote: &str, update: &Struct) -> Result<String, String>
         return Err("no server SDP to apply the delta to".into());
     }
     let mut changed = 0;
-    for (k, v) in update.entries(1) {
-        let (Some(idx), Value::Struct(sec)) = (k.as_int(), v) else { continue };
+    // A map has no order: sections in theirs, or a second new one would come before the first.
+    let mut entries: Vec<(i64, &Struct)> = update.entries(1).iter().filter_map(|(k, v)| match v {
+        Value::Struct(sec) => Some((k.as_int()?, sec)),
+        _ => None,
+    }).collect();
+    entries.sort_by_key(|e| e.0);
+    for (idx, sec) in entries {
         let text = sec.string(1).replace("\r\n", "\n");
         let text = text.trim_end_matches('\n');
         if text.is_empty() {
@@ -130,7 +135,9 @@ pub fn offer_from_delta(remote: &str, update: &Struct) -> Result<String, String>
         }
         let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
         if !lines.iter().any(|l| l.starts_with("a=mid:")) {
-            lines.insert(1, format!("a=mid:{idx}"));
+            // The section it replaces keeps its own ID.
+            let mid = sections.get(idx as usize).and_then(|s| s.iter().find(|l| l.starts_with("a=mid:")).cloned());
+            lines.insert(1, mid.unwrap_or_else(|| format!("a=mid:{idx}")));
         }
         if idx as usize == sections.len() {
             sections.push(lines);
@@ -192,5 +199,12 @@ mod tests {
         assert!(out.contains("o=- 5 3 IN IP4"));
         assert!(out.contains("a=group:BUNDLE 0 1 2\r\n"));
         assert!(out.ends_with("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:2\r\na=sendonly\r\n"));
+        // Two new ones, the last given first, and one replaced that keeps its ID.
+        let sec = |m: &str| Value::Struct(Struct::new().set(1, Value::str(m)));
+        let remote = remote.replace("a=mid:1", "a=mid:data").replace("BUNDLE 0 1", "BUNDLE 0 data");
+        let entries = vec![(Value::I32(3), sec("m=video 3")), (Value::I32(2), sec("m=video 2")), (Value::I32(1), sec("m=application 1"))];
+        let out = offer_from_delta(&remote, &Struct::new().set(1, Value::Map { key: T_I32, value: T_STRUCT, entries })).unwrap();
+        assert!(out.contains("a=group:BUNDLE 0 data 2 3\r\n"), "{out}");
+        assert!(out.ends_with("m=application 1\r\na=mid:data\r\nm=video 2\r\na=mid:2\r\nm=video 3\r\na=mid:3\r\n"), "{out}");
     }
 }

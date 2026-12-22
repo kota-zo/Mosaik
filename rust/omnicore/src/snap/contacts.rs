@@ -2,8 +2,9 @@
 
 use std::collections::HashSet;
 
-use super::wire::{Fields, Value, WireResult, packet, put_bytes, put_num, raw_id, unary, uuid_string};
+use super::wire::{Fields, Value, WireResult, bytes, number, packet, put_bytes, put_num, raw_id, unary, uuid_string};
 
+#[derive(Clone)]
 pub(crate) struct PublicName {
     pub id: String,
     pub name: String,
@@ -106,8 +107,66 @@ pub(crate) fn public_info_response(grpc_web: &[u8], requested: &[&str]) -> WireR
     Ok(names)
 }
 
+/// The account's friends in an answer to `SyncFriendData`: `1: {2: [{1: user ID, 2: username,
+/// 3: name, 4: link, 10: Bitmoji, 11: its picture}]}`. Only link 2, a friend: the others are
+/// requests, people followed, blocked or removed.
+pub(crate) fn friends(grpc_web: &[u8]) -> WireResult<Vec<PublicName>> {
+    const FRIEND: i64 = 2;
+    let list = bytes(unary(grpc_web)?, 1)?.ok_or("missing Snapchat friend list")?;
+    let mut out = Vec::new();
+    for field in Fields::new(list) {
+        let (2, Value::Bytes(friend)) = field? else { continue };
+        if number(friend, 4)? != Some(FRIEND) {
+            continue;
+        }
+        let Some(id) = bytes(friend, 1)?.and_then(super::fidelius::user_id).and_then(|id| uuid_string(&id)) else { continue };
+        let text = |tag| bytes(friend, tag).ok().flatten().and_then(|b| str::from_utf8(b).ok()).map(str::trim).unwrap_or_default();
+        let (username, name) = (text(2), text(3));
+        if username.is_empty() && name.is_empty() {
+            continue;
+        }
+        let mut bitmoji = Vec::new();
+        put_bytes(&mut bitmoji, 1, text(10).as_bytes());
+        put_bytes(&mut bitmoji, 2, text(11).as_bytes());
+        out.push(PublicName {
+            id,
+            name: if name.is_empty() { username } else { name }.to_owned(),
+            avatar: bitmoji_url(&bitmoji).unwrap_or_default(),
+            username: username.to_owned(),
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_friends_are_listed_with_their_name_or_username() {
+        let person = |last: u8, username: &str, name: &str, link: u64| {
+            let mut half = vec![1 << 3 | 1, 0, 0, 0, 0, 0, 0, 0, 0, 2 << 3 | 1, last];
+            half.extend([0; 7]);
+            let mut out = Vec::new();
+            super::put_bytes(&mut out, 1, &half);
+            super::put_bytes(&mut out, 2, username.as_bytes());
+            super::put_bytes(&mut out, 3, name.as_bytes());
+            super::put_num(&mut out, 4, link);
+            super::put_bytes(&mut out, 10, b"100_1");
+            out
+        };
+        let mut list = Vec::new();
+        for p in [person(1, "ana.b", "Ana", 2), person(2, "bob", "", 2), person(3, "asked", "Asked", 3), person(4, "blocked", "B", 5)] {
+            super::put_bytes(&mut list, 2, &p);
+        }
+        let mut answer = Vec::new();
+        super::put_bytes(&mut answer, 1, &list);
+        let mut raw = super::packet(answer).unwrap();
+        raw.extend_from_slice(b"\x80\0\0\0\x10grpc-status: 0\r\n");
+        let friends = super::friends(&raw).unwrap();
+        let seen: Vec<_> = friends.iter().map(|f| (f.id.as_str(), f.name.as_str(), f.username.as_str())).collect();
+        assert_eq!(seen, [("00000000-0000-0000-0000-000000000001", "Ana", "ana.b"), ("00000000-0000-0000-0000-000000000002", "bob", "bob")]);
+        assert!(friends[0].avatar.contains("100_1"));
+    }
+
     use super::*;
 
     #[test]

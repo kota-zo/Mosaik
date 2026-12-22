@@ -481,6 +481,17 @@ pub struct Tt {
     net: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
+/// Where a chat's page of older messages starts next: "" once TikTok says there is nothing
+/// more (or leads nowhere), None to stay. An empty page whose cursor moves isn't the last.
+fn older_cursor(anchor: u64, next: u64, more: bool, empty: bool) -> Option<String> {
+    let moves = next > 0 && (anchor == 0 || next < anchor);
+    match (more, moves) {
+        (false, _) => Some(String::new()),
+        (true, true) => Some(next.to_string()),
+        (true, false) => empty.then(String::new),
+    }
+}
+
 impl Tt {
     pub fn new(inbox: Arc<Inbox>, slot: u32) -> Self {
         let browser = crate::client_id::peek_browser(&inbox, &crate::accounts::slot_key("tt", slot, "browser"), crate::client_id::network_platform(NET));
@@ -854,7 +865,8 @@ impl Tt {
             self.apply(&convs, &msgs, false).await;
             let next = m.num(4);
             let more = m.nums(5).first().copied().unwrap_or(0) != 0;
-            if !more || next == cursor || convs.is_empty() {
+            // A page without chats isn't the last one while the cursor moves.
+            if !more || next == cursor {
                 break;
             }
             cursor = next;
@@ -877,10 +889,11 @@ impl Tt {
             if !msgs.is_empty() {
                 // Chats not known here yet (a new chat): read from the inbox first.
                 let unknown: HashSet<String> = msgs.iter().filter(|x| self.room_of(&x.conv).is_none()).map(|x| x.conv.clone()).collect();
-                if !unknown.is_empty() {
-                    let _ = self.init_sync().await;
-                }
+                let read = if unknown.is_empty() { Ok(()) } else { self.init_sync().await };
                 self.apply(&[], &msgs, true).await;
+                // A new chat that couldn't be read: its messages aren't here yet. The cursor
+                // stays, so the next poll gets them again (the ones stored are skipped).
+                read?;
             }
             let next = m.num(2);
             if next > 0 && next != cursor {
@@ -904,8 +917,16 @@ impl Tt {
         }
         let (me, room, conv) = (self.clone(), room.to_string(), conv.to_string());
         tokio::spawn(async move {
-            if let Err(e) = me.load_older(&room, &conv).await {
-                log::warn!("tiktok older messages: {e}");
+            // Pages with nothing to show are gone through, a few at a time.
+            for _ in 0..5 {
+                match me.load_older(&room, &conv).await {
+                    Ok(0) if me.inbox.setting(&format!("tt.older.{room}")).is_some_and(|c| !c.is_empty()) => {}
+                    Ok(_) => break,
+                    Err(e) => {
+                        log::warn!("tiktok older messages: {e}");
+                        break;
+                    }
+                }
             }
             busy.lock().unwrap().remove(&room);
         });
@@ -931,10 +952,8 @@ impl Tt {
         self.apply(&[], &msgs, false).await;
         let next = m.num(2);
         let more = m.nums(3).first().copied().unwrap_or(0) != 0;
-        if !more || msgs.is_empty() {
-            self.inbox.set_setting(&key, "");
-        } else if next > 0 && (anchor == 0 || next < anchor) {
-            self.inbox.set_setting(&key, &next.to_string());
+        if let Some(c) = older_cursor(anchor, next, more, msgs.is_empty()) {
+            self.inbox.set_setting(&key, &c);
         }
         self.inbox.emit("room", room, "", NET, None);
         Ok(msgs.len())
@@ -1017,9 +1036,12 @@ impl Tt {
                 continue;
             }
             if recalled(m) {
-                if let Some(ev) = self.inbox.event_of(&room, &id) {
-                    let _ = self.inbox.db().execute("UPDATE event SET redacted=1 WHERE event_id=?", [&ev]);
-                    self.inbox.emit("room", &room, "", NET, None);
+                // As every network's: the text goes (or is kept, as the chat is set), the chat's
+                // preview follows. Taken back before: nothing more to do.
+                let shown = "SELECT 1 FROM event e JOIN rs_message m ON m.event_id=e.event_id WHERE m.room_id=? AND m.remote_id=? AND e.redacted=0";
+                let shown = self.inbox.db().query_row(shown, [&room, &id], |_| Ok(())).is_ok();
+                if shown {
+                    self.inbox.redact(&room, &id);
                 }
                 continue;
             }
@@ -1561,6 +1583,14 @@ pub fn is_cdn(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_page_is_not_the_end_while_the_cursor_moves() {
+        assert_eq!(older_cursor(90, 40, true, true).as_deref(), Some("40"));
+        assert_eq!(older_cursor(90, 40, false, false).as_deref(), Some(""));
+        assert_eq!(older_cursor(90, 90, true, true).as_deref(), Some(""), "leads nowhere");
+        assert_eq!(older_cursor(90, 90, true, false), None);
+    }
 
     #[test]
     fn read_indexes_hold_our_own() {

@@ -56,17 +56,17 @@ pub(crate) fn set_answer(content: &mut Value, who: &str, answer: &str, ts: i64) 
     let answers = ev.as_object_mut().map(|o| o.entry("answers").or_insert_with(|| json!({}))).and_then(Value::as_object_mut);
     let Some(answers) = answers else { return false };
     // An older answer than the one kept is not the person's latest.
-    if answers.get(who).and_then(|a| a["ts"].as_i64()).is_some_and(|t| t > ts) {
+    let kept = answers.get(who).and_then(|a| a["ts"].as_i64());
+    if kept.is_some_and(|t| t > ts) {
         return false;
     }
-    if answers.get(who).and_then(|a| a["a"].as_str()) == Some(answer) {
+    // The same answer given again (or a withdrawal) still moves its time: a late older answer
+    // must not win over it. A withdrawal stays as an empty answer with its time.
+    let same = answers.get(who).and_then(|a| a["a"].as_str()).unwrap_or("") == answer;
+    if same && kept.is_none_or(|t| t == ts) {
         return false;
     }
-    if answer.is_empty() {
-        answers.remove(who);
-    } else {
-        answers.insert(who.to_string(), json!({ "a": answer, "ts": ts }));
-    }
+    answers.insert(who.to_string(), json!({ "a": answer, "ts": ts }));
     let count = |k: &str| answers.values().filter(|a| a["a"] == k).count();
     let counts = json!({ "going": count("going"), "not_going": count("not_going"), "maybe": count("maybe") });
     ev["counts"] = counts;
@@ -158,10 +158,13 @@ impl Wa {
         let created = client.events().create(Self::jid(chat)?, params).await.map_err(err)?;
         let id = created.send_result().message_id.to_string();
         self.events_table();
-        self.inbox.db().execute(
+        // It is sent: a failure here must not say otherwise (it would be sent again).
+        if let Err(e) = self.inbox.db().execute(
             "INSERT OR REPLACE INTO wa_event (remote_id, room_id, chat, creator, from_me, secret) VALUES (?,?,?,?,1,?)",
             params![id, room, chat, created.creator().to_string(), created.secret().as_bytes().to_vec()],
-        )?;
+        ) {
+            log::warn!("whatsapp: keeping an event's secret failed: {e}");
+        }
         Ok(id)
     }
 
@@ -211,10 +214,21 @@ impl Wa {
             // Without a length: WhatsApp's own default, 7 days. A length of 0 said explicitly
             // (`secs` < 0 here) is WhatsApp's "always": pinned until unpinned.
             let until = if secs < 0 { i64::MAX } else { ts + if secs > 0 { secs } else { 7 * 86_400 } * 1000 };
-            let _ = db.execute("INSERT OR REPLACE INTO wa_pin (room_id, remote_id, until_ms, ts) VALUES (?,?,?,?)", params![room, remote, until, ts]);
+            Self::pin_state(&db, room, remote, until, ts);
         } else {
-            let _ = db.execute("DELETE FROM wa_pin WHERE room_id=? AND remote_id=?", params![room, remote]);
+            // An unpin stays as an ended pin with its time, so an older pin seen later (a
+            // history sync, a late delivery) can't bring the message back.
+            Self::pin_state(&db, room, remote, 0, ts);
         }
+    }
+
+    /// Keeps a message's pin state unless a newer one (pin or unpin) is already kept.
+    fn pin_state(db: &rusqlite::Connection, room: &str, remote: &str, until: i64, ts: i64) {
+        let _ = db.execute(
+            "INSERT INTO wa_pin (room_id, remote_id, until_ms, ts) VALUES (?1,?2,?3,?4)
+             ON CONFLICT (room_id, remote_id) DO UPDATE SET until_ms=excluded.until_ms, ts=excluded.ts WHERE excluded.ts >= wa_pin.ts",
+            params![room, remote, until, ts],
+        );
     }
 
     /// The chat's pinned messages (their WhatsApp IDs), newest pin first, ended ones left out.
@@ -282,6 +296,15 @@ mod tests {
         assert_eq!((pin_secs(None), pin_secs(Some(86_400))), (0, 86_400));
         wa.note_pin("!r", "ALWAYS", false, old, 0);
         assert_eq!(wa.pinned("!r"), vec!["MONTH".to_string()]);
+        // Pinned at 100, unpinned at 300, the pin of 200 seen late: stays unpinned.
+        let t = crate::inbox::now_ms() - 1000;
+        wa.note_pin("!r", "LATE", true, t + 100, 0);
+        wa.note_pin("!r", "LATE", false, t + 300, 0);
+        wa.note_pin("!r", "LATE", true, t + 200, 0);
+        assert_eq!(wa.pinned("!r"), vec!["MONTH".to_string()]);
+        // A newer pin after the unpin counts again.
+        wa.note_pin("!r", "LATE", true, t + 400, 0);
+        assert_eq!(wa.pinned("!r"), vec!["LATE".to_string(), "MONTH".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -297,6 +320,18 @@ mod tests {
         assert!(!set_answer(&mut c, "@wa_1", "not_going", 5));
         assert!(set_answer(&mut c, "@wa_1", "not_going", 20));
         assert_eq!(c["com.omnichat.event"]["counts"], json!({ "going": 1, "not_going": 1, "maybe": 1 }));
+        // "Going" at 100, again at 300, "maybe" of 200 arriving late: still "going".
+        let mut c = json!({ "com.omnichat.event": { "name": "Party" } });
+        assert!(set_answer(&mut c, "@wa_3", "going", 100));
+        assert!(set_answer(&mut c, "@wa_3", "going", 300));
+        assert!(!set_answer(&mut c, "@wa_3", "maybe", 200));
+        assert_eq!(c["com.omnichat.event"]["counts"]["going"], 1);
+        // A withdrawal at 400 keeps its time: a late "going" of 350 doesn't come back.
+        assert!(set_answer(&mut c, "@wa_3", "", 400));
+        assert!(!set_answer(&mut c, "@wa_3", "going", 350));
+        assert_eq!(c["com.omnichat.event"]["counts"], json!({ "going": 0, "not_going": 0, "maybe": 0 }));
+        // Withdrawing an answer never given: nothing.
+        assert!(!set_answer(&mut c, "@wa_4", "", 10));
         // Not an event: nothing.
         assert!(!set_answer(&mut json!({ "body": "x" }), "@wa_1", "going", 1));
     }

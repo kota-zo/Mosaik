@@ -16,11 +16,13 @@ use whatsapp_rust::prelude::{Client, Jid};
 use whatsapp_rust::voip::{
     CallEvent, CallHandle, KeyframeUrgency, VideoFrame, VideoSink, VideoSource, VideoState, VideoUpgradeToken,
 };
+use wacore::voip_control::{MediaRtcpFeedback, MediaRtcpReportBlock};
 
 use super::{NET, Wa, err};
 use crate::engine::EngineError;
 use crate::inbox::Inbox;
 use crate::private_space::CallShow;
+use crate::video_rate::{self, RateControl};
 
 struct ChanVideoSource(async_channel::Receiver<Vec<u8>>);
 impl VideoSource for ChanVideoSource {
@@ -77,6 +79,10 @@ struct Slot {
     account: u32,
     /// How the private space lets it show (decided as it rings).
     show: CallShow,
+    /// The chat the call is with (its room ID, empty when there is none here).
+    room: String,
+    /// The rate our camera is encoded at, following the peer's reports (see video_rate).
+    rate: RateControl,
 }
 
 /// The account slot a call is on.
@@ -105,7 +111,7 @@ impl Wa {
             let c = lock();
             let Some(s) = c.get(id) else { return };
             let data = json!({
-                "id": id, "network": NET, "state": s.state, "name": s.name, "video": s.video, "outgoing": s.outgoing, "reason": reason,
+                "id": id, "network": NET, "room": s.room, "state": s.state, "name": s.name, "video": s.video, "outgoing": s.outgoing, "reason": reason,
                 "camera": s.camera, "peer_video": s.peer_video, "video_request": s.video_request.is_some(),
             });
             (data, s.show)
@@ -114,15 +120,15 @@ impl Wa {
     }
 
     /// How a call with this chat (a person's or a group's ID, under either of a person's IDs)
-    /// may show, as the private space says.
-    fn call_show(&self, chats: &[String]) -> CallShow {
+    /// may show, as the private space says, and its room (empty when it has none here).
+    fn call_show(&self, chats: &[String]) -> (CallShow, String) {
         let mut portals: Vec<String> = vec![];
         for c in chats.iter().filter(|c| !c.is_empty()) {
             portals.push(c.clone());
             portals.extend(self.alias(c));
         }
         let room = self.inbox.dm_room_of(NET, &self.login(), &portals, "");
-        self.inbox.private.call_show(&room)
+        (self.inbox.private.call_show(&room), room)
     }
 
     fn set_call_state(&self, id: &str, state: &'static str, reason: &str) {
@@ -196,11 +202,12 @@ impl Wa {
                     Some(g) => vec![bare(g)],
                     None => [Some(&call.from), Some(call_creator), caller_pn.as_ref()].into_iter().flatten().map(bare).collect(),
                 };
-                let show = self.call_show(&chats);
+                let (show, room) = self.call_show(&chats);
                 lock().insert(call_id.clone(), Slot {
                     name, video: *is_video, camera: *is_video, peer_video: *is_video, video_request: None, outgoing: false, offer: Some(call.clone()), handle: None, mic: None, speaker: None,
                     video_tx: None, video_rx: None, video_rotation: 0, want_key: false, video_in: VecDeque::new(), key_asked: None,
-                    pending_mic: vec![], out: VecDeque::new(), muted: false, state: "ringing", account: self.slot, show,
+                    pending_mic: vec![], out: VecDeque::new(), muted: false, state: "ringing", account: self.slot, show, room,
+                    rate: RateControl::new(),
                 });
                 self.call_changed(call_id, "");
                 log::info!("whatsapp call {call_id}: ringing");
@@ -253,9 +260,9 @@ impl Wa {
         };
         log::info!("whatsapp call {}: missed without ringing ({reason})", m.call_id);
         let name = self.caller_name(&from, None, None, "");
-        let show = self.call_show(&[from]);
+        let (show, room) = self.call_show(&[from]);
         let data = json!({
-            "id": m.call_id, "network": NET, "state": "missed", "name": name, "video": false, "outgoing": false, "reason": reason,
+            "id": m.call_id, "network": NET, "room": room, "state": "missed", "name": name, "video": false, "outgoing": false, "reason": reason,
         });
         self.inbox.emit_call(NET, show, data);
     }
@@ -288,6 +295,23 @@ impl Wa {
                             }
                             wa.refresh_video(&id, "video");
                         }
+                        // The peer's reports on what it received, which our camera's rate follows.
+                        Ok(Ok(CallEvent::RtcpReceived { reports_audio, reports_video, report_blocks, feedback, .. })) => {
+                            let mut c = lock();
+                            let Some(s) = c.get_mut(&id) else { continue };
+                            let ntp = video_rate::ntp_middle(std::time::SystemTime::now());
+                            for change in rate_on_rtcp(&mut s.rate, reports_audio, reports_video, &report_blocks, &feedback, std::time::Instant::now(), ntp) {
+                                log_rate_change(&id, change);
+                            }
+                        }
+                        // The relay connection could not take all the video queued for it.
+                        Ok(Ok(CallEvent::OutboundMediaDropped { video_access_units, .. })) if video_access_units > 0 => {
+                            let mut c = lock();
+                            let Some(s) = c.get_mut(&id) else { continue };
+                            if let Some(change) = s.rate.on_send_drops(std::time::Instant::now()) {
+                                log_rate_change(&id, change);
+                            }
+                        }
                         Ok(Ok(_)) => {}
                         Ok(Err(_)) => break,
                         Err(_) => {
@@ -304,6 +328,7 @@ impl Wa {
             let h = handle.clone();
             let ended = tokio::spawn(async move { h.wait_ended().await });
             let mut connected = false;
+            let mut turn = 0u32;
             while !ended.is_finished() {
                 if !connected && handle.media_connected() {
                     connected = true;
@@ -314,6 +339,10 @@ impl Wa {
                     // with no peer event (our upgrade timing out unanswered) reach the screen
                     // too, and nothing is sent when nothing changed.
                     wa.refresh_video(&id, "");
+                    turn = turn.wrapping_add(1);
+                    if turn % 5 == 0 {
+                        rate_heartbeat(&id, &handle);
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -436,11 +465,12 @@ impl Wa {
         };
         let id = handle.call_id().to_string();
         let handle = Arc::new(handle);
-        let show = self.call_show(&[chat.to_string()]);
+        let (show, room) = self.call_show(&[chat.to_string()]);
         lock().insert(id.clone(), Slot {
             name: name.to_string(), video, camera: video, peer_video: video, video_request: None, outgoing: true, offer: None, handle: Some(handle.clone()), mic: Some(mic_tx), speaker: Some(spk_rx),
             video_tx, video_rx, video_rotation: 0, want_key: video, video_in: VecDeque::new(), key_asked: None,
-            pending_mic: vec![], out: VecDeque::new(), muted: false, state: "ringing", account: self.slot, show,
+            pending_mic: vec![], out: VecDeque::new(), muted: false, state: "ringing", account: self.slot, show, room,
+            rate: RateControl::new(),
         });
         self.call_changed(&id, "");
         self.watch_call(id.clone(), handle.clone());
@@ -743,9 +773,90 @@ pub fn call_video_send(id: &str, au: Vec<u8>) -> bool {
         (s.video_tx.clone(), std::mem::take(&mut s.want_key))
     };
     if let Some(tx) = tx {
-        let _ = tx.try_send(au);
+        let bytes = au.len();
+        let sent = tx.try_send(au).is_ok();
+        if let Some(s) = lock().get_mut(id) {
+            if sent {
+                s.rate.note_sent(bytes);
+            } else if s.state == "connected" {
+                // While the peer's phone rings nothing drains the queue yet: what overflows then
+                // says nothing about the path.
+                s.rate.note_queue_drop();
+            }
+        }
     }
     want_key
+}
+
+/// The bitrate our camera's encoder should run at, in bits a second: the rate the peer's
+/// reports allow, less what the call's FEC takes beside it. 0 when there is no such call.
+pub fn call_video_bitrate(id: &str) -> i64 {
+    lock().get(id).map(|s| i64::from(s.rate.encoder_bitrate())).unwrap_or(0)
+}
+
+/// Once a second while the call is up: frames the call's queue could not take count as the path
+/// carrying less than is sent, and FEC's measured share of the wire is taken out of the
+/// encoder's target, so video and FEC together stay at the rate chosen.
+fn rate_heartbeat(id: &str, handle: &CallHandle) {
+    let fec = handle.media_stats().video_fec_bytes_sent;
+    let mut c = lock();
+    let Some(s) = c.get_mut(id) else { return };
+    s.rate.on_fec_sent(fec);
+    if s.rate.take_queue_drops() > 0
+        && let Some(change) = s.rate.on_capture_drops(std::time::Instant::now())
+    {
+        log_rate_change(id, change);
+    }
+}
+
+/// One RTCP packet from the peer read into the camera's rate, as zapfast reads it (see
+/// video_rate): keyframe requests hold the rate, the shortest round trip of its blocks, their
+/// losses and receiver estimates move it, then what the peer says it receives of our video caps
+/// it. `ntp_now` is now in NTP's middle 32 bits.
+fn rate_on_rtcp(
+    rate: &mut RateControl,
+    reports_audio: bool,
+    reports_video: bool,
+    blocks: &[MediaRtcpReportBlock],
+    feedback: &[MediaRtcpFeedback],
+    now: std::time::Instant,
+    ntp_now: u32,
+) -> Vec<video_rate::Change> {
+    const PAYLOAD_FEEDBACK: u8 = 206;
+    let mut changes = vec![];
+    // A PLI or a FIR: a picture the peer could not rebuild.
+    if feedback.iter().any(|f| f.packet_type == PAYLOAD_FEEDBACK && matches!(f.fmt, 1 | 4)) {
+        rate.on_picture_lost(now);
+    }
+    // Every block answering one of our sender reports measures the same path; the shortest is
+    // the one least held up on the way.
+    let round_trip = blocks
+        .iter()
+        .filter_map(|b| video_rate::round_trip(b.last_sender_report, b.delay_since_last_sender_report, ntp_now))
+        .min();
+    if let Some(rt) = round_trip {
+        changes.extend(rate.on_round_trip(rt, now));
+    }
+    let losses: Vec<(u32, u8)> = blocks.iter().map(|b| (b.ssrc, b.fraction_lost)).collect();
+    let estimates: Vec<u32> = feedback
+        .iter()
+        .filter(|f| f.packet_type == PAYLOAD_FEEDBACK && f.fmt == 15)
+        .filter_map(|f| video_rate::remb_bitrate(&f.fci))
+        .collect();
+    changes.extend(rate.on_rtcp(reports_audio, reports_video, &losses, &estimates, now));
+    // After the estimates, so a path falling short is capped at what it carries even when the
+    // same packet's REMB says more. The peer's native video report covers our video alone.
+    if reports_video
+        && !reports_audio
+        && let Some(receiving) = blocks.first().and_then(|b| video_rate::peer_receiving(&b.profile_extension))
+    {
+        changes.extend(rate.on_peer_receiving(receiving, now));
+    }
+    changes
+}
+
+fn log_rate_change(id: &str, change: video_rate::Change) {
+    log::info!("whatsapp call {id}: camera rate {} -> {} kbit/s ({:?})", change.from / 1000, change.to / 1000, change.reason);
 }
 
 #[cfg(test)]
@@ -792,7 +903,8 @@ mod tests {
         lock().insert(id.into(), Slot {
             name: String::new(), video: false, camera: false, peer_video: false, video_request: None, outgoing: false, offer: None, handle: None, mic: Some(mic_tx), speaker: Some(spk_rx),
             video_tx: None, video_rx: None, video_rotation: 0, want_key: false, video_in: VecDeque::new(), key_asked: None,
-            pending_mic: vec![], out: VecDeque::new(), muted: false, state, account: 0, show: CallShow::Normal,
+            pending_mic: vec![], out: VecDeque::new(), muted: false, state, account: 0, show: CallShow::Normal, room: String::new(),
+            rate: RateControl::new(),
         });
         (mic_rx, spk_tx)
     }
@@ -858,6 +970,31 @@ mod tests {
         assert_eq!(seen.0.lock().unwrap().len(), 1);
         lock().remove("MISSED-2");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peer_rtcp_moves_the_camera_rate() {
+        let now = std::time::Instant::now();
+        let block = |ssrc, lost| MediaRtcpReportBlock::builder()
+            .ssrc(ssrc).fraction_lost(lost).cumulative_lost(0).extended_highest_sequence(0).jitter(0)
+            .last_sender_report(0).delay_since_last_sender_report(0).profile_extension(vec![]).build();
+        let remb = |fci: Vec<u8>| MediaRtcpFeedback::builder().packet_type(206).fmt(15).sender_ssrc(1).media_ssrc(0).fci(fci).build();
+        let mut rate = RateControl::new();
+        let start = rate.bitrate();
+        // A quarter of our video lost: the rate comes down, and the encoder's with it.
+        let changes = rate_on_rtcp(&mut rate, false, true, &[block(9, 64)], &[], now, 0);
+        assert_eq!(changes.len(), 1);
+        assert!(rate.bitrate() < start);
+        // The peer's estimate caps it.
+        let fci = vec![b'R', b'E', b'M', b'B', 1, 4 << 2, 0x30, 0xD4, 0, 0, 0, 9]; // 200 kbit/s
+        rate_on_rtcp(&mut rate, false, true, &[block(9, 0)], &[remb(fci)], now + Duration::from_secs(1), 0);
+        assert_eq!(rate.bitrate(), 200_000);
+        // A slot's encoder bitrate is what the app reads.
+        let id = "rate-call";
+        let _keep = slot(id, "connected");
+        assert!(call_video_bitrate(id) > 0 && call_video_bitrate(id) < 700_000);
+        assert_eq!(call_video_bitrate("no-such-call"), 0);
+        lock().remove(id);
     }
 
     #[test]

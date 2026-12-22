@@ -18,7 +18,7 @@ pub const MCP_PLANS: [&str; 4] = ["mcp_pro_monthly", "mcp_pro_yearly", "mcp_agen
 
 /// How long a payment page is watched, and reused before a new one is opened (Stripe keeps a
 /// checkout open for 24 hours).
-const WATCH: Duration = Duration::from_secs(45 * 60);
+const WATCH: Duration = Duration::from_secs(REUSE_MS as u64 / 1000);
 const REUSE_MS: i64 = 23 * 3600 * 1000;
 
 /// The checkout session in a Stripe checkout address (`…/pay/cs_live_…#…`).
@@ -84,8 +84,11 @@ pub fn poll_pause(since: Duration) -> Duration {
         Duration::from_secs(6)
     } else if since < Duration::from_secs(600) {
         Duration::from_secs(20)
-    } else {
+    } else if since < Duration::from_secs(45 * 60) {
         Duration::from_secs(60)
+    } else {
+        // The page can still be paid until it expires: looked at now and then.
+        Duration::from_secs(600)
     }
 }
 
@@ -187,6 +190,10 @@ pub fn watch_pending(core: Arc<Core>, watch: Arc<Watch>) {
 /// for a new purchase. A payment page waiting for the same plan is given again, never a second
 /// one; one waiting for another plan is closed first.
 pub fn buy(core: Arc<Core>, watch: Arc<Watch>, plan: &str) -> Result<(String, bool), String> {
+    // Checked first: a mistyped plan must not close the payment page already waiting.
+    if !MCP_PLANS.contains(&plan) {
+        return Err(format!("unknown plan {plan:?}: {}", MCP_PLANS.join(", ")));
+    }
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if core.engine.mcp_tier() == omnicore::McpTier::Free
         && let Some(p) = pending(&core.dir)
@@ -230,10 +237,10 @@ fn buy_locked(core: Arc<Core>, watch: Arc<Watch>, plan: &str) -> Result<String, 
     Ok(url)
 }
 
-/// A payment page for `plan`, for a refusal: the same rules as `buy` (the page waiting for it
-/// given again, one for another plan closed first), so two refusals never leave two pages open.
-pub fn link_for(core: Arc<Core>, watch: Arc<Watch>, plan: &str) -> Result<String, String> {
-    buy(core, watch, plan).map(|(url, _)| url)
+/// The selected billing interval matters as much as the tier.
+pub fn change_is_active(wanted: &str, status: &str) -> bool {
+    MCP_PLANS.contains(&wanted)
+        && serde_json::from_str::<Value>(status).is_ok_and(|v| v["plan"].as_str() == Some(wanted))
 }
 
 /// What closing the payment page did.
@@ -286,6 +293,13 @@ mod tests {
     fn sessions() {
         assert_eq!(super::session_of("https://checkout.stripe.com/c/pay/cs_live_a1B2c3D4e5F6#fidkdWxOYHwnPyd1"), Some("cs_live_a1B2c3D4e5F6".into()));
         assert_eq!(super::session_of("https://example.com/"), None);
+    }
+
+    #[test]
+    fn a_plan_change_is_only_active_for_the_exact_billing_period() {
+        assert!(!super::change_is_active("mcp_pro_yearly", r#"{"plan":"mcp_pro_monthly"}"#));
+        assert!(!super::change_is_active("mcp_pro_yearly", "unavailable"));
+        assert!(super::change_is_active("mcp_pro_yearly", r#"{"plan":"mcp_pro_yearly"}"#));
     }
 
     #[test]

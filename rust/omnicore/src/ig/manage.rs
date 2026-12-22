@@ -319,7 +319,7 @@ impl Ig {
             return n.leave_thread(Self::thread_long(portal)).await;
         }
         let v = self.graphql(DOC_LEAVE, json!({ "thread_fbid": self.thread_fbid(portal) })).await?;
-        if v.get("xig_ig_direct_leave_thread").is_some_and(Value::is_null) {
+        if v.get("xig_ig_direct_leave_thread").is_none_or(Value::is_null) {
             return Err(err("Instagram did not take you out of the group"));
         }
         Ok(())
@@ -372,13 +372,16 @@ impl Ig {
     /// The chat of a thread just created (its thread_fbid), once the inbox lists it.
     pub async fn room_of_new_thread(&self, thread: &str) -> R<String> {
         for _ in 0..4 {
-            self.poll_once().await?;
+            // The group exists: a failed read of the inbox is only tried again.
+            if let Err(e) = self.poll_once().await {
+                log::warn!("instagram new group: inbox not read: {e}");
+            }
             if let Some(room) = self.room_of_thread_id(thread) {
                 return Ok(room);
             }
             tokio::time::sleep(Duration::from_millis(1500)).await;
         }
-        Err(err("the new group is not in the inbox yet"))
+        Err(err("The group is created. It will show in your chats in a moment."))
     }
 
     // ---- Blocking ----
@@ -388,7 +391,12 @@ impl Ig {
         // As the app: `friendships/block|unblock/{pk}/` (ig/native/profile.rs).
         if let Some(n) = self.native_api() {
             let f = n.set_blocked(igid, block).await?;
-            if f.get("blocking").and_then(Value::as_bool).is_some_and(|b| b != block) {
+            let mut now = f.get("blocking").and_then(Value::as_bool);
+            if now.is_none() {
+                // The answer doesn't say: read as it is now.
+                now = n.friendship(igid).await.ok().and_then(|f| f.get("blocking").and_then(Value::as_bool));
+            }
+            if now != Some(block) {
                 return Err(err(if block { "Instagram did not block this account" } else { "Instagram did not unblock this account" }));
             }
             return Ok(());

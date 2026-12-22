@@ -75,6 +75,8 @@ struct State {
     error: String,
     /// Bumped by every connect/disconnect: an older connection loop sees it and stops.
     generation: u64,
+    /// The disappearing-messages loop runs (expire.rs): it outlives connections.
+    expiring: bool,
 }
 
 /// A link in progress: its events, and a way to stop the wait for them.
@@ -268,10 +270,7 @@ impl Signal {
             s.generation
         };
         // Disappearing messages go when their time is up, connected or not.
-        {
-            let _rt = rt.enter();
-            self.run_expiry(generation);
-        }
+        self.keep_expiring(rt);
         let me = self.clone();
         rt.spawn(async move {
             // Waits grow after each failure (up to a minute, a minute after a rate limit),
@@ -435,15 +434,26 @@ impl Signal {
             log::warn!("signal logout: {e}");
             return Err("Couldn't log out of Signal. Check the connection and try again.".into());
         }
-        self.forget_here();
-        Ok(())
+        // Unlinked: what is kept here must go too, or the logout isn't done. The account stays
+        // when the wipe fails, so a retry (the device already unlinked counts as done) wipes it.
+        self.forget().map_err(|e| {
+            log::warn!("signal logout: {e}");
+            "Signal unlinked this device, but its data here couldn't be erased. Try again.".to_string()
+        })
     }
 
     /// Forgets the account and its keys here, without telling Signal.
     pub fn forget_here(&self) {
+        if let Err(e) = self.forget() {
+            log::warn!("signal forget: {e}");
+        }
+    }
+
+    fn forget(&self) -> Result<(), String> {
         self.disconnect();
-        self.store.wipe();
+        let r = self.store.wipe();
         self.changed();
+        r
     }
 
     /// `DELETE /v1/devices/<ours>`, on the open connection or one opened for it; two tries.
@@ -536,7 +546,10 @@ mod logout_tests {
     }
 
     fn linked() -> (Signal, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("omni-sg-logout-{}-{}", std::process::id(), now_ms()));
+        // Numbered: two tests starting in the same millisecond would share one database.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("omni-sg-logout-{}-{}-{n}", std::process::id(), now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
         let inbox = Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap());
         let sg = Signal::new(inbox, &dir, 0);

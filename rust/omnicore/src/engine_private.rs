@@ -20,6 +20,64 @@ impl Engine {
         if self.inbox.private.hidden(room) { Err(EngineError::msg("no such chat")) } else { Ok(()) }
     }
 
+    /// Whether a call's arguments name a private chat: the chat itself, one of its messages, or a
+    /// photo, video or voice note of it. For a caller that never opens the space (mosaik-mcp):
+    /// the answer is the same while a session is open. JSON kept in a string is looked into.
+    pub fn names_private(&self, args: &Value) -> bool {
+        self.inbox.private.any() && self.names_private_in("", args)
+    }
+
+    fn names_private_in(&self, key: &str, v: &Value) -> bool {
+        match v {
+            Value::Object(o) => o.iter().any(|(k, x)| self.names_private_in(k, x)),
+            Value::Array(a) => a.iter().any(|x| self.names_private_in(key, x)),
+            Value::String(s) => {
+                // As the engine reads an ID: exactly. Longer ones aren't IDs.
+                if s.is_empty() {
+                    return false;
+                }
+                if self.inbox.private.has(s) || (s.len() < 512 && self.inbox.private.has(&self.event_room(s.clone()))) {
+                    return true;
+                }
+                if key == "uri" && self.inbox.private_media(s) {
+                    return true;
+                }
+                s.starts_with(['[', '{']) && serde_json::from_str::<Value>(s).is_ok_and(|j| self.names_private_in(key, &j))
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes what concerns a private chat out of an answer, whatever the session (see
+    /// `names_private`): the entries of a list, an object, or the chat's ID given alone.
+    pub fn leave_private_out(&self, v: &mut Value) {
+        if self.inbox.private.any() {
+            self.leave_private_out_of(v);
+        }
+    }
+
+    fn leave_private_out_of(&self, v: &mut Value) {
+        let private = |x: &Value| {
+            let one = |s: &Value| s.as_str().is_some_and(|s| self.inbox.private.has(s));
+            one(x) || ["room_id", "chat_id", "id"].iter().any(|k| one(&x[*k]))
+        };
+        if private(v) {
+            *v = Value::Null;
+            return;
+        }
+        match v {
+            Value::Object(o) => {
+                o.retain(|k, x| !self.inbox.private.has(k) && !private(x));
+                o.values_mut().for_each(|x| self.leave_private_out_of(x));
+            }
+            Value::Array(a) => {
+                a.retain(|x| !private(x));
+                a.iter_mut().for_each(|x| self.leave_private_out_of(x));
+            }
+            _ => {}
+        }
+    }
+
     fn private_session(&self) -> R<()> {
         if self.inbox.private.open_now() { Ok(()) } else { Err(closed()) }
     }
@@ -142,23 +200,34 @@ impl Engine {
     pub fn set_private_settings(&self, settings_json: String) -> R<()> {
         self.private_session()?;
         let v: Value = serde_json::from_str(&settings_json).map_err(|e| EngineError::msg(e.to_string()))?;
-        let db = self.inbox.db();
-        if let Some(g) = v["gesture"].as_str() {
-            if !valid_gesture(g) {
-                return Err(EngineError::msg("unknown way in"));
-            }
-            set_conf(&db, "gesture", g)?;
+        // All checked first, then written together: a refused value changes nothing.
+        let gesture = v["gesture"].as_str();
+        if gesture.is_some_and(|g| !valid_gesture(g)) {
+            return Err(EngineError::msg("unknown way in"));
         }
-        if let Some(n) = v["notify"].as_str() {
-            let n = if n == "neutral" { "neutral" } else { "none" };
-            set_conf(&db, "notify", n)?;
+        let notify = v["notify"].as_str().map(|n| if n == "neutral" { "neutral" } else { "none" });
+        let idle = v["idle_secs"].as_u64();
+        if idle.is_some_and(|s| !IDLE_CHOICES.contains(&s)) {
+            return Err(EngineError::msg("unknown delay"));
+        }
+        {
+            let mut db = self.inbox.db();
+            let tx = db.transaction()?;
+            if let Some(g) = gesture {
+                set_conf(&tx, "gesture", g)?;
+            }
+            if let Some(n) = notify {
+                set_conf(&tx, "notify", n)?;
+            }
+            if let Some(s) = idle {
+                set_conf(&tx, "idle", &s.to_string())?;
+            }
+            tx.commit()?;
+        }
+        if let Some(n) = notify {
             self.inbox.private.set_notify(n);
         }
-        if let Some(s) = v["idle_secs"].as_u64() {
-            if !IDLE_CHOICES.contains(&s) {
-                return Err(EngineError::msg("unknown delay"));
-            }
-            set_conf(&db, "idle", &s.to_string())?;
+        if let Some(s) = idle {
             self.inbox.private.set_idle(s);
         }
         Ok(())
@@ -359,6 +428,48 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_that_never_opens_the_space_reaches_nothing_of_it() {
+        let (e, _, dir) = engine();
+        let (secret, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33611111111@s.whatsapp.net", true, "Secret");
+        let (open, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33622222222@s.whatsapp.net", true, "Open");
+        let photo = json!({ "msgtype": "m.image", "body": "photo.jpg", "url": "mxc://omni.local/hidden" });
+        e.inbox.add_message("whatsapp", NewMessage { content: photo, ..msg(&secret, "s1", "") });
+        e.inbox.add_message("whatsapp", msg(&open, "o1", "public"));
+        let event = |room: &str| e.inbox.db().query_row("SELECT event_id FROM event WHERE room_id=?", [room], |r| r.get::<_, String>(0)).unwrap();
+        let (hidden, shown) = (event(&secret), event(&open));
+        // No private space: nothing is held back.
+        assert!(!e.names_private(&json!({ "room_id": secret })));
+        with_tier("privacy", || {
+            e.private_setup("title".into()).unwrap();
+            e.private_open("title".into()).unwrap();
+            e.private_move(secret.clone(), true).unwrap();
+            // The session is open here: held back all the same.
+            for a in [
+                json!({ "room_id": secret }),
+                json!({ "event_id": hidden }),
+                json!({ "event_id": hidden, "to_room_id": open }),
+                json!({ "args": { "poll_event_id": hidden } }),
+                json!({ "chat_ids": [open, secret] }),
+                json!({ "event_ids_json": json!([shown, hidden]).to_string() }),
+                json!({ "uri": "mxc://omni.local/hidden" }),
+            ] {
+                assert!(e.names_private(&a), "{a}");
+            }
+            for a in [json!({ "room_id": open, "event_id": shown }), json!({ "text": format!("see {secret}") }), json!({ "text": "[not json" }), json!({ "uri": "mxc://omni.local/other" }), Value::Null] {
+                assert!(!e.names_private(&a), "{a}");
+            }
+            let mut v = json!({ "reminders": [{ "room_id": secret, "text": "call" }, { "room_id": open, "text": "ok" }], "chat": { "chat_id": secret, "name": "Secret" }, "n": 2 });
+            e.leave_private_out(&mut v);
+            assert_eq!(v, json!({ "reminders": [{ "room_id": open, "text": "ok" }], "n": 2 }));
+            let mut alone = json!(secret);
+            e.leave_private_out(&mut alone);
+            assert!(alone.is_null());
+        });
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sessions_end_by_themselves() {
         let (e, _, dir) = engine();
         with_tier("privacy", || {
@@ -434,7 +545,7 @@ mod tests {
         let heard: Arc<Mutex<Vec<String>>> = Arc::default();
         let h = heard.clone();
         e.inbox.set_tap(Arc::new(move |c: &str| h.lock().unwrap().push(c.to_string())));
-        let call = || json!({ "id": "wa:1", "network": "whatsapp", "state": "ringing", "name": "Secret Person", "emojis": "🐶🐱🐭🐹" });
+        let call = || json!({ "id": "wa:1", "network": "whatsapp", "state": "ringing", "name": "Secret Person", "room": secret, "emojis": "🐶🐱🐭🐹" });
         let calls = |sink: &Collect| sink.0.lock().unwrap().iter().filter(|c| c.contains("\"kind\":\"call\"")).cloned().collect::<Vec<_>>();
         // Not private: as before, to the app and the computer.
         assert_eq!(e.inbox.private.call_show(&open), CallShow::Normal);
@@ -471,9 +582,35 @@ mod tests {
         assert_eq!(e.inbox.private.call_show(&secret), CallShow::Neutral);
         e.inbox.emit_call("whatsapp", CallShow::Neutral, call());
         let got = calls(&sink);
-        assert!(got.len() == 1 && got[0].contains("\"name\":\"Mosaik\"") && !got[0].contains("Secret") && !got[0].contains("🐶"), "{got:?}");
+        assert!(got.len() == 1 && got[0].contains("\"name\":\"Mosaik\"") && !got[0].contains("Secret") && !got[0].contains(secret.as_str()) && !got[0].contains("🐶"), "{got:?}");
         // The computer heard none of the private ones.
         assert!(heard.lock().unwrap().is_empty(), "{:?}", heard.lock().unwrap());
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Suggestions (contacts, people search) leave a closed private chat out, name and ID
+    /// included, and an account named but not here gives no one, not every account's people.
+    #[test]
+    fn suggestions_keep_private_chats_and_unknown_accounts_out() {
+        let (e, _, dir) = engine();
+        let (secret, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33611111111@s.whatsapp.net", true, "Secret");
+        let (open, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33622222222@s.whatsapp.net", true, "Open");
+        let people = |list: String| serde_json::from_str::<Vec<Value>>(&list).unwrap().iter().map(|p| p["dm_room_mxid"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+        assert_eq!(people(e.contacts("whatsapp".into()).unwrap()).len(), 2);
+        with_tier("privacy", || {
+            e.private_setup("row:about".into()).unwrap();
+            e.private_open("row:about".into()).unwrap();
+            e.private_move(secret.clone(), true).unwrap();
+            e.private_close();
+        });
+        let all = people(e.contacts("whatsapp".into()).unwrap());
+        assert!(all.contains(&open) && !all.contains(&secret), "{all:?}");
+        let found = people(e.search_users("whatsapp".into(), "Secret".into()).unwrap());
+        assert!(found.is_empty(), "{found:?}");
+        // An account named but not logged in here: nobody, never all accounts.
+        assert_eq!(e.contacts_as("whatsapp".into(), "33699999999@s.whatsapp.net".into()).unwrap(), "[]");
+        assert_eq!(e.search_users_as("whatsapp".into(), "33699999999@s.whatsapp.net".into(), "Open".into()).unwrap(), "[]");
         drop(e);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -115,6 +115,10 @@ impl Engine {
             };
             let name = current.unwrap_or_else(|| addresses.iter().map(|a| name_of(a)).collect::<Vec<_>>().join(", "));
             let (room, created) = self.inbox.room_for(NET, LOGIN, &portal(thread), addresses.len() == 1, &name);
+            if room.is_empty() {
+                // Not stored: the app keeps its place and hands these over again.
+                return Err(EngineError::msg("This chat couldn't be saved."));
+            }
             if created || self.inbox.setting(&format!("sms.addr.{room}")).is_none() {
                 self.inbox.set_setting(&format!("sms.addr.{room}"), &json!(addresses).to_string());
             }
@@ -149,6 +153,9 @@ impl Engine {
         let names: Value = serde_json::from_str(&names_json).unwrap_or(Value::Null);
         let name = addresses.iter().map(|a| names[a].as_str().filter(|s| !s.is_empty()).unwrap_or(a).to_string()).collect::<Vec<_>>().join(", ");
         let (room, created) = self.inbox.room_for(NET, LOGIN, &portal(&thread), addresses.len() == 1, &name);
+        if room.is_empty() {
+            return Err(EngineError::msg("This chat couldn't be saved."));
+        }
         if created || self.inbox.setting(&format!("sms.addr.{room}")).is_none() {
             self.inbox.set_setting(&format!("sms.addr.{room}"), &json!(addresses).to_string());
         }

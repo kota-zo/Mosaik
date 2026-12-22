@@ -201,6 +201,7 @@ impl State {
                         picture_url: t.picture_url.clone().or_else(|| old.picture_url.clone()),
                         snippet: t.snippet.clone().or_else(|| old.snippet.clone()),
                         sync_group: t.sync_group.or(old.sync_group),
+                        mute_until_ms: t.mute_until_ms.or(old.mute_until_ms),
                         ..t
                     },
                     None => t,
@@ -211,7 +212,9 @@ impl State {
             Proc::DeleteThread { thread_key } => {
                 self.threads.remove(&thread_key);
                 self.participants.remove(&thread_key);
-                self.messages.remove(&thread_key);
+                for m in self.messages.remove(&thread_key).unwrap_or_default() {
+                    self.message_threads.remove(&m.message_id);
+                }
                 ev.push(Event::ThreadDeleted { thread_key });
             }
             Proc::ThreadName { thread_key, name } => {
@@ -300,7 +303,9 @@ impl State {
                         list.insert(i, m.clone());
                         if list.len() > keep {
                             let extra = list.len() - keep;
-                            list.drain(..extra);
+                            for old in list.drain(..extra) {
+                                self.message_threads.remove(&old.message_id);
+                            }
                         }
                     }
                 }
@@ -310,6 +315,7 @@ impl State {
                 if let Some(list) = self.messages.get_mut(&thread_key) {
                     list.retain(|x| x.message_id != message_id);
                 }
+                self.message_threads.remove(&message_id);
                 ev.push(Event::MessageDeleted { thread_key, message_id });
             }
             Proc::EditMessage { message_id, text, edit_count } => {
@@ -445,7 +451,9 @@ impl State {
     /// Applies a mailbox snapshot taken mid-session (`Messenger::resnapshot_mailbox`): only what
     /// concerns the chats whose last activity moved on since we knew them (the others are
     /// already up to date here, and applying them again would replay old rows); rows of no
-    /// chat (people) as they are; the sync bookkeeping not at all (the cursor is the caller's).
+    /// chat (people) as they are. A chat whose activity didn't move but whose own row did (read,
+    /// muted, renamed, archived elsewhere meanwhile) gets that row alone, none of its messages.
+    /// The sync bookkeeping not at all (the cursor is the caller's).
     /// Gives the events and how many chats changed.
     pub fn apply_snapshot(&mut self, calls: &[ls::Call], keep: usize) -> (Vec<Event>, usize) {
         let changed: std::collections::HashSet<i64> = calls
@@ -457,6 +465,19 @@ impl State {
             })
             .collect();
         let mut ev = Vec::new();
+        for c in calls {
+            let Some(Proc::Thread(t)) = (if c.name == "deleteThenInsertThread" { ls::typed(c) } else { None }) else { continue };
+            let moved = self.threads.get(&t.thread_key).is_some_and(|old| {
+                t.last_activity_ms == old.last_activity_ms
+                    && (t.last_read_watermark_ms > old.last_read_watermark_ms
+                        || t.mute_until_ms != old.mute_until_ms
+                        || (t.folder.is_some() && t.folder != old.folder)
+                        || (t.name.is_some() && t.name != old.name))
+            });
+            if moved && !changed.contains(&t.thread_key) {
+                ev.extend(self.apply(Proc::Thread(t), keep));
+            }
+        }
         if changed.is_empty() {
             return (ev, 0);
         }
@@ -467,7 +488,28 @@ impl State {
             }
             ev.extend(self.apply(p, keep));
         }
+        self.keep_rewritten(calls, &mut ev);
         (ev, changed.len())
+    }
+
+    /// Drops the deletions of chats the same answer writes again (delete then insert), gives
+    /// messages of, or moves to an encrypted chat: only the others are chats deleted elsewhere.
+    fn keep_rewritten(&self, calls: &[ls::Call], ev: &mut Vec<Event>) {
+        if !ev.iter().any(|e| matches!(e, Event::ThreadDeleted { .. })) {
+            return;
+        }
+        let active: std::collections::HashSet<i64> = calls
+            .iter()
+            .flat_map(|c| match c.name.as_str() {
+                "updateOrInsertThread" | "deleteThenInsertThread" | "insertNewMessageRange" => [ls::typed(c).and_then(|p| p.thread_key()), None],
+                "verifyThreadExists" => [c.i64(0), None],
+                // The two keys of a chat that became encrypted.
+                "verifyHybridThreadExists" | "updateThreadAuthorityAndMappingWithOTIDFromJID" => [c.i64(0), c.i64(1)],
+                _ => [None, None],
+            })
+            .flatten()
+            .collect();
+        ev.retain(|e| !matches!(e, Event::ThreadDeleted { thread_key } if active.contains(thread_key) || self.threads.contains_key(thread_key)));
     }
 
     /// Applies a whole answer payload; gives its events and the names of procedures not used.
@@ -487,6 +529,7 @@ impl State {
                 None => other.push(c.name.clone()),
             }
         }
+        self.keep_rewritten(&calls, &mut ev);
         (ev, other)
     }
 }
@@ -1363,6 +1406,9 @@ impl Liveness {
     }
 }
 
+/// How long the rest of a cut frame is waited for (looked at on each ping).
+const REST_WAIT: Duration = Duration::from_secs(10);
+
 /// Reads and writes the WebSocket until it closes.
 async fn io_loop(inner: &Arc<Inner>, mut ws: dgw::Ws, mut rx: mpsc::UnboundedReceiver<Vec<u8>>) -> Result<(), String> {
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -1371,6 +1417,10 @@ async fn io_loop(inner: &Arc<Inner>, mut ws: dgw::Ws, mut rx: mpsc::UnboundedRec
     // each ping, since a read timeout restarted by every ping would never fire.
     let mut live = Liveness::new(std::time::Instant::now(), now_ms());
     let mut unknown_logged = 0usize;
+    // The end of a message that stops inside a frame: read with the next one, never taken for
+    // a whole frame. If the rest doesn't come, reconnecting resumes from the cursor.
+    let mut rest: Vec<u8> = Vec::new();
+    let mut rest_since = std::time::Instant::now();
     loop {
         let probe = live.deadline();
         tokio::select! {
@@ -1395,6 +1445,9 @@ async fn io_loop(inner: &Arc<Inner>, mut ws: dgw::Ws, mut rx: mpsc::UnboundedRec
                     return Ok(());
                 }
                 live.tick(std::time::Instant::now(), now_ms())?;
+                if !rest.is_empty() && rest_since.elapsed() >= REST_WAIT {
+                    return Err("a frame came cut short".into());
+                }
                 ws.send(WsMessage::binary(vec![dgw::T_PING])).await.map_err(|e| e.to_string())?;
             }
             msg = ws.next() => {
@@ -1407,10 +1460,17 @@ async fn io_loop(inner: &Arc<Inner>, mut ws: dgw::Ws, mut rx: mpsc::UnboundedRec
                 if !msg.is_binary() {
                     continue;
                 }
-                let buf: &[u8] = &msg.as_payload()[..];
+                rest.extend_from_slice(&msg.as_payload()[..]);
+                let buf = std::mem::take(&mut rest);
                 let mut replies = Vec::new();
                 let mut answers = Vec::new();
-                for f in dgw::frames(buf) {
+                let (frames, whole) = dgw::complete_frames(&buf);
+                if whole < buf.len() {
+                    log::info!("messenger: {} bytes of a frame wait for the rest", buf.len() - whole);
+                    rest = buf[whole..].to_vec();
+                    rest_since = std::time::Instant::now();
+                }
+                for f in frames {
                     match f.kind {
                         dgw::T_PING => replies.push(vec![dgw::T_PONG]),
                         dgw::T_DATA => {
@@ -1589,6 +1649,30 @@ mod tests {
         assert_eq!(s.apply(edit(2, "c"), 10).len(), 1);
         // An edit of a message not kept here still goes out (the app has it).
         assert_eq!(s.apply(Proc::EditMessage { message_id: "x".into(), text: None, edit_count: 1 }, 10).len(), 1);
+    }
+
+    #[test]
+    fn only_chats_not_written_again_are_deleted() {
+        let deleted = |others: Vec<Json>| {
+            let mut s = State::default();
+            for key in [5, 6] {
+                s.apply(Proc::Thread(Thread { thread_key: key, thread_type: 1, ..Default::default() }), 10);
+            }
+            let mut step = vec![json!(1), json!([5, "deleteThread", [19, "5"], false])];
+            step.extend(others);
+            let (ev, _) = s.apply_payload(&json!({ "name": null, "step": step }), 10);
+            assert!(s.threads.contains_key(&6));
+            ev.contains(&Event::ThreadDeleted { thread_key: 5 })
+        };
+        assert!(deleted(vec![]), "deleted on another device");
+        // Another chat's row says nothing of this one.
+        assert!(deleted(vec![json!([5, "verifyThreadExists", [19, "6"], [19, "1"]])]));
+        // Written again, before or after, or its messages given.
+        assert!(!deleted(vec![json!([5, "deleteThenInsertThread", [19, "9"], [19, "0"], "s", [9], [9], [9], [9], [19, "5"], [9], [19, "1"]])]));
+        assert!(!deleted(vec![json!([5, "verifyThreadExists", [19, "5"], [19, "1"]])]));
+        assert!(!deleted(vec![json!([5, "insertNewMessageRange", [19, "5"]])]));
+        // Now an encrypted chat: its history stays.
+        assert!(!deleted(vec![json!([5, "updateThreadAuthorityAndMappingWithOTIDFromJID", [19, "77"], [19, "5"]])]));
     }
 
     #[test]

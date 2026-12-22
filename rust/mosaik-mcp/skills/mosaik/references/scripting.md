@@ -20,6 +20,9 @@ The same scripts run from a terminal or a cron job: `mosaik-mcp script file.rhai
 | `explore(path)` | the catalog node, as in the tool |
 | `sleep(ms)`, `now()`, `time(ms)`, `to_json(x)`, `print(x)` | |
 
+Calls, deletions and public posts are refused in a script, and so is the same text, file or
+forwarded message to more than 3 chats: use `mosaik_call` and `broadcast`, which ask the user.
+
 Errors throw; catch them with `try { … } catch (e) { print(e) }`. Missing map fields are `()`,
 so test with `c.unread != () && c.unread > 0`.
 

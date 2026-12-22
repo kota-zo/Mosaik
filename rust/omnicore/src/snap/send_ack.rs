@@ -2,10 +2,11 @@
 //! the message counts as sent only when the answer names this request, this conversation and
 //! a server message ID.
 
+use super::fidelius::{Seal, Sealed};
 use super::wire::{Value, WireResult, bytes, frame, only, packet, put_bytes, put_id, put_num, raw_id, unary};
 
-/// CreateContentMessage for one text to one conversation. As in Snapchat Web's own text chats,
-/// the envelope uses the "none" encryption arm and the destination leaves Fidelius to the server.
+/// CreateContentMessage for one text to one conversation: encrypted for `recipients`, as Snapchat
+/// Web sends its texts, or in clear, the envelope and the destination saying so.
 /// `resolution` is the client's request ID echoed by the answer; `attempt` identifies this try.
 pub(crate) fn text_request(
     sender: &str,
@@ -15,6 +16,7 @@ pub(crate) fn text_request(
     resolution: u64,
     attempt: [u8; 16],
     reply_to: Option<i64>,
+    recipients: Option<&dyn Seal>,
 ) -> WireResult<Vec<u8>> {
     if resolution == 0 {
         return Err("empty Snapchat send request ID");
@@ -29,22 +31,22 @@ pub(crate) fn text_request(
     {
         put_num(&mut room, 2, v);
     }
-    let mut fidelius = Vec::new();
-    put_bytes(&mut fidelius, 3, &[]);
-    let mut destination = Vec::new();
-    put_bytes(&mut destination, 1, &room);
-    put_bytes(&mut destination, 99, &fidelius);
-
     let mut body_text = Vec::new();
     put_bytes(&mut body_text, 1, text.as_bytes());
     let mut contents = Vec::new();
     put_bytes(&mut contents, 2, &body_text);
-    let mut none = Vec::new();
-    put_bytes(&mut none, 1, &[]);
+    let Sealed { encryption, keys, contents } = match recipients {
+        Some(r) => r.seal(&contents)?,
+        None => Sealed::clear(contents),
+    };
+    let mut destination = Vec::new();
+    put_bytes(&mut destination, 1, &room);
+    put_bytes(&mut destination, 99, &keys);
     let mut envelope = Vec::new();
     put_num(&mut envelope, 2, 1);
-    put_bytes(&mut envelope, 3, &none);
+    put_bytes(&mut envelope, 3, &encryption);
     put_bytes(&mut envelope, 4, &contents);
+    put_num(&mut envelope, 7, 2); // SavePolicy::LIFETIME: a text can be saved in the chat
 
     let mut attempt_id = Vec::new();
     put_bytes(&mut attempt_id, 1, &attempt);
@@ -295,7 +297,7 @@ mod tests {
     #[test]
     fn built_text_request_is_a_plain_chat_to_one_room_and_reads_back() {
         const ME: &str = "aabbccdd-0000-4000-8000-000000000001";
-        let raw = text_request(ME, ROOM, 42, "Bonjour", RESOLUTION, [7; 16], None).unwrap();
+        let raw = text_request(ME, ROOM, 42, "Bonjour", RESOLUTION, [7; 16], None, None).unwrap();
         // The answer for this request and room confirms it, and nothing else does.
         let ack = response(&[receipt(ROOM, MESSAGE, "", 0)], RESOLUTION, 0);
         assert_eq!(verify_text_exchange(&raw, &ack, ROOM), Ok(MESSAGE as i64));
@@ -312,6 +314,8 @@ mod tests {
             super::super::chat_text::decode_chat(envelope).unwrap(),
             Some(super::super::wire::ChatBody::Text("Bonjour".into()))
         );
+        // As Snapchat Web's texts: a save policy (2, LIFETIME), and no field 6.
+        assert_eq!((bytes(envelope, 6), uint(envelope, 7)), (Ok(None), Ok(Some(2))));
         let attempt = bytes(bytes(body, 8).unwrap().unwrap(), 1).unwrap().unwrap();
         assert_eq!(bytes(attempt, 1).unwrap(), Some(&[7u8; 16][..]));
     }
@@ -319,11 +323,11 @@ mod tests {
     #[test]
     fn refuses_to_build_an_empty_or_unaddressed_text() {
         const ME: &str = "aabbccdd-0000-4000-8000-000000000001";
-        assert!(text_request(ME, ROOM, 0, " ", RESOLUTION, [1; 16], None).is_err());
-        assert!(text_request(ME, ROOM, 0, "x", 0, [1; 16], None).is_err());
-        assert!(text_request(ME, "not-a-room", 0, "x", RESOLUTION, [1; 16], None).is_err());
+        assert!(text_request(ME, ROOM, 0, " ", RESOLUTION, [1; 16], None, None).is_err());
+        assert!(text_request(ME, ROOM, 0, "x", 0, [1; 16], None, None).is_err());
+        assert!(text_request(ME, "not-a-room", 0, "x", RESOLUTION, [1; 16], None, None).is_err());
         // An unknown version is left out rather than sent as zero.
-        let raw = text_request(ME, ROOM, 0, "x", RESOLUTION, [1; 16], None).unwrap();
+        let raw = text_request(ME, ROOM, 0, "x", RESOLUTION, [1; 16], None, None).unwrap();
         let mut data = raw.as_slice();
         let (_, body) = frame(&mut data).unwrap();
         let room = bytes(bytes(body, 3).unwrap().unwrap(), 1).unwrap().unwrap();

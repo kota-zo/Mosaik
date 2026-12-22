@@ -1,4 +1,8 @@
 // WhatsApp: own profile, finding people, groups, blocking, disappearing messages and polls.
+//
+// The status audience (`status_audience`, `status_recipients`) is adapted from zapfast
+// (src/backend/worker/statuses.rs), MIT, Copyright (c) 2026 Carmine Paolino,
+// https://github.com/crmne/zapfast.
 
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -170,32 +174,84 @@ impl Wa {
 
     /// Deletes the chat on the phone and the other linked devices too.
     pub async fn delete_chat(&self, chat: &str) -> R<()> {
-        self.client()?.chat_actions().delete_chat(&Self::jid(chat)?, true, None).await.map_err(err)
+        self.client()?.chat_actions().delete_chat(&chat.parse::<Jid>().map_err(|e| err(format!("{e:?}")))?, true, None).await.map_err(err)
     }
 
     // ---- Own status ----
 
-    /// Posts a status to the people of the one-to-one chats (text on a colour, or a photo or
-    /// video with an optional caption).
+    /// The people a status goes to and the privacy mode that names them, from the audience the
+    /// phone set ("My contacts", "My contacts except…", "Only share with…", close friends or
+    /// a list), as WhatsApp's own apps send it. An audience not synced here yet, unknown, or
+    /// that comes to nobody is an error: never a reason to send to everyone stored here.
+    async fn status_recipients(&self, client: &whatsapp_rust::Client) -> R<(Vec<Jid>, whatsapp_rust::StatusPrivacySetting, &'static str)> {
+        use whatsapp_rust::StatusPrivacySetting;
+        use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
+        let Some(audience) = client.status().audience() else {
+            return Err(err(NoAudience::Unsynced.message()));
+        };
+        let mode = audience.mode.as_ref().and_then(|m| m.as_known());
+        let canonical = |j: &str| self.status_canonical(j);
+        let listed: Vec<String> = audience.user_jid.iter().map(|j| canonical(j)).collect();
+        let selected: Vec<String> =
+            audience.custom_lists.iter().filter(|l| l.is_selected == Some(true)).flat_map(|l| l.user_jid.iter()).map(|j| canonical(j)).collect();
+        let saved: Vec<String> = {
+            let ids: Vec<String> = {
+                let db = self.inbox.db();
+                let mut st = db.prepare("SELECT jid FROM wa_contact WHERE slot=? AND name<>''")?;
+                st.query_map(params![self.slot], |r| r.get::<_, String>(0))?.flatten().collect()
+            };
+            ids.iter().map(|j| canonical(j)).collect()
+        };
+        let people = status_audience(mode, &saved, &listed, &selected).map_err(|why| err(why.message()))?;
+        let (privacy, name) = match mode {
+            Some(Mode::CONTACTS) => (StatusPrivacySetting::Contacts, "contacts"),
+            Some(Mode::DENY_LIST) => (StatusPrivacySetting::DenyList, "contacts_except"),
+            Some(Mode::ALLOW_LIST) => (StatusPrivacySetting::AllowList, "only_share_with"),
+            Some(Mode::CLOSE_FRIENDS) => (StatusPrivacySetting::AllowList, "close_friends"),
+            _ => (StatusPrivacySetting::AllowList, "list"),
+        };
+        Ok((people.iter().filter_map(|p| p.parse::<Jid>().ok()).collect(), privacy, name))
+    }
+
+    /// A person as this account files them for the audience: the phone number when the LID's
+    /// is known, so both forms of one person count once.
+    fn status_canonical(&self, jid: &str) -> String {
+        let j = super::identity::bare_jid(jid);
+        if j.ends_with("@lid")
+            && let Some(pn) = self.alias(&j).filter(|p| p.ends_with("@s.whatsapp.net"))
+        {
+            return pn;
+        }
+        j
+    }
+
+    /// Who a status would reach now, for the app to show before posting: `{known, mode,
+    /// count}` (mode: contacts, contacts_except, only_share_with, close_friends or list), or
+    /// `{known: false, reason}` when it can't be told (then nothing is posted).
+    pub async fn status_audience_info(&self) -> Value {
+        let client = match self.client() {
+            Ok(c) => c,
+            Err(e) => return json!({ "known": false, "reason": e.to_string() }),
+        };
+        match self.status_recipients(&client).await {
+            Ok((people, _, mode)) => json!({ "known": true, "mode": mode, "count": people.len() }),
+            Err(e) => json!({ "known": false, "reason": e.to_string() }),
+        }
+    }
+
+    /// Posts a status to the audience the phone set (see `status_recipients`), as text on a
+    /// colour, or a photo or video with an optional caption.
     pub async fn post_status(&self, text: &str, bg_argb: u32, media: Option<(Vec<u8>, String, u32)>) -> R<String> {
         use whatsapp_rust::StatusSendOptions;
         use whatsapp_rust::download::MediaType;
         let client = self.client()?;
-        let login = self.login();
-        let recipients: Vec<Jid> = {
-            let db = self.inbox.db();
-            let mut st = db.prepare("SELECT portal_id FROM room WHERE network=? AND login_id=? AND is_dm=1 AND (portal_id LIKE '%@s.whatsapp.net' OR portal_id LIKE '%@lid')")?;
-            
-            st.query_map(rusqlite::params![NET, login], |r| r.get::<_, String>(0))?.flatten().filter_map(|p| p.parse::<Jid>().ok()).collect()
-        };
-        if recipients.is_empty() {
-            return Err(err("no contacts to show the status to yet"));
-        }
+        let (recipients, privacy, _) = self.status_recipients(&client).await?;
+        let options = || StatusSendOptions::default().with_privacy(privacy);
         let caption = (!text.is_empty()).then_some(text);
         let sent = match media {
             None => {
                 let font = wa::message::extended_text_message::FontType::default();
-                client.status().send_text(text, bg_argb, font, &recipients, StatusSendOptions::default()).await.map_err(err)?
+                client.status().send_text(text, bg_argb, font, &recipients, options()).await.map_err(err)?
             }
             Some((data, mime, secs)) => {
                 let video = mime.starts_with("video/");
@@ -204,9 +260,9 @@ impl Wa {
                     .await
                     .map_err(err)?;
                 if video {
-                    client.status().send_video(up, vec![], secs, caption, &recipients, StatusSendOptions::default()).await.map_err(err)?
+                    client.status().send_video(up, vec![], secs, caption, &recipients, options()).await.map_err(err)?
                 } else {
-                    client.status().send_image(up, vec![], caption, &recipients, StatusSendOptions::default()).await.map_err(err)?
+                    client.status().send_image(up, vec![], caption, &recipients, options()).await.map_err(err)?
                 }
             }
         };
@@ -583,9 +639,84 @@ pub(crate) fn init_poll_tables(db: &mut rusqlite::Connection) -> rusqlite::Resul
     tx.commit()
 }
 
+/// Why a status has nobody to go to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NoAudience {
+    /// The phone's audience setting has not reached this device yet, or its mode is unknown.
+    Unsynced,
+    /// The audience comes to nobody.
+    Nobody,
+    /// "My contacts except…" names someone by a LID whose number isn't known here: the saved
+    /// contact they are could not be left out.
+    Unmatched,
+}
+
+impl NoAudience {
+    fn message(&self) -> &'static str {
+        match self {
+            NoAudience::Unsynced => "Your WhatsApp status audience hasn't reached Mosaik yet: save your Status privacy again on your phone, then try again",
+            NoAudience::Nobody => "Your WhatsApp status audience has nobody in it",
+            NoAudience::Unmatched => "Your WhatsApp status audience leaves out someone Mosaik doesn't know yet",
+        }
+    }
+}
+
+/// The people a status goes to for one audience mode, every ID already as the account files
+/// it (`status_canonical`): saved contacts, the listed people (allowed, or left out for a
+/// deny list) and the people of the selected lists. A restricted audience that names nobody
+/// is never widened to everyone (adapted from zapfast, MIT).
+pub(crate) fn status_audience(
+    mode: Option<wa::sync_action_value::status_privacy_action::StatusDistributionMode>,
+    saved: &[String],
+    listed: &[String],
+    selected: &[String],
+) -> Result<Vec<String>, NoAudience> {
+    use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
+    let Some(mode) = mode else { return Err(NoAudience::Unsynced) };
+    let mut people: Vec<String> = match mode {
+        Mode::CONTACTS => saved.to_vec(),
+        Mode::ALLOW_LIST => listed.to_vec(),
+        Mode::DENY_LIST => {
+            if listed.iter().any(|j| j.ends_with("@lid")) {
+                return Err(NoAudience::Unmatched);
+            }
+            saved.iter().filter(|j| !listed.contains(j)).cloned().collect()
+        }
+        Mode::CLOSE_FRIENDS | Mode::CUSTOM_LIST => selected.to_vec(),
+        #[allow(unreachable_patterns)]
+        _ => return Err(NoAudience::Unsynced),
+    };
+    people.retain(|j| j.ends_with("@s.whatsapp.net") || j.ends_with("@lid"));
+    people.sort();
+    people.dedup();
+    if people.is_empty() { Err(NoAudience::Nobody) } else { Ok(people) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A status goes to the audience the phone set, never wider: saved contacts, all but those
+    /// left out, only those listed, or the selected list; nobody, an unknown mode, or a deny
+    /// list naming an unknown LID stop the post.
+    #[test]
+    fn a_status_goes_to_the_phones_audience_only() {
+        use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let saved = v(&["1@s.whatsapp.net", "2@s.whatsapp.net", "3@s.whatsapp.net", "2@s.whatsapp.net"]);
+        assert_eq!(status_audience(None, &saved, &[], &[]), Err(NoAudience::Unsynced));
+        assert_eq!(status_audience(Some(Mode::CONTACTS), &saved, &[], &[]).unwrap(), v(&["1@s.whatsapp.net", "2@s.whatsapp.net", "3@s.whatsapp.net"]));
+        assert_eq!(status_audience(Some(Mode::DENY_LIST), &saved, &v(&["2@s.whatsapp.net"]), &[]).unwrap(), v(&["1@s.whatsapp.net", "3@s.whatsapp.net"]));
+        assert_eq!(status_audience(Some(Mode::DENY_LIST), &saved, &v(&["9@lid"]), &[]), Err(NoAudience::Unmatched));
+        assert_eq!(status_audience(Some(Mode::ALLOW_LIST), &saved, &v(&["3@s.whatsapp.net"]), &[]).unwrap(), v(&["3@s.whatsapp.net"]));
+        // "Only share with" nobody is nobody, not every contact.
+        assert_eq!(status_audience(Some(Mode::ALLOW_LIST), &saved, &[], &[]), Err(NoAudience::Nobody));
+        assert_eq!(status_audience(Some(Mode::CLOSE_FRIENDS), &saved, &[], &v(&["4@lid"])).unwrap(), v(&["4@lid"]));
+        assert_eq!(status_audience(Some(Mode::CUSTOM_LIST), &saved, &saved, &[]), Err(NoAudience::Nobody));
+        assert_eq!(status_audience(Some(Mode::CONTACTS), &[], &[], &[]), Err(NoAudience::Nobody));
+        // A group or a broadcast is no one to send a status to.
+        assert_eq!(status_audience(Some(Mode::ALLOW_LIST), &[], &v(&["1@g.us"]), &[]), Err(NoAudience::Nobody));
+    }
 
     /// A poll from the phone's history comes with its votes as the hashes of the answers'
     /// names: each one finds its answer, whatever the order.

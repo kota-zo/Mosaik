@@ -43,9 +43,11 @@ impl Covered {
 }
 
 /// What a window asked from `start` (`i64::MAX`: the latest) covered, from the lowest and
-/// highest IDs it gave. An empty one says there is nothing at or below `start`.
-pub(super) fn window(start: i64, span: Option<(i64, i64)>) -> Option<(i64, i64)> {
+/// highest IDs it gave. An empty one says there is nothing at or below `start`, unless it held
+/// messages that couldn't be read (`opaque` of them): then nothing is known, asked again later.
+pub(super) fn window(start: i64, span: Option<(i64, i64)>, opaque: usize) -> Option<(i64, i64)> {
     match span {
+        None if opaque > 0 => None,
         Some((lo, hi)) if start == i64::MAX => Some((lo, hi)),
         Some((lo, hi)) => Some((lo, hi.max(start))),
         None if start == i64::MAX => None,
@@ -65,7 +67,7 @@ mod tests {
         c.add(100, 160);
         // Messages 41 to 99 were never asked for.
         assert_eq!(c.hole_above(5), Some(99));
-        let (lo, hi) = window(99, Some((60, 97))).unwrap();
+        let (lo, hi) = window(99, Some((60, 97)), 0).unwrap();
         c.add(lo, hi);
         assert_eq!(c.hole_above(5), Some(59));
         // A page reaching into what was read joins the two.
@@ -79,10 +81,12 @@ mod tests {
         let mut c = Covered::default();
         c.add(100, 160);
         assert_eq!(c.hole_above(3), Some(99));
-        let (lo, hi) = window(99, None).unwrap();
+        let (lo, hi) = window(99, None, 0).unwrap();
         c.add(lo, hi);
         assert_eq!((c.hole_above(3), c.next_below(120)), (None, None));
-        assert_eq!(window(i64::MAX, None), None);
+        assert_eq!(window(i64::MAX, None, 0), None);
+        // Messages were there but couldn't be read: not the start of the chat.
+        assert_eq!(window(99, None, 2), None);
     }
 
     #[test]

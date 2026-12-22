@@ -21,8 +21,12 @@ struct Inner {
     sent: VecDeque<(Instant, String)>,
     last_in_chat: HashMap<String, Instant>,
     new_chats: VecDeque<Instant>,
-    texts: HashMap<u64, Vec<String>>,
+    /// The chats a text went to, and when it last did.
+    texts: HashMap<u64, (Instant, Vec<String>)>,
 }
+
+/// How long a text sent is remembered (the same one to many chats, over a day).
+const TEXT_KEEP: Duration = Duration::from_secs(24 * 3600);
 
 fn hash(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -40,6 +44,9 @@ impl Pace {
         while s.sent.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(3600)) {
             s.sent.pop_front();
         }
+        // A server that runs for months: what no longer counts goes.
+        s.last_in_chat.retain(|_, t| now.duration_since(*t) < Duration::from_secs(60));
+        s.texts.retain(|_, (t, _)| now.duration_since(*t) < TEXT_KEEP);
         let mut notes = vec![];
         if let Some(prev) = s.last_in_chat.insert(chat.to_string(), now)
             && now.duration_since(prev) < Duration::from_secs(2)
@@ -56,7 +63,8 @@ impl Pace {
             notes.push(format!("{hour} messages in the last hour (recommended: ≤300)"));
         }
         if let Some(text) = text.filter(|t| t.trim().len() >= 12) {
-            let chats = s.texts.entry(hash(text)).or_default();
+            let (at, chats) = s.texts.entry(hash(text)).or_insert_with(|| (now, vec![]));
+            *at = now;
             if !chats.iter().any(|c| c == chat) {
                 chats.push(chat.to_string());
             }
@@ -96,4 +104,27 @@ fn advice(notes: Vec<String>) -> Option<String> {
             notes.join("; ")
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_no_longer_counts_is_forgotten() {
+        let p = Pace::default();
+        for i in 0..6 {
+            p.sent(&format!("c{i}"), Some("the very same text"));
+        }
+        assert!(p.sent("c6", Some("the very same text")).is_some_and(|n| n.contains("7 different chats")));
+        {
+            let mut s = p.inner.lock().unwrap();
+            let Some(old) = Instant::now().checked_sub(TEXT_KEEP + Duration::from_secs(1)) else { return };
+            s.texts.values_mut().for_each(|(t, _)| *t = old);
+            s.last_in_chat.values_mut().for_each(|t| *t = old);
+        }
+        p.sent("new", Some("another text, longer"));
+        let s = p.inner.lock().unwrap();
+        assert_eq!((s.texts.len(), s.last_in_chat.len()), (1, 1));
+    }
 }

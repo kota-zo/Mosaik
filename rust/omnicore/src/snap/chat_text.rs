@@ -1,5 +1,6 @@
 use super::fidelius::FideliusIdentity;
-use super::wire::{ChatBody, Fields, Value, WireResult, bytes, decode_text_contents, only};
+use super::kraken;
+use super::wire::{ChatBody, Fields, Value, WireResult, bytes, decode_text_contents, only, put_bytes};
 use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
@@ -65,8 +66,57 @@ fn decrypt_envelope_contents(
             let key = bytes(params, 2)?.ok_or("Missing Snapchat chat key")?;
             Ok(Some(decrypt(content_iv(params)?, key, contents)?))
         }
+        // A group's own encryption: `None` too when this device has no key for it.
+        Some((7, Value::Bytes(params))) => Ok(open_group(params, destination, sender_uid, fidelius, contents).map(|m| m.contents)),
         _ => Ok(Some(Vec::new())),
     }
+}
+
+fn open_group(params: &[u8], destination: &[u8], sender: &[u8], fidelius: Option<&FideliusIdentity>, contents: &[u8]) -> Option<kraken::Opened> {
+    kraken::open(&fidelius?.groups.lock().unwrap(), params, destination, sender, contents)
+}
+
+/// What a save says of the message's encryption (`UpdateContentMessage` action 6, field 1): the
+/// server keeps the message under it for everyone in the chat. Nothing for a message in clear; one
+/// encrypted for devices (arm 5) or for a group (arm 7) is saved with its own key (arm 6), as
+/// every encrypted message saved by Snapchat's apps is; one already under a shared key keeps it.
+/// An encrypted message that can't be opened here is an error: saved as if it were in clear,
+/// nobody could read it.
+pub(super) fn save_encryption(
+    envelope: &[u8],
+    destination: &[u8],
+    sender_uid: &[u8],
+    recipient_uid: &[u8],
+    fidelius: Option<&FideliusIdentity>,
+) -> WireResult<Vec<u8>> {
+    const UNREAD: &str = "This message can't be read here, so it can't be saved from here.";
+    let mode = bytes(envelope, 3)?.unwrap_or_default();
+    let contents = bytes(envelope, 4)?.unwrap_or_default();
+    let mut out = Vec::new();
+    let (iv, key) = if let Some(params) = bytes(mode, 5)? {
+        let iv = content_iv(params)?;
+        let key = match bytes(params, 16)?.filter(|k| !k.is_empty()) {
+            Some(key) => key.to_vec(),
+            None => fidelius
+                .and_then(|f| f.open_eel(params, destination, sender_uid, recipient_uid, contents).ok())
+                .map(|(_, key)| key)
+                .ok_or(UNREAD)?,
+        };
+        (*iv, key)
+    } else if let Some(params) = bytes(mode, 7)? {
+        let opened = open_group(params, destination, sender_uid, fidelius, contents).ok_or(UNREAD)?;
+        (opened.iv, opened.key)
+    } else {
+        if bytes(mode, 1)?.is_none() {
+            out.extend_from_slice(mode);
+        }
+        return Ok(out);
+    };
+    let mut shared = Vec::new();
+    put_bytes(&mut shared, 1, &iv);
+    put_bytes(&mut shared, 2, &key);
+    put_bytes(&mut out, 6, &shared);
+    Ok(out)
 }
 
 /// Encrypt plaintext `Contents` protobuf bytes using Snapchat's ClearTextEelKeyEncryption (AES-128-GCM, arm 6).
@@ -92,10 +142,13 @@ pub(crate) fn decrypt_bolt_media(ciphertext: &[u8], key: &[u8], iv: &[u8]) -> Wi
     let mut buf = ciphertext.to_vec();
     let dec = cbc::Decryptor::<aes::Aes256>::new_from_slices(key, iv)
         .map_err(|_| "Invalid Snapchat media key or IV")?;
-    let plain = dec
+    let n = dec
         .decrypt_padded::<Pkcs7>(&mut buf)
-        .map_err(|_| "Snapchat media decryption failed")?;
-    Ok(plain.to_vec())
+        .map_err(|_| "Snapchat media decryption failed")?
+        .len();
+    // In place: a video is not held a third time.
+    buf.truncate(n);
+    Ok(buf)
 }
 
 /// Try parsing a `BoltContentObject` (fields 2 = content_id, 6 = packed/varint location_id).
@@ -402,19 +455,93 @@ fn find_media_meta(data: &[u8], depth: u8) -> Option<MediaMeta> {
     None
 }
 
+/// The media reference lists of an envelope (field 5, repeated): one for each SnapDoc.
+fn media_lists(envelope: &[u8]) -> Vec<&[u8]> {
+    Fields::new(envelope)
+        .flatten()
+        .filter_map(|f| match f {
+            (5, Value::Bytes(list)) => Some(list),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The file one SnapDoc's media names in its reference list: the reference whose place (6) is
+/// the media's own (`mediaId` 18 → 1), else the list's first, as Snapchat's web client takes it.
+fn ref_in_list(list: &[u8], place: Option<u64>) -> Option<(String, u64)> {
+    let refs: Vec<&[u8]> = Fields::new(list)
+        .flatten()
+        .filter_map(|f| match f {
+            (1, Value::Bytes(r)) => Some(r),
+            _ => None,
+        })
+        .collect();
+    // A place of 0 isn't written.
+    let place_of = |r: &[u8]| match only(r, 6) {
+        Ok(Some(Value::Varint(n))) => n,
+        _ => 0,
+    };
+    let chosen = refs.iter().find(|r| place.is_some_and(|p| place_of(r) == p)).or_else(|| refs.first())?;
+    let mut fallback = None;
+    parse_media_ref(chosen, &mut fallback).or(fallback)
+}
+
+/// The photos and videos of an `ExternalMedia` (`{3: SnapDoc}`, repeated): the first SnapDoc's
+/// file is in the envelope's first reference list, the second's in the second, and so on.
+fn chat_media(envelope: &[u8], media: &[u8]) -> Vec<ChatBody> {
+    let lists = media_lists(envelope);
+    let docs = Fields::new(media).flatten().filter_map(|f| match f {
+        (3, Value::Bytes(doc)) => Some(doc),
+        _ => None,
+    });
+    docs.enumerate()
+        .filter_map(|(i, doc)| {
+            let m = find_media_meta(doc, 0)?;
+            // playback (5) → layer (1) → media (1) → mediaId (18) → its place (1).
+            let step = |d, tag| bytes(d, tag).ok().flatten();
+            let place = step(doc, 5).and_then(|p| step(p, 1)).and_then(|l| step(l, 1)).and_then(|m| step(m, 18)).and_then(|id| match only(id, 1) {
+                Ok(Some(Value::Varint(n))) => Some(n),
+                _ => None,
+            });
+            let (content_id, location_id) = lists.get(i).and_then(|l| ref_in_list(l, place))?;
+            Some(ChatBody::Media { content_id, location_id, key: m.key, iv: m.iv, is_video: m.media_type == 1, width: m.width, height: m.height })
+        })
+        .collect()
+}
+
+/// One body for what a message holds: itself when alone.
+fn gathered(mut bodies: Vec<ChatBody>) -> Option<ChatBody> {
+    if bodies.len() > 1 { Some(ChatBody::Gallery(bodies)) } else { bodies.pop() }
+}
+
+/// A voice note's length, from its `Note`: audio (1) → its metadata (1), field 13. That
+/// metadata isn't the SnapDoc's, whose field 13 is something else. Notes sent by earlier
+/// versions of Mosaik carry it in field 15.
+fn voice_duration(note: &[u8]) -> i64 {
+    let meta = bytes(note, 1).ok().flatten().and_then(|a| bytes(a, 1).ok().flatten());
+    let read = |tag| match meta.and_then(|m| only(m, tag).ok().flatten()) {
+        Some(Value::Varint(ms)) if ms > 0 => i64::try_from(ms).ok(),
+        _ => None,
+    };
+    read(13).or_else(|| read(15)).unwrap_or(0)
+}
+
 /// A Snap's timer, from its decrypted `Contents`: `snapDoc` (11) → playback (5) →
-/// characteristics (2), which hold `1` (no time limit), `3` (seconds) or `2` (a video played
-/// once), as Mosaik's own sender writes them (see `upload::encode_snapdoc`).
+/// characteristics (2), which hold `6` (no time limit), `7` (a video played once) or `8`
+/// (seconds, more exactly in milliseconds in `11`); `5` says whether there is sound.
 pub(super) fn snap_timer(contents: &[u8]) -> Option<u32> {
     let doc = bytes(contents, 11).ok().flatten()?;
     let playback = bytes(doc, 5).ok().flatten()?;
     let traits = bytes(playback, 2).ok().flatten()?;
-    if only(traits, 1).ok().flatten().is_some() {
+    if only(traits, 6).ok().flatten().is_some() {
         return Some(0);
     }
-    match only(traits, 3).ok().flatten() {
-        Some(Value::Varint(n)) if n > 0 => u32::try_from(n).ok(),
-        _ => None,
+    let secs = dimension(traits, 8);
+    let ms = dimension(traits, 11);
+    match (secs, ms) {
+        (0, _) => None,
+        (secs, 0) => Some(secs),
+        (_, ms) => Some(ms.div_ceil(1000)),
     }
 }
 
@@ -424,7 +551,24 @@ pub(super) fn decode_envelope(envelope: &[u8]) -> WireResult<Option<ChatBody>> {
     decode_envelope_with_fidelius(envelope, &[], &[], &[], None)
 }
 
+/// A message's body, a group's message this device has no key for told apart from one encrypted
+/// for other devices: asking for that one again wouldn't help.
 pub(super) fn decode_envelope_with_fidelius(
+    envelope: &[u8],
+    destination: &[u8],
+    sender_uid: &[u8],
+    recipient_uid: &[u8],
+    fidelius: Option<&FideliusIdentity>,
+) -> WireResult<Option<ChatBody>> {
+    let body = decode_body(envelope, destination, sender_uid, recipient_uid, fidelius)?;
+    let for_group = || bytes(bytes(envelope, 3).ok()??, 7).ok()?;
+    Ok(match body {
+        Some(ChatBody::DeviceEncrypted) if for_group().is_some() => Some(ChatBody::GroupEncrypted),
+        body => body,
+    })
+}
+
+fn decode_body(
     envelope: &[u8],
     destination: &[u8],
     sender_uid: &[u8],
@@ -475,7 +619,7 @@ pub(super) fn decode_envelope_with_fidelius(
             let viewable = !content_id.is_empty()
                 && (meta.is_some() || (!plain.is_empty() && (save_policy == 2 || content_id.starts_with("https://"))));
             let (is_video, width, height, duration_ms, key, iv) = match meta {
-                Some(m) => (m.media_type == 1 || m.media_type == 2 || has_audio, m.width, m.height, m.duration_ms, m.key, m.iv),
+                Some(m) => (m.media_type == 1 || has_audio, m.width, m.height, m.duration_ms, m.key, m.iv),
                 None => (has_audio, 0, 0, 0, Vec::new(), Vec::new()),
             };
             Ok(Some(ChatBody::Snap {
@@ -513,13 +657,26 @@ pub(super) fn decode_envelope_with_fidelius(
             let Some(plain) = decrypt_envelope_contents(envelope, destination, sender_uid, recipient_uid, fidelius, false)? else {
                 return Ok(Some(ChatBody::DeviceEncrypted));
             };
+            // An answer to a Snap or a story comes as this kind too: its media are the ones
+            // answered, not something sent. The answer itself is shown.
+            if let Some(reply) = bytes(&plain, 7)?
+            {
+                return Ok(Some(snap_reply(envelope, reply).unwrap_or_else(|| ChatBody::Status(OPEN_ON_SNAPCHAT.into()))));
+            }
+            // Several photos in one message: each with its own key and file.
+            if let Some(media) = bytes(&plain, 3)? {
+                let all = chat_media(envelope, media);
+                if all.len() > 1 {
+                    return Ok(gathered(all));
+                }
+            }
             let Some((content_id, location_id)) = extract_bolt_ref(envelope)
                 .or_else(|| extract_bolt_ref_deep(&plain, 0))
             else {
                 return Ok(None);
             };
             let (is_video, width, height, key, iv) = match find_media_meta(&plain, 0) {
-                Some(m) => (m.media_type == 1 || m.media_type == 2 || has_audio, m.width, m.height, m.key, m.iv),
+                Some(m) => (m.media_type == 1 || has_audio, m.width, m.height, m.key, m.iv),
                 None => (has_audio, 0, 0, Vec::new(), Vec::new()),
             };
             Ok(Some(ChatBody::Media {
@@ -534,11 +691,15 @@ pub(super) fn decode_envelope_with_fidelius(
         }
         // NOTE / Voice Note (4)
         4 => {
-            let Some((content_id, location_id)) = extract_bolt_ref(envelope) else {
-                return Ok(None);
-            };
             let Some(plain) = decrypt_envelope_contents(envelope, destination, sender_uid, recipient_uid, fidelius, false)? else {
                 return Ok(Some(ChatBody::DeviceEncrypted));
+            };
+            // A voice answer to a Snap or a story: the Snap's own key comes first in it.
+            if let Some(reply) = bytes(&plain, 7)? {
+                return Ok(Some(snap_reply(envelope, reply).unwrap_or_else(|| ChatBody::Status(OPEN_ON_SNAPCHAT.into()))));
+            }
+            let Some((content_id, location_id)) = extract_bolt_ref(envelope) else {
+                return Ok(None);
             };
             let Some(m) = find_media_meta(&plain, 0) else {
                 return Ok(None);
@@ -548,7 +709,7 @@ pub(super) fn decode_envelope_with_fidelius(
                 location_id,
                 key: m.key,
                 iv: m.iv,
-                duration_ms: m.duration_ms,
+                duration_ms: bytes(&plain, 6)?.map(voice_duration).unwrap_or(0),
             }))
         }
         // SHARE (3)
@@ -602,7 +763,7 @@ fn contents_body(envelope: &[u8], contents: &[u8]) -> Option<ChatBody> {
     Fields::new(contents).flatten().find_map(|f| match f {
         (4, Value::Bytes(sticker)) => keyboard_sticker(envelope, sticker),
         (5, Value::Bytes(_)) => Some(ChatBody::Status("Shared content".into())),
-        (7, Value::Bytes(reply)) => snap_reply(envelope, reply),
+        (7, Value::Bytes(reply)) => Some(snap_reply(envelope, reply).unwrap_or_else(|| ChatBody::Status(OPEN_ON_SNAPCHAT.into()))),
         (9, Value::Bytes(_)) => Some(ChatBody::Status("Location".into())),
         (13, Value::Bytes(_)) => Some(ChatBody::Status("Live location".into())),
         (14, Value::Bytes(item)) => creative_item(item),
@@ -617,32 +778,32 @@ fn utf8(data: &[u8], tag: u32) -> Option<String> {
     str::from_utf8(b).ok().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-/// An answer to a Snap: `{11: text, 12: media, 13: sticker, 14: share, 23: reaction}` beside the
-/// Snap answered.
+/// An answer to a Snap: `{11: text, 12: media, 13: sticker, 14: share, 15: note, 17: a Snap,
+/// 23: {1: reaction}}` beside the Snap answered (3). `None` for the kinds Snapchat's web client
+/// doesn't show either (17, a video note): never the Snap answered in their place.
 fn snap_reply(envelope: &[u8], reply: &[u8]) -> Option<ChatBody> {
     let sub = |tag| bytes(reply, tag).ok().flatten();
     if let Some(text) = sub(11).and_then(|t| utf8(t, 1)) {
         return Some(ChatBody::Text(text));
     }
-    if let Some(media) = sub(12)
-        && let (Some((content_id, location_id)), Some(m)) = (extract_bolt_ref(envelope), find_media_meta(media, 0)) {
-            return Some(ChatBody::Media {
-                content_id,
-                location_id,
-                is_video: m.media_type == 1 || m.media_type == 2,
-                width: m.width,
-                height: m.height,
-                key: m.key,
-                iv: m.iv,
-            });
-        }
+    if let Some(body) = sub(12).and_then(|media| gathered(chat_media(envelope, media))) {
+        return Some(body);
+    }
+    // `Note {1: audio {1: metadata}}`, its file the first reference of the first list.
+    if let Some(note) = sub(15)
+        && let Some(audio) = bytes(note, 1).ok().flatten()
+        && let (Some(m), Some((content_id, location_id))) = (find_media_meta(audio, 0), media_lists(envelope).first().and_then(|l| ref_in_list(l, None)))
+    {
+        return Some(ChatBody::VoiceNote { content_id, location_id, key: m.key, iv: m.iv, duration_ms: voice_duration(note) });
+    }
     if let Some(sticker) = sub(13) {
         return Some(keyboard_sticker(envelope, sticker).unwrap_or_else(|| ChatBody::Status("Sticker".into())));
     }
     if sub(14).is_some() {
         return Some(ChatBody::Status("Shared content".into()));
     }
-    sub(23).and_then(super::wire::reaction_emoji).map(ChatBody::Text)
+    // `{1: reaction}`
+    sub(23).and_then(|r| bytes(r, 1).ok().flatten()).and_then(super::wire::reaction_emoji).map(ChatBody::Text)
 }
 
 /// A sticker picture at a plain address: no key.
@@ -802,6 +963,10 @@ fn decode_status_message(contents: &[u8], content_type: u64) -> Option<ChatBody>
                         _ => {}
                     }
                 }
+                // A kind Snapchat added since: not said to be a screenshot (absent is 0, one).
+                if kind > 1 {
+                    return None;
+                }
                 return shown(match (kind, src) {
                     (1, 1) => "Screen recorded a Snap!",
                     (1, _) => "Screen recorded chat!",
@@ -899,6 +1064,144 @@ mod tests {
         Some(sticker_at(url.into()))
     }
 
+    /// The timer's fields as Snapchat's apps and web client write them: 5 sound, 6 no limit,
+    /// 7 once, 8 seconds, 11 milliseconds.
+    #[test]
+    fn a_snaps_timer_is_read_where_snapchat_writes_it() {
+        let timer = |traits: Vec<u8>| snap_timer(&msg(11, &msg(5, &[msg(1, &[]), msg(2, &traits)].concat())));
+        assert_eq!(timer(msg(6, &[])), Some(0));
+        assert_eq!(timer([vec![0x28, 1], msg(6, &[])].concat()), Some(0));
+        assert_eq!(timer(vec![0x28, 0, 0x40, 3]), Some(3));
+        assert_eq!(timer(vec![0x40, 3, 0x58, 0xc4, 0x13]), Some(3)); // 2500 ms
+        assert_eq!(timer([vec![0x28, 1], msg(7, &[])].concat()), None);
+        assert_eq!(timer(vec![]), None);
+    }
+
+    /// `{2: AUDIO, 4: key, 13: milliseconds}`, as the voice notes Snapchat's apps send.
+    #[test]
+    fn a_voice_notes_length_is_read() {
+        let key = msg(4, &[msg(1, B64.encode([7u8; 32]).as_bytes()), msg(2, B64.encode([9u8; 16]).as_bytes())].concat());
+        let refs = msg(5, &msg(1, &msg(3, &msg(2, &msg(2, b"abcdefghijklmnopqrstu")))));
+        for (length, read) in [(vec![0x68, 0x82, 0x1b], 3458), (vec![0x78, 0x82, 0x1b], 3458), (vec![], 0)] {
+            let note = msg(6, &msg(1, &msg(1, &[vec![0x10, 4], key.clone(), length].concat())));
+            let envelope = [vec![0x10, 4], msg(3, &msg(1, &[])), msg(4, &note), refs.clone()].concat();
+            let Some(ChatBody::VoiceNote { duration_ms, key, .. }) = decode_envelope(&envelope).unwrap() else { panic!() };
+            assert_eq!((duration_ms, key), (read, vec![7; 32]));
+        }
+    }
+
+    /// An answer to a story comes as a media message (kind 2) holding the story: the answer is
+    /// what was sent, not the story's video.
+    #[test]
+    fn an_answer_to_a_story_is_not_the_storys_video() {
+        let raw = msg(19, &[msg(1, &[7; 32]), msg(2, &[9; 16])].concat());
+        let story = msg(3, &msg(5, &msg(1, &msg(1, &msg(1, &[vec![0x10, 1], raw].concat())))));
+        let refs = msg(5, &msg(1, &msg(3, &msg(2, &msg(2, b"abcdefghijklmnopqrstu")))));
+        let answer = |with: Vec<u8>| {
+            let contents = msg(7, &[story.clone(), with].concat());
+            decode_envelope(&[vec![0x10, 2], msg(3, &msg(1, &[])), msg(4, &contents), refs.clone()].concat()).unwrap()
+        };
+        assert_eq!(answer(msg(11, &msg(1, b"Test Mosaik"))), Some(ChatBody::Text("Test Mosaik".into())));
+        assert_eq!(answer(msg(23, &msg(1, &msg(2, "🔥".as_bytes())))), Some(ChatBody::Text("🔥".into())));
+        assert_eq!(answer(msg(23, &msg(1, &[8, 2]))), Some(ChatBody::Text("😂".into())));
+    }
+
+    /// `{1: layer {1: media}}` of a SnapDoc: a picture with `key`, at `place` in its list.
+    fn doc(key: u8, place: u8) -> Vec<u8> {
+        let media = [vec![0x10, 0], msg(5, &[8, 90, 16, 120]), msg(18, &[8, place]), msg(19, &[msg(1, &[key; 32]), msg(2, &[9; 16])].concat())].concat();
+        msg(5, &msg(1, &msg(1, &media)))
+    }
+
+    /// A media reference: its file, its place in the list (0 isn't written).
+    fn file(id: &[u8], place: u8) -> Vec<u8> {
+        let mut r = msg(3, &msg(2, &msg(2, id)));
+        if place > 0 {
+            r.extend([0x30, place]);
+        }
+        msg(1, &r)
+    }
+
+    fn files(body: &ChatBody) -> Vec<(String, u8)> {
+        match body {
+            ChatBody::Media { content_id, key, .. } | ChatBody::VoiceNote { content_id, key, .. } => vec![(content_id.clone(), key[0])],
+            ChatBody::Gallery(all) => all.iter().flat_map(files).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn with_lists(kind: u8, contents: &[u8], lists: &[Vec<u8>]) -> Option<ChatBody> {
+        let lists: Vec<u8> = lists.iter().flat_map(|l| msg(5, l)).collect();
+        decode_envelope(&[vec![0x10, kind], msg(3, &msg(1, &[])), msg(4, contents), lists].concat()).unwrap()
+    }
+
+    /// Two pictures sent as one message, as captured on 21 Nov 2026: a SnapDoc and a reference
+    /// list for each, the first list with a thumbnail too, the second media's place (1) not
+    /// written on its only reference. Only the first picture was shown.
+    #[test]
+    fn every_picture_of_a_message_is_read_with_its_own_key() {
+        let contents = msg(3, &[msg(3, &doc(1, 0)), msg(3, &doc(2, 1))].concat());
+        let first = [file(b"aaaaaaaaaaaaaaaaaaaaa", 0), file(b"aaaaaaaaaaaaaaaaaaaaa.1020", 2)].concat();
+        let lists = [first.clone(), file(b"bbbbbbbbbbbbbbbbbbbbb", 0)];
+        let both = with_lists(2, &contents, &lists).unwrap();
+        assert!(matches!(&both, ChatBody::Gallery(all) if all.len() == 2));
+        assert_eq!(files(&both), [("aaaaaaaaaaaaaaaaaaaaa".to_string(), 1), ("bbbbbbbbbbbbbbbbbbbbb".to_string(), 2)]);
+        // One picture is still one picture.
+        let one = with_lists(2, &msg(3, &msg(3, &doc(1, 0))), &[first]).unwrap();
+        assert!(matches!(one, ChatBody::Media { .. }));
+        // A picture whose list is missing doesn't take the other one's file.
+        assert_eq!(files(&with_lists(2, &contents, &lists[..1]).unwrap()), [("aaaaaaaaaaaaaaaaaaaaa".to_string(), 1)]);
+    }
+
+    /// A media takes the reference at its own place, else the first.
+    #[test]
+    fn a_media_takes_the_reference_at_its_place() {
+        let list = [file(b"aaaaaaaaaaaaaaaaaaaaa", 1), file(b"bbbbbbbbbbbbbbbbbbbbb", 2)].concat();
+        let id = |place| ref_in_list(&list, place).unwrap().0;
+        assert_eq!(id(Some(2)), "bbbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(id(Some(7)), "aaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(id(None), "aaaaaaaaaaaaaaaaaaaaa");
+    }
+
+    /// The media and voice answers of the web client's `SnapReply` (12 and 15): the answer's
+    /// key, never the one of the Snap answered (3).
+    #[test]
+    fn media_and_voice_answers_to_a_snap_are_read() {
+        let original = msg(3, &doc(7, 1));
+        let lists = [file(b"aaaaaaaaaaaaaaaaaaaaa", 0), file(b"bbbbbbbbbbbbbbbbbbbbb", 0)];
+        for kind in [1, 2] {
+            let photos = msg(12, &[msg(3, &doc(1, 0)), msg(3, &doc(2, 0))].concat());
+            let read = with_lists(kind, &msg(7, &[original.clone(), photos].concat()), &lists).unwrap();
+            assert_eq!(files(&read), [("aaaaaaaaaaaaaaaaaaaaa".to_string(), 1), ("bbbbbbbbbbbbbbbbbbbbb".to_string(), 2)]);
+        }
+        let key = msg(4, &[msg(1, B64.encode([5u8; 32]).as_bytes()), msg(2, B64.encode([9u8; 16]).as_bytes())].concat());
+        let note = msg(15, &msg(1, &msg(1, &[vec![0x10, 4], key, vec![0x68, 0x82, 0x1b]].concat())));
+        for kind in [1, 2, 4] {
+            let read = with_lists(kind, &msg(7, &[original.clone(), note.clone()].concat()), &lists[..1]).unwrap();
+            assert!(matches!(read, ChatBody::VoiceNote { duration_ms: 3458, .. }));
+            assert_eq!(files(&read), [("aaaaaaaaaaaaaaaaaaaaa".to_string(), 5)]);
+        }
+        // An answer of a kind not shown (17, a Snap): said so, not the Snap answered.
+        for kind in [1, 2, 4] {
+            let read = with_lists(kind, &msg(7, &[original.clone(), msg(17, &doc(3, 0))].concat()), &lists[..1]);
+            assert_eq!(read, Some(ChatBody::Status(OPEN_ON_SNAPCHAT.into())));
+        }
+    }
+
+    #[test]
+    fn a_save_keeps_the_message_readable_for_the_chat() {
+        let envelope = |mode: Vec<u8>, contents: &[u8]| [vec![0x10, 1], msg(3, &mode), msg(4, contents)].concat();
+        let save = |e: &[u8]| save_encryption(e, &[], &[], &[], None);
+        // In clear: nothing to say. Already under a shared key: that one.
+        assert_eq!(save(&envelope(msg(1, &[]), b"")), Ok(vec![]));
+        assert_eq!(save(&[vec![0x10, 2], msg(4, b"x")].concat()), Ok(vec![]));
+        let shared = msg(6, &[msg(1, &[3; 12]), msg(2, &[5; 16])].concat());
+        assert_eq!(save(&envelope(shared.clone(), &[0; 20])), Ok(shared.clone()));
+        // For devices, with its key beside it: under that key from now on.
+        assert_eq!(save(&envelope(msg(5, &[msg(1, &[3; 12]), [vec![0x82, 1, 16], vec![5; 16]].concat()].concat()), &[0; 20])), Ok(shared));
+        // For devices, not opened here: never saved as if it were in clear.
+        assert!(save(&envelope(msg(5, &msg(1, &[3; 12])), &[0; 20])).is_err());
+    }
+
     /// The stickers of Snapchat's chat keyboard (kind 17) were dropped without a trace.
     #[test]
     fn stickers_of_the_chat_keyboard_are_read() {
@@ -944,7 +1247,7 @@ mod tests {
     #[test]
     fn answers_to_a_snap_and_unknown_kinds_leave_no_hole() {
         assert_eq!(read(1, &msg(7, &msg(11, &msg(1, b"trop bien")))), Some(ChatBody::Text("trop bien".into())));
-        assert_eq!(read(1, &msg(7, &msg(23, &[0x08, 2]))), Some(ChatBody::Text("😂".into())));
+        assert_eq!(read(1, &msg(7, &msg(23, &msg(1, &[0x08, 2])))), Some(ChatBody::Text("😂".into())));
         assert_eq!(read(26, &msg(19, &[])), Some(ChatBody::Status(OPEN_ON_SNAPCHAT.into())));
         assert_eq!(read(60, &[]), Some(ChatBody::Status(OPEN_ON_SNAPCHAT.into())));
         assert_eq!(read(31, &[]), Some(ChatBody::Hidden("status")));

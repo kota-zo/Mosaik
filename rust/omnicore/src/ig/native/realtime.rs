@@ -64,7 +64,9 @@ const THREAD_PAGE: u32 = 20;
 /// The CONNECT payload for this device and session. `foreground` false (ghost mode) keeps the
 /// account from being shown active by this connection.
 pub(crate) fn connect_info(n: &Native, s: &Session, foreground: bool, session_id: i64) -> ConnectInfo {
-    let phone = &n.device.phone_id;
+    // A login copied from a paired device connects under a name of its own: the broker keeps one
+    // connection per name, and each device would close the other's.
+    let phone = &n.rt_phone();
     let ua = n.hardware.user_agent(&n.locale);
     ConnectInfo {
         client_identifier: phone.chars().take(20).collect(),
@@ -307,7 +309,7 @@ pub(crate) fn presence_answer(v: &Value) -> Vec<Ev> {
 /// The changes of a realtime subscription event (topic 149): a Thrift `{1: topic, 2: JSON}`,
 /// or JSON (whose `message` may itself be JSON text).
 pub(crate) fn realtime_sub_events(payload: &[u8]) -> Vec<Ev> {
-    let body = mqtt::inflate(payload);
+    let body = mqtt::inflate(payload).unwrap_or_default();
     let json = match serde_json::from_slice::<Value>(&body) {
         Ok(v) => Some(v),
         Err(_) => mqtt::read_struct(&body)
@@ -326,7 +328,7 @@ pub(crate) fn realtime_sub_events(payload: &[u8]) -> Vec<Ev> {
 /// A /pubsub publish's outline for the log, no values: the topic its Thrift wrapper names
 /// (when it reads as one: a path or a number) and its JSON's keys and kinds.
 fn pubsub_outline(payload: &[u8]) -> String {
-    let body = mqtt::inflate(payload);
+    let body = mqtt::inflate(payload).unwrap_or_default();
     let fields = mqtt::read_struct(&body).or_else(|| body.get(1..).and_then(mqtt::read_struct));
     let named = fields
         .as_ref()
@@ -354,10 +356,13 @@ fn shape(v: &Value, depth: usize) -> String {
     }
 }
 
+/// Times a thread the realtime named is read before its changes wait for the next inbox read.
+const THREAD_TRIES: u32 = 4;
+
 /// What a received publish asks of the connection.
 enum Flow {
     Go,
-    /// IRIS refused the subscription: read the inbox again and subscribe from it.
+    /// IRIS refused the subscription, or a sync can't be read: read the inbox again and subscribe from it.
     Resubscribe(String),
 }
 
@@ -639,7 +644,8 @@ impl Ig {
     fn on_native_publish(&self, topic: &str, payload: &[u8]) -> Flow {
         match topic {
             topic::MESSAGE_SYNC => {
-                let body = mqtt::inflate(payload);
+                // Changes that can't be read are not lost: the inbox is read again.
+                let Some(body) = mqtt::inflate(payload) else { return Flow::Resubscribe("a message sync that can't be inflated".into()) };
                 let Ok(v) = serde_json::from_slice::<Value>(&body) else {
                     log::info!("instagram (app) realtime: message sync not JSON ({} bytes)", body.len());
                     return Flow::Go;
@@ -657,7 +663,7 @@ impl Ig {
                 }
             }
             topic::IRIS_SUB_RESPONSE => {
-                let v = serde_json::from_slice::<Value>(&mqtt::inflate(payload)).unwrap_or(Value::Null);
+                let v = serde_json::from_slice::<Value>(&mqtt::inflate(payload).unwrap_or_default()).unwrap_or(Value::Null);
                 match iris_answer(&v) {
                     Iris::Subscribed => {
                         log::info!("instagram (app) realtime: subscribed");
@@ -667,7 +673,7 @@ impl Ig {
                 }
             }
             topic::SEND_MESSAGE_RESPONSE => {
-                let v = serde_json::from_slice::<Value>(&mqtt::inflate(payload)).unwrap_or(Value::Null);
+                let v = serde_json::from_slice::<Value>(&mqtt::inflate(payload).unwrap_or_default()).unwrap_or(Value::Null);
                 if v.get("status").and_then(Value::as_str) != Some("ok") {
                     log::info!("instagram (app) realtime: send answer {}", shape(&v, 0));
                 }
@@ -750,9 +756,10 @@ impl Ig {
         let user = {
             let db = self.inbox.db();
             let them = Inbox::user_id(NET, sender);
+            // Not a member here: a 1:1 chat's other person; in a group, never another member.
             db.query_row("SELECT user_id FROM member WHERE room_id=?1 AND user_id=?2", rusqlite::params![room, them], |r| r.get::<_, String>(0))
                 .or_else(|_| {
-                    db.query_row("SELECT user_id FROM member WHERE room_id=?1 AND user_id<>?2 LIMIT 1", rusqlite::params![room, Inbox::user_id(NET, me)], |r| r.get(0))
+                    db.query_row("SELECT m.user_id FROM member m JOIN room r ON r.room_id=m.room_id WHERE m.room_id=?1 AND r.is_dm=1 AND m.user_id<>?2 LIMIT 1", rusqlite::params![room, Inbox::user_id(NET, me)], |r| r.get(0))
                 })
                 .unwrap_or(them)
         };
@@ -783,27 +790,39 @@ impl Ig {
 
     /// Reads threads again, one after the other a little apart (a burst of reads is what
     /// Instagram limits). A thread new here is stored as history, then the items the realtime
-    /// brought for it added live (they notify).
+    /// brought for it added live (they notify). A read that fails is tried again later, up to
+    /// [THREAD_TRIES] times in all, with those items kept.
     fn read_threads_later(&self, reads: BTreeMap<String, Vec<Value>>) {
         let me = self.clone();
         tokio::spawn(async move {
-            for (i, (thread, items)) in reads.into_iter().enumerate() {
-                if i > 0 {
+            let mut queue: std::collections::VecDeque<(String, Vec<Value>, u32)> = reads.into_iter().map(|(t, i)| (t, i, 1)).collect();
+            let mut first = true;
+            while let Some((thread, items, tries)) = queue.pop_front() {
+                if tries > 1 {
+                    tokio::time::sleep(crate::client_id::jitter(Duration::from_secs(5 * tries as u64 * tries as u64), 0.3)).await;
+                } else if !std::mem::take(&mut first) {
                     tokio::time::sleep(crate::client_id::jitter(Duration::from_millis(375), 0.3)).await;
                 }
                 let Some(n) = me.lock().native.clone() else { return };
                 let mut t = match n.thread(&thread, None, THREAD_PAGE).await {
                     Ok(t) => t,
                     Err(e) => {
-                        log::warn!("instagram (app) realtime: thread read: {e}");
+                        log::warn!("instagram (app) realtime: thread read (try {tries}): {e}");
+                        if tries < THREAD_TRIES {
+                            queue.push_back((thread, items, tries + 1));
+                        }
                         continue;
                     }
                 };
-                if me.room_of_thread_id(&thread).is_some() {
+                let live: Vec<_> = items.iter().filter_map(parse_item).collect();
+                if let Some(room) = me.room_of_thread_id(&thread) {
                     me.store_native_thread(&t, true);
+                    // Made meanwhile by another read: the items brought here may not be in it.
+                    for it in live.iter().rev().filter(|l| !t.items.iter().any(|x| x.item_id == l.item_id)) {
+                        me.native_live_item(&room, it);
+                    }
                     continue;
                 }
-                let live: Vec<_> = items.iter().filter_map(parse_item).collect();
                 t.items.retain(|x| !live.iter().any(|l| l.item_id == x.item_id));
                 if let Some(room) = me.store_native_thread(&t, false) {
                     for it in live.iter().rev() {
@@ -1101,16 +1120,16 @@ mod tests {
 
         // CONNECT with the session, then the IRIS subscription from the stored inbox read.
         let Packet::Connect { payload, .. } = next_sent(&mut rd).await else { panic!("no CONNECT") };
-        let f = mqtt::read_struct(&mqtt::inflate(&payload)).unwrap();
+        let f = mqtt::read_struct(&mqtt::inflate(&payload).unwrap()).unwrap();
         assert_eq!(mqtt::field(&f, 5).and_then(mqtt::TValue::str), Some("sessionid=1111%3Aabc%3A1"));
         wr.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
         let Packet::Publish { topic, payload, .. } = next_sent(&mut rd).await else { panic!() };
         assert_eq!(topic, topic::IRIS_SUB);
-        let iris: Value = serde_json::from_slice(&mqtt::inflate(&payload)).unwrap();
+        let iris: Value = serde_json::from_slice(&mqtt::inflate(&payload).unwrap()).unwrap();
         assert_eq!((iris["seq_id"].as_i64(), iris["snapshot_at_ms"].as_i64()), (Some(77), Some(1_765_600_003_000)));
         let Packet::Publish { topic, payload, .. } = next_sent(&mut rd).await else { panic!() };
         assert_eq!(topic, topic::REALTIME_SUB);
-        assert!(String::from_utf8(mqtt::inflate(&payload)).unwrap().contains(TYPING_SUB));
+        assert!(String::from_utf8(mqtt::inflate(&payload).unwrap()).unwrap().contains(TYPING_SUB));
         assert!(!ig.lock().live);
 
         // Subscribed: the inbox reads slow down. Publishes at QoS 1 are acknowledged.
@@ -1134,7 +1153,7 @@ mod tests {
         ig.typing(&portal, true).await.unwrap();
         let Packet::Publish { topic, payload, qos, .. } = next_sent(&mut rd).await else { panic!() };
         assert_eq!((topic.as_str(), qos), (topic::SEND_MESSAGE, 1));
-        let t: Value = serde_json::from_slice(&mqtt::inflate(&payload)).unwrap();
+        let t: Value = serde_json::from_slice(&mqtt::inflate(&payload).unwrap()).unwrap();
         assert_eq!((t["action"].as_str(), t["thread_id"].as_str(), t["activity_status"].as_str()), (Some("indicate_activity"), Some(TID), Some("1")));
 
         // Disconnected: the connection says goodbye at once and the loop idles (no new one).
@@ -1181,7 +1200,7 @@ mod tests {
         assert!(matches!(next_sent(&mut rd).await, Packet::Connect { .. }));
         wr.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
         let Packet::Publish { payload, .. } = next_sent(&mut rd).await else { panic!() };
-        let iris: Value = serde_json::from_slice(&mqtt::inflate(&payload)).unwrap();
+        let iris: Value = serde_json::from_slice(&mqtt::inflate(&payload).unwrap()).unwrap();
         assert_eq!(iris["seq_id"], 90);
         ig.disconnect();
         task.abort();

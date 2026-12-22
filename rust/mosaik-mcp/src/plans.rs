@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 pub const NETWORKS: [&str; 6] = ["whatsapp", "instagram", "messenger", "telegram", "signal", "discord"];
 
 /// Not ready here (sign-in by copied cookies, or in beta on the phone): only with `--experimental` (or MOSAIK_MCP_EXPERIMENTAL=1).
-pub const EXPERIMENTAL_NETWORKS: [&str; 5] = ["snapchat", "tiktok", "linkedin", "rcs", "sms"];
+pub const EXPERIMENTAL_NETWORKS: [&str; 6] = ["snapchat", "tiktok", "linkedin", "slack", "rcs", "sms"];
 
 static EXPERIMENTAL: AtomicBool = AtomicBool::new(false);
 
@@ -62,7 +62,7 @@ pub fn network_refused(id: &str) -> Option<String> {
     }
     let id = id.trim().to_ascii_lowercase();
     if EXPERIMENTAL_NETWORKS.contains(&id.as_str()) {
-        return Some(format!("{id} isn't in this version of mosaik-mcp (it is still in beta). Networks: {}.", networks_list()));
+        return Some(format!("{id} is still in beta in mosaik-mcp: off unless the user starts it with --experimental (or MOSAIK_MCP_EXPERIMENTAL=1). Networks on: {}.", networks_list()));
     }
     Some(format!("Unknown network {id:?}. Networks: {}.", networks_list()))
 }
@@ -120,12 +120,12 @@ const OPEN_METHODS: &[&str] = &[
     "cancel_login", "default_account", "my_profile", "request_history", "network_capabilities", "networks", "presence", "set_default_account", "set_locale", "wait_login",
     "reset_connections", "set_network_paused", "set_telegram_app", "logout",
     // chats
-    "chat_settings", "chat_theme", "direct_room", "draft", "get_room", "link_previews", "list_rooms", "room_info", "starred", "suggest", "suggest_network",
+    "chat_settings", "chat_theme", "whatsapp_favorites", "direct_room", "draft", "get_room", "link_previews", "list_rooms", "room_info", "starred", "suggest", "suggest_network",
     "export_chat", "set_archived", "set_pinned", "set_starred", "set_draft", "set_link_previews", "start_chat", "start_chat_as", "mark_read_here", "set_viewing",
     // messages
-    "timeline", "message_info", "hide_message",
+    "timeline", "messages_of", "message_info", "hide_message",
     // search
-    "contacts", "contacts_as", "search", "search_messages", "search_users", "search_users_as", "transcript", "transcribe_supported", "transcribe_release",
+    "contacts", "contacts_as", "search", "search_messages", "search_messages_from", "search_users", "search_users_as", "transcript", "transcribe_supported", "transcribe_release",
     "set_transcript", "forget_transcripts",
     // polls
     "poll_state", "poll_voters", "poll_votes", "refresh_poll",
@@ -136,17 +136,17 @@ const OPEN_METHODS: &[&str] = &[
     // privacy: what is on
     "ghost", "room_ghost",
     // calls: hanging up, this computer's devices
-    "decline_call", "set_call_muted", "call_on_computer", "call_sends_video", "call_video_codec", "call_video_keyframe", "call_video_rotation", "set_call_camera",
+    "decline_call", "set_call_muted", "call_on_computer", "call_sends_video", "call_video_codec", "call_video_keyframe", "call_video_rotation", "call_video_bitrate", "set_call_camera",
     // instagram
     "instagram_account_check", "instagram_follow_requests", "instagram_follows", "instagram_friendships", "instagram_pinned", "instagram_profile",
     "instagram_profile_tab", "instagram_requests", "instagram_unfollow_status", "instagram_audio", "instagram_comment_likers", "instagram_comment_replies",
     "instagram_comments", "instagram_likers", "instagram_media", "instagram_posts", "instagram_reels_feed", "instagram_highlights", "instagram_mention_search",
     "instagram_music_search", "instagram_music_suggestions", "instagram_notes", "instagram_stories", "instagram_story_items",
-    // tiktok, discord, snapchat
+    // tiktok, discord, slack, snapchat
     "tiktok_comments", "tiktok_feed", "tiktok_following", "tiktok_media", "tiktok_profile", "tiktok_video", "tiktok_video_cookie", "tiktok_videos",
-    "discord_commands", "discord_stickers", "discord_voice_channels", "snap_auto_save", "snapchat_stories", "snap_use_here",
+    "discord_commands", "discord_stickers", "discord_voice_channels", "slack_channels", "snap_auto_save", "snap_terms", "snapchat_stories", "snap_use_here",
     // media
-    "media_path", "purge_media", "recent_stickers", "room_media", "sticker_packs", "add_my_sticker", "import_sticker_pack", "remove_sticker",
+    "media_path", "purge_media", "recent_stickers", "room_media", "room_media_from", "sticker_packs", "add_my_sticker", "import_sticker_pack", "remove_sticker",
     // the app
     "send_report", "labs",
 ];
@@ -174,7 +174,14 @@ fn hidden_method(m: &str) -> bool {
         || m.starts_with("send_paid_")
         || m.starts_with("set_paid_")
         || matches!(m, "set_lab" | "keeper_busy" | "track_analytics" | "server_popups")
-        || ((m.starts_with("sms_") || m.starts_with("snap_") || m.starts_with("snapchat_") || m.starts_with("tiktok_") || m.starts_with("linkedin_")) && !experimental())
+        // A network's terms are the user's to read and accept, never an assistant's.
+        || m.contains("accept_terms")
+        || (experimental_method(m) && !experimental())
+}
+
+/// The methods of a network only offered with --experimental.
+fn experimental_method(m: &str) -> bool {
+    ["sms_", "snap_", "snapchat_", "send_snap", "set_snap_", "tiktok_", "linkedin_", "slack_"].iter().any(|p| m.starts_with(p))
 }
 
 /// What an engine method needs (`args`: its arguments).
@@ -329,8 +336,8 @@ pub fn what(tool: &str, args: &Map<String, Value>) -> String {
 
 /// The plans, as the CLI and the plan tool show them.
 pub const OFFER: &str = "Free (0 €, personal non-commercial use): reading, search, media and local transcription with no limit on the 6 networks, 1 account per network, plus a discovery pack without card or account: 15 trial sends, 3 trial calls of 90 s, 10 runs over HTTP or the REST API. \
-MCP Pro (12 €/month or 120 €/year, 7 days free): everything that writes on the 6 networks without limit, up to 3 accounts per network, Ghost Mode, scheduled messages, voice notes, the MCP over HTTP, scoped tokens and the audit log; Mosaik App Premium included. \
-MCP Agent (25 €/month or 240 €/year, 7 days free): MCP Pro, plus unlimited accounts, calls (normal length), automations that run (timed rules, keywords, away, auto-reactions, agent queue, webhooks to n8n, Make or Zapier), broadcasts, the REST API and Rhai scripts; Mosaik App Premium included.";
+MCP Pro (12 €/month or 120 €/year, 7-day trial for eligible customers): everything that writes on the 6 networks without limit, up to 3 accounts per network, Ghost Mode, scheduled messages, voice notes, the MCP over HTTP, scoped tokens and the audit log; Mosaik App Premium included. \
+MCP Agent (25 €/month or 240 €/year, 7-day trial for eligible customers): MCP Pro, plus unlimited accounts, calls (normal length), automations that run (timed rules, keywords, away, auto-reactions, agent queue, webhooks to n8n, Make or Zapier), broadcasts, the REST API and Rhai scripts; Mosaik App Premium included.";
 
 /// The plan to buy for a tier (monthly; the CLI asks monthly or yearly).
 pub fn plan_id(tier: McpTier, yearly: bool) -> String {
@@ -353,21 +360,15 @@ pub fn credit_note(kind: McpCredit, left: u32) -> String {
     }
 }
 
-/// The refusal, as text and as data. `checkout`: a payment page for the plan it needs, when one
-/// could be opened. `offer`: an offer running (account.rs offer_line), said only when it is on
-/// the plan needed.
-pub fn refusal(tier_now: McpTier, needed: McpTier, what: &str, trial_used: bool, checkout: Option<&str>, offer: Option<&str>) -> (String, Value) {
+/// Explain missing access without starting a payment. Trial eligibility and final prices
+/// are confirmed only in the plan list and payment flow, not by a feature refusal.
+pub fn refusal(tier_now: McpTier, needed: McpTier, what: &str, trial_used: bool, offer: Option<&str>) -> (String, Value) {
     let offer = offer.filter(|o| o.contains(&format!("({})", needed.name())));
     let trial = if trial_used { " The discovery pack's trials for it are used up." } else { "" };
-    let pay = match checkout {
-        Some(url) => format!(" The user can pay here: {url} (it turns on by itself once paid, nothing to copy). Or in a terminal: mosaik-mcp upgrade."),
-        None => " The user can run `mosaik-mcp upgrade` (or you can call the plan tool with action buy).".into(),
-    };
     let text = format!(
-        "Not included in {}: {what} needs {} ({}, 7 days free).{}{trial}{pay} Tell the user plainly; never work around it.",
+        "Not included in {}: {what} needs {}.{}{trial} The user can run `mosaik-mcp upgrade`. Only open a checkout if they explicitly ask. Tell the user plainly; never work around it.",
         tier_now.name(),
         needed.name(),
-        price(needed),
         offer.map(|o| format!(" Now: {o}.")).unwrap_or_default()
     );
     let data = json!({
@@ -377,11 +378,11 @@ pub fn refusal(tier_now: McpTier, needed: McpTier, what: &str, trial_used: bool,
         "current_plan": tier_now.name(),
         "trial_used_up": trial_used,
         "price": price(needed),
-        "free_trial_days": 7,
-        "checkout_url": checkout,
+        "free_trial_days": null,
+        "checkout_url": null,
         "offer": offer,
         "upgrade": { "tool": "plan", "arguments": { "action": "buy", "plan": plan_id(needed, false) }, "command": "mosaik-mcp upgrade" },
-        "what_to_do": "Tell the user this needs the plan; give them the link if there is one. Never work around it.",
+        "what_to_do": "Explain the required plan. Check live prices with plan {action: plans}; open a checkout only if the user explicitly asks. Never work around it.",
     });
     (text, data)
 }
@@ -477,7 +478,7 @@ mod tests {
         assert_eq!(Via::parse(Via::Remote.as_str()), Via::Remote);
     }
 
-    /// The 6 networks by default; Snapchat, TikTok, LinkedIn, RCS and SMS only with --experimental.
+    /// The 6 networks by default; Snapchat, TikTok, LinkedIn, Slack, RCS and SMS only with --experimental.
     #[test]
     fn six_networks_unless_experimental() {
         set_experimental(false);
@@ -490,7 +491,23 @@ mod tests {
         assert_eq!(method_need("sms_open", &Value::Null), Need::Hidden);
         assert_eq!(method_need("tiktok_feed", &Value::Null), Need::Hidden);
         assert_eq!(method_need("snapchat_stories", &Value::Null), Need::Hidden);
+        for m in ["slack_channels", "slack_reply_in_channel", "send_snap", "set_snap_auto_save", "snap_terms", "snap_use_here"] {
+            assert_eq!(method_need(m, &Value::Null), Need::Hidden, "{m}");
+        }
+        for t in ["sms", "snapchat", "tiktok"] {
+            assert!(crate::catalog::explore(t, "")["error"].is_string(), "{t}: a topic with nothing in it");
+        }
+        // A network's terms are accepted by the user only, whatever the run.
+        assert_eq!(method_need("snap_accept_terms", &Value::Null), Need::Hidden);
         set_experimental(true);
+        assert_eq!(method_need("slack_channels", &Value::Null), Need::Open);
+        assert_eq!(method_need("send_snap", &Value::Null), Need::Write);
+        assert_eq!(method_need("snap_terms", &Value::Null), Need::Open);
+        assert_eq!(method_need("snap_accept_terms", &Value::Null), Need::Hidden);
+        assert!(!crate::catalog::allowed("snap_accept_terms") && crate::catalog::allowed("snap_terms"));
+        assert!(!crate::catalog::explore("snapchat", "").to_string().contains("accept_terms"));
+        assert!(!crate::catalog::explore("", "accept terms").to_string().contains("snap_accept_terms"));
+        assert!(crate::catalog::explore("snap_accept_terms", "")["call"].is_null());
         assert_eq!(method_need("tiktok_feed", &Value::Null), Need::Open);
         assert!(network_refused("linkedin").is_none());
         assert_ne!(method_need("sms_open", &Value::Null), Need::Hidden);
@@ -500,15 +517,15 @@ mod tests {
     /// A refusal names only the MCP plan it needs, never the app's.
     #[test]
     fn refusals_name_mcp_plans_only() {
-        let (text, data) = refusal(McpTier::Free, McpTier::Pro, "sending a message", true, Some("https://checkout.stripe.com/c/pay/cs_test_x"), Some("Launch offer (MCP Agent): 12.50 €/month for the first 3 months"));
+        let (text, data) = refusal(McpTier::Free, McpTier::Pro, "sending a message", true, Some("Launch offer (MCP Agent): 12.50 €/month for the first 3 months"));
         assert!(!text.contains("12.50") && data["offer"].is_null(), "an offer on MCP Agent isn't said for MCP Pro");
-        assert!(text.contains("MCP Pro") && text.contains("7 days free") && text.contains("cs_test_x"));
+        assert!(text.contains("MCP Pro") && text.contains("explicitly ask") && !text.contains("7 days free"));
         assert!(!text.contains("Plus") && !text.contains("Premium"), "{text}");
         assert_eq!(data["upgrade"]["arguments"]["plan"], "mcp_pro_monthly");
-        assert_eq!(data["checkout_url"], "https://checkout.stripe.com/c/pay/cs_test_x");
-        let (text, _) = refusal(McpTier::Pro, McpTier::Agent, "a call", false, None, None);
+        assert!(data["checkout_url"].is_null());
+        let (text, _) = refusal(McpTier::Pro, McpTier::Agent, "a call", false, None);
         assert!(text.contains("MCP Agent") && text.contains("mosaik-mcp upgrade") && !text.contains("Premium"));
-        let (text, data) = refusal(McpTier::Pro, McpTier::Agent, "a call", false, None, Some("Launch offer (MCP Agent): 12.50 €/month for the first 3 months, then 25 €/month"));
+        let (text, data) = refusal(McpTier::Pro, McpTier::Agent, "a call", false, Some("Launch offer (MCP Agent): 12.50 €/month for the first 3 months, then 25 €/month"));
         assert!(text.contains("Now: Launch offer (MCP Agent): 12.50 €/month"), "{text}");
         assert!(data["offer"].as_str().unwrap().contains("then 25 €/month"));
         assert_eq!(accounts_allowed(McpTier::Free), Some(1));

@@ -5,9 +5,13 @@ mod coverage;
 mod duplex;
 mod presence;
 mod fidelius;
+mod kraken;
+#[cfg(test)]
+mod lab;
 mod send_ack;
 mod story;
 mod story_feed;
+mod terms;
 mod transport;
 mod upload;
 mod wire;
@@ -77,7 +81,11 @@ use wire::{ChatBody, Method, SyncPage};
 
 pub const NET: &str = "snapchat";
 pub(crate) use upload::MediaKind;
-pub(crate) use wire::{UpdateKind, react_kind};
+pub(crate) use wire::{GroupChange, UpdateKind, one_to_one_id, react_kind, unreact_kind};
+
+pub(crate) fn is_user_id(id: &str) -> bool {
+    wire::raw_id(id).is_ok()
+}
 pub use story_feed::stories_enabled;
 pub(crate) use story::{Kind as StoryKind, StorySnap};
 
@@ -115,6 +123,10 @@ struct Checkpoint {
     /// read again from the start once (see [Checkpoint::resume]).
     #[serde(default)]
     walked: bool,
+    /// Where the walk was interrupted (older pages that kept failing): not its end, it goes on
+    /// from here a while later, or at the next start.
+    #[serde(default)]
+    stalled: Option<(i64, String)>,
 }
 
 impl Checkpoint {
@@ -122,11 +134,26 @@ impl Checkpoint {
     /// its oldest chat (saved by an earlier version) starts the feed again, so the walk begins
     /// from its first page. The chats' versions stay, so their messages aren't read again.
     fn resume(mut self) -> Self {
+        self.walk_again();
         if !self.walked && self.oldest.is_none() && self.cursor.is_some() {
             log::info!("snapchat feed: older chats never asked for; the feed is read again from its first page");
             self.cursor = None;
         }
         self
+    }
+
+    /// An interrupted walk goes on from where it was.
+    fn walk_again(&mut self) {
+        if self.oldest.is_none() {
+            self.oldest = self.stalled.take();
+        }
+    }
+
+    /// The walk is interrupted: the live sync goes on without it ("walked" for now, so that it
+    /// doesn't start over at once), its place kept.
+    fn stall(&mut self) {
+        self.stalled = self.oldest.take();
+        self.walked = true;
     }
 
     /// The chats' versions sent with the feed request: none for a first page (as at login).
@@ -199,6 +226,9 @@ fn unanswered_rooms<'a>(delta: &wire::SyncPage, asked: impl Iterator<Item = &'a 
         .collect()
 }
 
+/// How long an interrupted walk to the older chats waits before it goes on.
+const WALK_AGAIN: Duration = Duration::from_secs(30 * 60);
+
 /// Failed deltas in a row after which a chat is left until its next change.
 const ROOM_TRIES: u32 = 6;
 
@@ -265,10 +295,10 @@ pub(crate) fn sent_after_key(created_at_ms: i64, registered_at_ms: i64) -> bool 
     registered_at_ms > 0 && created_at_ms > registered_at_ms + KEY_LEARN_MS
 }
 
-/// Another session holds the account's web key (Snapchat Web, or Mosaik logged in on its own
-/// elsewhere) when several such messages, in at least two chats, can't be read here: one chat
-/// alone may be a person whose Snapchat doesn't encrypt for web keys.
-pub(crate) fn key_taken_elsewhere(late: &std::collections::BTreeSet<(String, i64)>) -> bool {
+/// Several such messages, in at least two chats, that can't be read here: Snapchat may no longer
+/// have our key, which its list of the account's devices then tells (`Snap::watch_key`). One
+/// chat alone may be a person whose Snapchat doesn't encrypt for web keys.
+pub(crate) fn key_maybe_gone(late: &std::collections::BTreeSet<(String, i64)>) -> bool {
     let chats: std::collections::BTreeSet<&str> = late.iter().map(|(c, _)| c.as_str()).collect();
     late.len() >= 3 && chats.len() >= 2
 }
@@ -290,7 +320,7 @@ pub struct Snap {
     last_registration_attempt: Mutex<Option<Instant>>,
     // When each re-encryption was last asked for and how many times, per (portal, message id).
     reencrypt_requested: Mutex<HashMap<(String, i64), (i64, u32)>>,
-    // Messages sent after our key was registered that don't carry it (see `key_taken_elsewhere`).
+    // Messages sent after our key was registered that don't carry it (see `key_maybe_gone`).
     late_unreadable: Mutex<std::collections::BTreeSet<(String, i64)>>,
     run: Mutex<Run>,
     // One send at a time: each uses the conversation version the previous one left.
@@ -301,7 +331,32 @@ pub struct Snap {
     // The version each of our writes left per conversation: the next write starts from it (as
     // Snapchat Web does). Kept apart from the sync checkpoint, whose deltas must not be skipped.
     write_versions: Mutex<HashMap<String, i64>>,
+    // What a save in the chat says of each message's encryption, read just before saving it (see
+    // `save_encryption`): a chat saved message after message asks once per window. Never on disk.
+    save_encryptions: Mutex<HashMap<(String, i64), Vec<u8>>>,
+    // The friends' devices as Snapchat last gave them, and when (see `recipients`). Never on disk.
+    friend_keys: Mutex<Option<(Instant, fidelius::FriendKeys)>>,
+    // The friends themselves, from the same answer (see `friends`).
+    friend_list: Mutex<Option<(Instant, Vec<contacts::PublicName>)>>,
+    // The groups whose keys were asked for, and when (see `read_page`).
+    groups_asked: Mutex<HashMap<String, Instant>>,
 }
+
+/// Whether texts and Snaps of one-to-one chats are sent encrypted for devices, as Snapchat Web
+/// sends them, unless the setting `snap.encrypt_sends` says otherwise ("1" or "0"). Off until a
+/// message sent this way was read on a phone: a build made with `MOSAIK_SNAP_ENCRYPT_SENDS` set
+/// has it on, for that check.
+const ENCRYPT_SENDS: bool = option_env!("MOSAIK_SNAP_ENCRYPT_SENDS").is_some();
+
+/// How long the friends' devices are kept before they are asked for again: a device added since
+/// can't open what is sent to the others.
+const FRIEND_KEYS_KEPT: Duration = Duration::from_secs(10 * 60);
+
+/// How long before the keys of a group whose messages can't be read are asked for again.
+const GROUP_ASKED_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+/// Messages asked for at once when one is about to be saved.
+const SAVE_WINDOW: u32 = 40;
 
 fn database_error(_: rusqlite::Error) -> Error {
     Error::Protocol("Could not save the Snapchat conversation.")
@@ -375,6 +430,10 @@ impl Snap {
             sending: tokio::sync::Mutex::new(()),
             opening: tokio::sync::Mutex::new(()),
             write_versions: Mutex::new(HashMap::new()),
+            save_encryptions: Mutex::new(HashMap::new()),
+            friend_keys: Mutex::new(None),
+            friend_list: Mutex::new(None),
+            groups_asked: Mutex::new(HashMap::new()),
         })
     }
 
@@ -386,10 +445,12 @@ impl Snap {
         guard.clone()
     }
 
-    /// Register once. A periodic renewal can silently replace a different session's key.
-    /// Only an explicit "Use Snapchat here" resets the registration after success.
+    /// Registers this installation's key, once for an account: Snapchat keeps a limited number of
+    /// them, so another device of the account can lose its own (seen on 2026-12-22, 9 before and
+    /// after). A key Snapchat already lists is not registered again, whether "Use Snapchat here"
+    /// asked for it or the answer to a first try was lost.
     async fn ensure_fidelius(&self, http: &wreq::Client, access: &Access) {
-        let Some(mut id) = self.fidelius_snapshot() else { return };
+        let Some(id) = self.fidelius_snapshot() else { return };
         if !registration_needed(id.registered_at_ms, self.key_elsewhere()) {
             return;
         }
@@ -402,18 +463,53 @@ impl Snap {
             }
             *last = Some(Instant::now());
         }
+        if let Err(e) = self.read_friend_keys(http, access).await {
+            log::warn!("snapchat fidelius: key not registered yet, the account's devices could not be read: {e}");
+            return;
+        }
+        if self.listed(access, &id) == Some(true) {
+            log::info!("snapchat fidelius: our key is already among the account's devices");
+            self.registered(id, now);
+            return;
+        }
         let Ok(req) = id.init_web_key_request() else { return };
         match transport::rpc(http, access, Endpoint::InitializeWebKey, req).await {
             Ok(r) => {
                 log::info!("snapchat fidelius: InitializeWebKey answered {} B", r.len());
-                id.registered_at_ms = now;
-                let _ = id.save(&self.fidelius_file);
-                *self.fidelius.lock().unwrap() = Some(id);
+                self.registered(id, now);
+                // The list read above is from before.
+                *self.friend_keys.lock().unwrap() = None;
                 log::info!("snapchat: registered native Rust Fidelius web key");
             }
             Err(e) => {
                 log::warn!("snapchat: InitializeWebKey failed: {e}");
             }
+        }
+    }
+
+    fn registered(&self, mut id: FideliusIdentity, now: i64) {
+        id.registered_at_ms = now;
+        if let Err(e) = id.save(&self.fidelius_file) {
+            log::warn!("snapchat fidelius: the key's registration could not be noted ({:?})", e.kind());
+        }
+        *self.fidelius.lock().unwrap() = Some(id);
+    }
+
+    /// Where an account's key waits while the account is logged out here (see `logout`).
+    fn kept_key_file(&self, account: &str) -> PathBuf {
+        use sha2::Digest;
+        let name: String = sha2::Sha256::digest(account.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
+        self.fidelius_file.with_file_name(format!("snapchat-fidelius-kept-{name}.json"))
+    }
+
+    /// Takes back the key this installation had for the account, instead of registering another.
+    fn take_kept_key(&self, account: &str) {
+        let kept = self.kept_key_file(account);
+        if !kept.exists() || self.fidelius.lock().unwrap().as_ref().is_some_and(|id| id.registered_at_ms > 0) {
+            return;
+        }
+        if std::fs::rename(&kept, &self.fidelius_file).is_ok() {
+            *self.fidelius.lock().unwrap() = FideliusIdentity::load_or_create(&self.fidelius_file).ok();
         }
     }
 
@@ -460,6 +556,9 @@ impl Snap {
                         }
                         Err(e) => {
                             log::warn!("snapchat fidelius: batch re-encryption request refused: {e}");
+                            if matches!(e, Error::Limited(_)) {
+                                return;
+                            }
                             break;
                         }
                     }
@@ -472,37 +571,146 @@ impl Snap {
         crate::accounts::slot_key("snap", self.slot, "key_elsewhere")
     }
 
-    /// Whether another session holds the account's web key (see `key_taken_elsewhere`): this
-    /// one then stops taking it back and asking for re-encryption until "Use Snapchat here".
+    /// Whether Snapchat no longer has this session's key (see `watch_key`): messages aren't asked
+    /// for again, nor the key registered again, until "Use Snapchat here".
     pub fn key_elsewhere(&self) -> bool {
         self.inbox.setting(&self.elsewhere_setting()).is_some_and(|v| v == "1")
     }
 
+    fn terms_setting(&self) -> String {
+        crate::accounts::slot_key("snap", self.slot, "terms")
+    }
+
+    /// The terms of service this account still has to accept, or None.
+    fn terms_due(&self) -> Option<terms::Terms> {
+        self.inbox.setting(&self.terms_setting()).and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    /// Whether Snapchat has new terms of service that this account hasn't accepted.
+    pub fn terms_wanted(&self) -> bool {
+        self.terms_due().is_some()
+    }
+
+    fn note_terms(&self, due: Option<&terms::Terms>) {
+        let now = due.and_then(|t| serde_json::to_string(t).ok()).unwrap_or_default();
+        if self.inbox.setting(&self.terms_setting()).unwrap_or_default() != now {
+            self.inbox.set_setting(&self.terms_setting(), &now);
+            self.inbox.emit("accounts", "", "", NET, None);
+        }
+    }
+
+    /// Compares the terms in force with those the account accepted, as Snapchat Web does when it
+    /// opens. An answer that can't be had or read changes nothing, and never holds the sync back.
+    async fn check_terms(&self, http: &wreq::Client, access: &Access) {
+        let read = async {
+            let raw = transport::rpc(http, access, Endpoint::Settings, terms::config_request()).await?;
+            let Some(now) = terms::in_force(&raw).map_err(Error::Protocol)? else { return Ok(None) };
+            let raw = transport::rpc(http, access, Endpoint::CoreData, terms::core_data_request()).await?;
+            Ok::<_, Error>(terms::accepted(&raw).map_err(Error::Protocol)?.map(|v| (now, v)))
+        };
+        match read.await {
+            Ok(Some((now, accepted))) => self.note_terms((accepted < now.version).then_some(&now)),
+            Ok(None) => (),
+            Err(e) => log::info!("snapchat terms: not checked ({e})"),
+        }
+    }
+
+    /// The terms to accept, as `{version, text, link}` with Snapchat's own words in `language`
+    /// (else in English); `{}` when there is nothing to accept.
+    pub async fn terms(&self, language: &str) -> Result<serde_json::Value, String> {
+        let Some(due) = self.terms_due() else { return Ok(serde_json::json!({})) };
+        let http = self.http().map_err(|e| e.to_string())?;
+        for url in terms::addresses(&due.text, language) {
+            if let Ok(page) = transport::fetch_cdn(&http, &url).await
+                && let Some((text, link)) = terms::plain(&page) {
+                    let link = if link.is_empty() { "https://www.snap.com/terms".into() } else { link };
+                    return Ok(serde_json::json!({ "version": due.version, "text": text, "link": link }));
+                }
+        }
+        Err("Couldn't load Snapchat's terms. Try again.".into())
+    }
+
+    /// The user accepts the terms they were shown: that version only.
+    pub async fn accept_terms(&self, version: i64) -> Result<(), String> {
+        let due = self.terms_due().filter(|t| t.version == version).ok_or("These terms have changed. Open them again.")?;
+        let body = terms::accept_request(due.version).ok_or("These terms have changed. Open them again.")?;
+        let account = self.run.lock().unwrap().account.clone().ok_or("this account isn't logged in")?;
+        let http = self.http().map_err(|e| e.to_string())?;
+        let access = self.authorize(&http, &account.cookies).await.map_err(|e| e.to_string())?;
+        transport::rpc(&http, &access, Endpoint::AcceptTerms, body).await.map_err(|e| e.to_string())?;
+        self.note_terms(None);
+        Ok(())
+    }
+
     /// Notes the messages that can't be read here although sent well after our key was
-    /// registered; enough of them and the account says it is open elsewhere.
-    fn watch_key(&self, unreadable: &[(String, i64, i64)]) {
+    /// registered. Enough of them, and the account's own devices are read: only when our key
+    /// isn't there any more does the account say so.
+    async fn watch_key(&self, http: &wreq::Client, access: &Access, unreadable: &[(String, i64, i64)]) {
         let Some(id) = self.fidelius_snapshot() else { return };
         if unreadable.is_empty() || self.key_elsewhere() {
             return;
         }
-        let taken = {
+        let doubt = {
             let mut late = self.late_unreadable.lock().unwrap();
             for (chat, msg, at) in unreadable {
                 if sent_after_key(*at, id.registered_at_ms) {
                     late.insert((chat.clone(), *msg));
                 }
             }
-            key_taken_elsewhere(&late)
+            key_maybe_gone(&late)
         };
-        if taken {
-            log::warn!("snapchat fidelius: new messages don't carry our key; another session holds it, not taken back");
+        if !doubt {
+            return;
+        }
+        // Whatever the answer, as many new messages are needed before it is asked for again.
+        self.late_unreadable.lock().unwrap().clear();
+        let listed = self.key_listed(http, access, &id).await;
+        log::warn!("snapchat fidelius: new messages don't carry our key; among the account's devices: {listed:?}");
+        if listed == Some(false) {
             self.inbox.set_setting(&self.elsewhere_setting(), "1");
             self.inbox.emit("accounts", "", "", NET, None);
         }
     }
 
-    /// "Use Snapchat here": the key is registered again at the next sync (the other session
-    /// then loses it), and messages are asked for again from the start.
+    /// Whether Snapchat still lists our key, read now. `None`: it couldn't be told.
+    async fn key_listed(&self, http: &wreq::Client, access: &Access, id: &FideliusIdentity) -> Option<bool> {
+        self.read_friend_keys(http, access).await.ok()?;
+        self.listed(access, id)
+    }
+
+    /// The same, from the friends' keys last read.
+    fn listed(&self, access: &Access, id: &FideliusIdentity) -> Option<bool> {
+        let me = wire::raw_id(&access.me).ok()?;
+        fidelius::has_key(&self.friend_keys.lock().unwrap().as_ref()?.1, &me, id)
+    }
+
+    /// Versions before this one took unreadable messages alone for a lost key: an account that
+    /// says so is checked at each start, and goes on as usual when its key is still there.
+    async fn recheck_key(&self, http: &wreq::Client, access: &Access) {
+        if !self.key_elsewhere() {
+            return;
+        }
+        let Some(id) = self.fidelius_snapshot() else { return };
+        if self.key_listed(http, access, &id).await == Some(true) {
+            log::info!("snapchat fidelius: our key is still among the account's devices");
+            self.inbox.set_setting(&self.elsewhere_setting(), "");
+            self.inbox.emit("accounts", "", "", NET, None);
+        }
+    }
+
+    async fn read_friend_keys(&self, http: &wreq::Client, access: &Access) -> Result<(), Error> {
+        let body = fidelius::friend_keys_request().map_err(Error::Protocol)?;
+        let raw = transport::rpc(http, access, Endpoint::Friends, body).await?;
+        let keys = fidelius::friend_keys(&raw).map_err(Error::Protocol)?;
+        *self.friend_keys.lock().unwrap() = Some((Instant::now(), keys));
+        let mut friends = contacts::friends(&raw).map_err(Error::Protocol)?;
+        friends.retain(|f| f.id != access.me);
+        *self.friend_list.lock().unwrap() = Some((Instant::now(), friends));
+        Ok(())
+    }
+
+    /// "Use Snapchat here": the key is registered again at the next sync unless Snapchat still
+    /// lists it, and messages are asked for again from the start.
     pub fn use_here(&self) {
         self.inbox.set_setting(&self.elsewhere_setting(), "");
         *self.last_registration_attempt.lock().unwrap() = None;
@@ -561,16 +769,20 @@ impl Snap {
             "snapchat fidelius: recovering {before} stored encrypted message(s) across {} room(s)",
             targets.len()
         );
-        let fid = self.fidelius_snapshot();
-        let me_raw = wire::raw_id(&access.me).unwrap_or_default();
         let mut unreadable = Vec::new();
         for (portal, max_enc_id) in targets {
             let start_id = max_enc_id.saturating_add(10).max(60);
             let Ok(body) = wire::query_window_request(&portal, start_id, 60) else { continue };
-            let Ok(raw) = transport::rpc(http, access, Endpoint::QueryMessageWindow, body).await else { continue };
-            let Ok(page) = wire::decode_response_full_dest(Method::QueryMessageWindow, &raw, |env, dest, sender_raw| {
-                chat_text::decode_envelope_with_fidelius(env, dest, sender_raw, &me_raw, fid.as_ref())
-            }) else {
+            let raw = match transport::rpc(http, access, Endpoint::QueryMessageWindow, body).await {
+                Ok(raw) => raw,
+                // Told to slow down (or no network): the others too, at the next start.
+                Err(e @ (Error::Limited(_) | Error::Offline | Error::Auth)) => {
+                    log::warn!("snapchat fidelius: recovery stopped: {e}");
+                    break;
+                }
+                Err(_) => continue,
+            };
+            let Ok(page) = self.read_page(http, access, Method::QueryMessageWindow, &raw).await else {
                 continue;
             };
             for m in &page.messages {
@@ -587,10 +799,61 @@ impl Snap {
             after,
         );
         fidelius::log_misses("stored");
-        self.watch_key(&unreadable);
+        self.watch_key(http, access, &unreadable).await;
         if !unreadable.is_empty() {
             self.request_reencrypt(http, access, unreadable, &BTreeMap::new()).await;
         }
+    }
+
+    /// The messages of an answer, read with this device's keys. Group chats' keys come first: those
+    /// the answer brings, then, for a group with messages they don't open, its own asked for.
+    async fn read_page(&self, http: &wreq::Client, access: &Access, method: Method, raw: &[u8]) -> wire::WireResult<SyncPage> {
+        self.learn_groups(access, method, raw);
+        let me = wire::raw_id(&access.me)?;
+        let read = || {
+            let device = self.fidelius_snapshot();
+            wire::decode_response_full_dest(method, raw, |envelope, destination, sender| {
+                chat_text::decode_envelope_with_fidelius(envelope, destination, sender, &me, device.as_ref())
+            })
+        };
+        let page = read()?;
+        let closed: BTreeSet<&str> =
+            page.messages.iter().filter(|m| matches!(m.body, ChatBody::GroupEncrypted)).map(|m| m.conversation_id.as_str()).collect();
+        let mut learned = false;
+        for group in closed {
+            {
+                let mut asked = self.groups_asked.lock().unwrap();
+                if asked.get(group).is_some_and(|at| at.elapsed() < GROUP_ASKED_AGAIN) {
+                    continue;
+                }
+                asked.insert(group.to_owned(), Instant::now());
+            }
+            // From the start of the chat: its metadata then comes whole, epochs included.
+            let Ok(body) = wire::delta_request(&access.me, group, None, 0) else { continue };
+            match transport::rpc(http, access, Endpoint::Delta, body).await {
+                Ok(raw) => learned |= self.learn_groups(access, Method::DeltaSync, &raw),
+                Err(e) => log::warn!("snapchat: a group's keys could not be read: {e}"),
+            }
+        }
+        if learned { read() } else { Ok(page) }
+    }
+
+    /// Keeps the group chats' keys an answer brings, with this device's own. Whether any is new.
+    fn learn_groups(&self, access: &Access, method: Method, raw: &[u8]) -> bool {
+        let found = wire::group_epochs(method, raw);
+        let (false, Some(device), Ok(me)) = (found.is_empty(), self.fidelius_snapshot(), wire::raw_id(&access.me)) else { return false };
+        let new = {
+            let mut groups = device.groups.lock().unwrap();
+            let before = groups.clone();
+            for (group, metadata) in found {
+                groups.learn(&device, &me, group, metadata);
+            }
+            before != *groups
+        };
+        if new && let Err(e) = device.save(&self.fidelius_file) {
+            log::warn!("snapchat: the groups' keys could not be saved ({:?})", e.kind());
+        }
+        new
     }
 
     /// The browser web.snapchat.com runs in for this account (its own, kept in its settings).
@@ -668,6 +931,7 @@ impl Snap {
         self.save_account(&verified.account).map_err(|e| e.to_string())?;
         stop_worker(&mut run);
         let id = verified.account.id.clone();
+        self.take_kept_key(&id);
         run.account = Some(verified.account.clone());
         if !paused {
             self.spawn(&mut run, rt, Some(verified));
@@ -724,6 +988,14 @@ impl Snap {
             Err(_) => return Err("Could not remove the Snapchat session.".into()),
         }
         crate::accounts::remove_file_and_kept(&self.account_file);
+        // The key is kept for the account's next login here: a new one each time could take another
+        // device's place. Nothing it could read stays: neither messages nor the groups' keys.
+        if let (Some(a), Some(key)) = (&run.account, self.fidelius.lock().unwrap().as_ref().filter(|k| k.registered_at_ms > 0)) {
+            *key.groups.lock().unwrap() = Default::default();
+            if let Err(e) = key.save(&self.kept_key_file(&a.id)) {
+                log::warn!("snapchat fidelius: the key could not be kept ({:?})", e.kind());
+            }
+        }
         crate::accounts::remove_file_and_kept(&self.fidelius_file);
         // What this account kept here: its name, its sync places, its browser.
         if let Some(me) = run.account.as_ref().map(|a| a.id.clone()) {
@@ -731,8 +1003,11 @@ impl Snap {
                 let _ = self.inbox.db().execute("DELETE FROM setting WHERE key = ?1", [k]);
             }
         }
-        crate::accounts::forget_settings(&self.inbox, "snap", self.slot, &["browser", "key_elsewhere"], &[]);
+        crate::accounts::forget_settings(&self.inbox, "snap", self.slot, &["browser", "key_elsewhere", "terms"], &[]);
         *self.fidelius.lock().unwrap() = None;
+        self.save_encryptions.lock().unwrap().clear();
+        *self.friend_keys.lock().unwrap() = None;
+        *self.friend_list.lock().unwrap() = None;
         self.reencrypt_requested.lock().unwrap().clear();
         *self.last_registration_attempt.lock().unwrap() = None;
         self.late_unreadable.lock().unwrap().clear();
@@ -770,6 +1045,8 @@ impl Snap {
             let primary = format!("https://bolt-gcdn.sc-cdn.net/{bucket}/{cid}?uc=4");
             match transport::fetch_bolt(&http, &primary).await {
                 Ok(b) => b,
+                // The same file, as large, at the other addresses.
+                Err(e @ Error::TooLarge) => return Err(e.to_string()),
                 Err(_) => {
                     let fallback = format!("https://cf-st.sc-cdn.net/{bucket}/{cid}");
                     match transport::fetch_bolt(&http, &fallback).await {
@@ -793,7 +1070,9 @@ impl Snap {
         } else {
             let key = B64.decode(key_b64).map_err(|_| "Invalid Snapchat media key.".to_string())?;
             let iv = B64.decode(iv_b64).map_err(|_| "Invalid Snapchat media IV.".to_string())?;
-            chat_text::decrypt_bolt_media(&enc, &key, &iv).map_err(str::to_string)?
+            let plain = chat_text::decrypt_bolt_media(&enc, &key, &iv).map_err(str::to_string)?;
+            drop(enc);
+            plain
         };
         let media = chat_text::extract_zip_media(&plain).unwrap_or(plain);
         let fb_mime = source["mime"].as_str().unwrap_or("application/octet-stream");
@@ -837,6 +1116,47 @@ impl Snap {
         None
     }
 
+    fn encrypts_sends(&self) -> bool {
+        self.inbox.setting("snap.encrypt_sends").map_or(ENCRYPT_SENDS, |v| v == "1")
+    }
+
+    /// The same for groups, on its own and off unless `snap.encrypt_group_sends` is "1": no group
+    /// message encrypted this way was seen, so nothing shows yet that phones would read ours.
+    fn encrypts_group_sends(&self) -> bool {
+        self.inbox.setting("snap.encrypt_group_sends").is_some_and(|v| v == "1")
+    }
+
+    /// What a message to this chat is encrypted for: both people's devices, or a group's current
+    /// epoch. `None`: it is sent in clear, which every device opens: someone who isn't a friend
+    /// (as Snapchat Web), a group without an epoch of its own, or keys that can't be had or used.
+    async fn recipients(&self, http: &wreq::Client, access: &Access, portal: &str) -> Option<Box<dyn fidelius::Seal>> {
+        let peer = one_to_one_peer(&self.inbox, &access.me, portal);
+        if !(if peer.is_some() { self.encrypts_sends() } else { self.encrypts_group_sends() }) {
+            return None;
+        }
+        let from = self.fidelius_snapshot()?;
+        let me = wire::raw_id(&access.me).ok()?;
+        let group = match peer {
+            Some(_) => None,
+            None => Some(kraken::ToGroup::new(from.clone(), me, wire::raw_id(portal).ok()?)?),
+        };
+        let kept = |keys: &Option<(Instant, fidelius::FriendKeys)>| keys.as_ref().is_some_and(|(at, _)| at.elapsed() < FRIEND_KEYS_KEPT);
+        let stale = !kept(&self.friend_keys.lock().unwrap());
+        if stale && let Err(e) = self.read_friend_keys(http, access).await {
+            log::warn!("snapchat fidelius: sent in clear, the friends' keys could not be read: {e}");
+            return None;
+        }
+        let keys = self.friend_keys.lock().unwrap();
+        let keys = &keys.as_ref()?.1;
+        let made = match (peer, group) {
+            (Some(peer), _) => fidelius::Recipients::new(from, me, peer, keys).map(|r| Box::new(r) as Box<dyn fidelius::Seal>),
+            // Signed with our key: the others must be able to find it.
+            (_, Some(group)) if fidelius::has_key(keys, &me, &from) == Some(true) => Ok(Box::new(group) as _),
+            _ => Err("this device's key isn't the one Snapchat has"),
+        };
+        made.inspect_err(|why| log::info!("snapchat fidelius: sent in clear: {why}")).ok()
+    }
+
     /// Sends one text to a conversation (`portal`, its UUID) and returns Snapchat's message ID.
     /// Succeeds only on an acknowledgement for this request and this conversation; never
     /// tried again by itself, since a lost answer may hide a message Snapchat took.
@@ -851,12 +1171,13 @@ impl Snap {
         if access.me != account.id {
             return Err(Error::Auth.to_string());
         }
+        let recipients = self.recipients(&http, &access, portal).await;
         let version = self.version_of(&account.id, portal);
         let mut random = [0u8; 24];
         getrandom::getrandom(&mut random).map_err(|_| "No randomness for the Snapchat request.")?;
         let resolution = u64::from_le_bytes(random[..8].try_into().unwrap()).max(1);
         let attempt: [u8; 16] = random[8..].try_into().unwrap();
-        let body = send_ack::text_request(&access.me, portal, version, text, resolution, attempt, reply_to)?;
+        let body = send_ack::text_request(&access.me, portal, version, text, resolution, attempt, reply_to, recipients.as_deref())?;
         let raw = transport::rpc(&http, &access, Endpoint::Send, body).await.map_err(|e| e.to_string())?;
         let (id, new_ver) = send_ack::decode_send_ack_version(&raw, resolution, portal)?;
         self.note_version(portal, new_ver);
@@ -869,6 +1190,9 @@ impl Snap {
         if !direct_send() {
             return Err("Sending Snapchat media is unavailable.".into());
         }
+        if data.len() > transport::MAX_MEDIA {
+            return Err("This file is too big for Snapchat.".into());
+        }
         let account = self.account_ready().await.ok_or("Snapchat is not connected.")?;
         let _one = self.sending.lock().await;
         let http = self.http().map_err(|e| e.to_string())?;
@@ -876,6 +1200,10 @@ impl Snap {
         if access.me != account.id {
             return Err(Error::Auth.to_string());
         }
+        let recipients = match kind {
+            MediaKind::Snap { .. } => self.recipients(&http, &access, portal).await,
+            _ => None,
+        };
         let (encrypted, key, iv) = upload::encrypt_bolt_media(data).map_err(str::to_string)?;
         let loc_req = upload::get_upload_locations_request().map_err(str::to_string)?;
         let loc_raw = transport::rpc(&http, &access, Endpoint::GetUploadLocations, loc_req)
@@ -901,6 +1229,7 @@ impl Snap {
             kind,
             resolution,
             attempt,
+            recipients.as_deref(),
         )?;
         let raw = transport::rpc(&http, &access, Endpoint::Send, body).await.map_err(|e| e.to_string())?;
         let (id, new_ver) = send_ack::decode_send_ack_version(&raw, resolution, portal)?;
@@ -939,16 +1268,39 @@ impl Snap {
                 out.resize(ids.len(), Err("Snapchat is paused.".to_string()));
                 break;
             }
+            let encryption = if kind == UpdateKind::Save {
+                match self.save_encryption(&http, &access, portal, message_id).await {
+                    Ok(e) => e,
+                    Err(e) => {
+                        let limited = matches!(e, Error::Limited(_));
+                        out.push(Err(e.to_string()));
+                        if limited {
+                            out.resize(ids.len(), Err(e.to_string()));
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                Vec::new()
+            };
             let mut version = self.version_of(&account.id, portal);
             let mut done = Err("Snapchat refused the change.".to_string());
+            let mut limited = false;
             for attempt in 0..2 {
                 let mut random = [0u8; 8];
                 getrandom::getrandom(&mut random).map_err(|_| "No randomness for the Snapchat request.")?;
                 let resolution = u64::from_le_bytes(random).max(1);
-                let body = wire::update_message_request(&access.me, portal, version, message_id, resolution, crate::inbox::now_ms(), kind)?;
+                let now = crate::inbox::now_ms();
+                let body = if kind == UpdateKind::Save {
+                    wire::save_message_request(&access.me, portal, version, message_id, resolution, now, &encryption)?
+                } else {
+                    wire::update_message_request(&access.me, portal, version, message_id, resolution, now, kind)?
+                };
                 let raw = match transport::rpc(&http, &access, Endpoint::UpdateMessage, body).await {
                     Ok(r) => r,
                     Err(e) => {
+                        limited = matches!(e, Error::Limited(_));
                         done = Err(e.to_string());
                         break;
                     }
@@ -966,9 +1318,59 @@ impl Snap {
                 log::info!("snapchat {}: refused at an older conversation version, sent again", kind.label());
                 version = fresh;
             }
+            // Told to slow down: the rest isn't sent at all.
+            if limited {
+                out.resize(ids.len(), done);
+                break;
+            }
             out.push(done);
         }
         Ok(out)
+    }
+
+    /// The encryption a save of this message must carry, from the message as Snapchat has it now.
+    async fn save_encryption(&self, http: &wreq::Client, access: &Access, portal: &str, message_id: i64) -> Result<Vec<u8>, Error> {
+        let key = (portal.to_owned(), message_id);
+        if let Some(known) = self.save_encryptions.lock().unwrap().get(&key).cloned() {
+            return Ok(known);
+        }
+        let body = wire::query_window_request(portal, message_id, SAVE_WINDOW).map_err(Error::Protocol)?;
+        let raw = transport::rpc(http, access, Endpoint::QueryMessageWindow, body).await?;
+        let me = wire::raw_id(&access.me).map_err(Error::Protocol)?;
+        let fidelius = self.fidelius_snapshot();
+        let mut found = Err(Error::Protocol("Snapchat no longer has this message."));
+        let mut kept = self.save_encryptions.lock().unwrap();
+        if kept.len() > 2000 {
+            kept.clear();
+        }
+        for (id, envelope, destination, sender) in wire::window_envelopes(&raw).map_err(Error::Protocol)? {
+            let one = chat_text::save_encryption(envelope, destination, sender, &me, fidelius.as_ref());
+            if id == message_id {
+                found = one.clone().map_err(Error::Protocol);
+            }
+            // The first answer stays: an opened Snap may come back without what was in it.
+            if let Ok(encryption) = one {
+                kept.entry((portal.to_owned(), id)).or_insert(encryption);
+            }
+        }
+        found
+    }
+
+    /// Before a Snap is opened, when it is to be saved right after: its key is read while
+    /// Snapchat still gives the Snap whole. The save asks again if this fails.
+    pub async fn prepare_save(&self, portal: &str, message_id: i64) {
+        let read = async {
+            let account = self.account_ready().await.ok_or("Snapchat is not connected.")?;
+            let http = self.http().map_err(|e| e.to_string())?;
+            let access = self.authorize(&http, &account.cookies).await.map_err(|e| e.to_string())?;
+            if access.me != account.id {
+                return Err(Error::Auth.to_string());
+            }
+            self.save_encryption(&http, &access, portal, message_id).await.map(|_| ()).map_err(|e| e.to_string())
+        };
+        if let Err(e) = read.await {
+            log::warn!("snapchat save, before the opening: {e}");
+        }
     }
 
     /// Tells Snapchat a received Snap was watched here: its first view opens it (`Read`), its
@@ -1021,6 +1423,127 @@ impl Snap {
         Ok(())
     }
 
+    /// The account's friends (kept ten minutes, with their devices).
+    pub(crate) async fn friends(&self) -> Result<Vec<contacts::PublicName>, String> {
+        let kept = |list: &Option<(Instant, Vec<contacts::PublicName>)>| {
+            list.as_ref().filter(|(at, _)| at.elapsed() < FRIEND_KEYS_KEPT).map(|(_, l)| l.clone())
+        };
+        if let Some(list) = kept(&self.friend_list.lock().unwrap()) {
+            return Ok(list);
+        }
+        let (http, access) = self.session().await?;
+        self.read_friend_keys(&http, &access).await.map_err(|e| e.to_string())?;
+        let list = kept(&self.friend_list.lock().unwrap()).unwrap_or_default();
+        Ok(list)
+    }
+
+    /// The account's session, ready for a request.
+    async fn session(&self) -> Result<(wreq::Client, Access), String> {
+        let account = self.account_ready().await.ok_or("Snapchat is not connected.")?;
+        let http = self.http().map_err(|e| e.to_string())?;
+        let access = self.authorize(&http, &account.cookies).await.map_err(|e| e.to_string())?;
+        if access.me != account.id {
+            return Err(Error::Auth.to_string());
+        }
+        Ok((http, access))
+    }
+
+    /// The chat with one person. Snapchat has nothing to create: its first message makes it.
+    pub(crate) fn open_dm(&self, who: &str) -> Result<String, String> {
+        let me = self.run.lock().unwrap().account.as_ref().map(|a| a.id.clone()).ok_or("Snapchat is not connected.")?;
+        let portal = wire::one_to_one_id(&me, who)?;
+        self.new_room(&me, &portal, &[who.to_owned()], None)
+    }
+
+    /// Creates a group of at least two other people.
+    pub(crate) async fn create_group(&self, name: &str, people: &[String]) -> Result<String, String> {
+        let (http, access) = self.session().await?;
+        let mut random = [0u8; 24];
+        getrandom::getrandom(&mut random).map_err(|_| "No randomness for the Snapchat request.")?;
+        let resolution = u64::from_le_bytes(random[..8].try_into().unwrap()).max(1);
+        let mut id: [u8; 16] = random[8..].try_into().unwrap();
+        id[6] = id[6] & 0x0f | 0x40;
+        id[8] = id[8] & 0x3f | 0x80;
+        let asked = wire::uuid_string(&id).ok_or("No randomness for the Snapchat request.")?;
+        let body = wire::create_group_request(&access.me, people, name, &asked, resolution)?;
+        let _one = self.sending.lock().await;
+        let raw = transport::rpc(&http, &access, Endpoint::CreateConversation, body).await.map_err(|e| e.to_string())?;
+        let portal = wire::created_group(&raw, &asked)?.ok_or("Snapchat refused the change.")?;
+        self.new_room(&access.me, &portal, people, Some(name))
+    }
+
+    /// The room of a chat made here, with its people; `group`: a group's name.
+    fn new_room(&self, me: &str, portal: &str, people: &[String], group: Option<&str>) -> Result<String, String> {
+        let (name, avatar) = match (group, people) {
+            (None, [one]) => self.profile(one),
+            _ => (group.unwrap_or_default().to_owned(), String::new()),
+        };
+        let (room, created) = self.inbox.room_for(NET, me, portal, group.is_none(), &name);
+        if room.is_empty() {
+            return Err("The chat couldn't be saved.".into());
+        }
+        if created {
+            if !avatar.is_empty() {
+                self.inbox.set_room_field(&room, "avatar", &avatar);
+            }
+            self.inbox.set_member(&room, ME, "", "");
+            for id in people {
+                self.add_member(&room, id);
+            }
+            self.inbox.emit("room", &room, "", NET, None);
+        }
+        Ok(room)
+    }
+
+    pub(crate) fn add_member(&self, room: &str, id: &str) {
+        let (name, avatar) = self.profile(id);
+        self.inbox.set_member(room, &Inbox::user_id(NET, id), &name, &avatar);
+        let _ = self.inbox.db().execute("UPDATE member SET membership='join' WHERE room_id=? AND user_id=?", [room, &Inbox::user_id(NET, id)]);
+    }
+
+    /// Someone's name and picture: a friend never talked to here has none stored yet.
+    fn profile(&self, id: &str) -> (String, String) {
+        let user = Inbox::user_id(NET, id);
+        let known = |inbox: &Inbox| -> (String, String) {
+            inbox.db().query_row("SELECT displayname, avatar FROM profile WHERE user_id=?", [&user], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or_default()
+        };
+        let found = known(&self.inbox);
+        if !found.0.is_empty() {
+            return found;
+        }
+        if let Some((_, friends)) = &*self.friend_list.lock().unwrap()
+            && let Some(f) = friends.iter().find(|f| f.id == id)
+        {
+            self.inbox.set_profile(&user, &f.name, &f.avatar);
+        }
+        known(&self.inbox)
+    }
+
+    /// Renames a group, adds people to it or leaves it. Refused at an old conversation version,
+    /// it is sent again once at the one the answer gives, as for a message (`update_messages`).
+    pub(crate) async fn change_group(&self, portal: &str, change: wire::GroupChange<'_>) -> Result<(), String> {
+        let (http, access) = self.session().await?;
+        let _one = self.sending.lock().await;
+        let mut version = self.version_of(&access.me, portal);
+        for _ in 0..2 {
+            let mut random = [0u8; 8];
+            getrandom::getrandom(&mut random).map_err(|_| "No randomness for the Snapchat request.")?;
+            let body = wire::change_group_request(&access.me, portal, version, u64::from_le_bytes(random).max(1), &change)?;
+            let raw = transport::rpc(&http, &access, Endpoint::UpdateConversation, body).await.map_err(|e| e.to_string())?;
+            let (new_version, ok) = wire::write_result(&raw, true)?;
+            self.note_version(portal, new_version);
+            if ok {
+                return Ok(());
+            }
+            let fresh = self.version_of(&access.me, portal);
+            if fresh == version {
+                break;
+            }
+            version = fresh;
+        }
+        Err("Snapchat refused the change.".into())
+    }
+
     pub async fn send_typing(&self, portal: &str, last_message_id: i64) -> Result<(), String> {
         let account = self.run.lock().unwrap().account.clone().ok_or("Snapchat is not connected.")?;
         let http = self.http().map_err(|e| e.to_string())?;
@@ -1065,7 +1588,8 @@ impl Snap {
         Ok(learned.len())
     }
 
-    /// Fetches a window of messages via `QueryMessageWindow` (pass `i64::MAX` for latest, or `oldest - 1`).
+    /// Fetches a window of messages via `QueryMessageWindow` (from `start_msg_id` down,
+    /// itself included: `i64::MAX` for the latest, or `oldest - 1`).
     pub async fn query_window(&self, portal: &str, start_msg_id: i64, count: u32) -> Result<usize, String> {
         if start_msg_id <= 0 {
             return Ok(0);
@@ -1080,21 +1604,19 @@ impl Snap {
         let raw = transport::rpc(&http, &access, Endpoint::QueryMessageWindow, body)
             .await
             .map_err(|e| e.to_string())?;
-        let fid = self.fidelius_snapshot();
-        let me_raw = wire::raw_id(&access.me).unwrap_or_default();
-        let page = wire::decode_response_full_dest(Method::QueryMessageWindow, &raw, |env, dest, sender_raw| {
-            chat_text::decode_envelope_with_fidelius(env, dest, sender_raw, &me_raw, fid.as_ref())
-        })
-        .map_err(str::to_string)?;
+        let page = self.read_page(&http, &access, Method::QueryMessageWindow, &raw).await.map_err(str::to_string)?;
         let unreadable: Vec<(String, i64, i64)> = page
             .messages
             .iter()
             .filter(|m| matches!(m.body, ChatBody::DeviceEncrypted))
             .map(|m| (m.conversation_id.clone(), m.id, m.created_at_ms))
             .collect();
-        self.watch_key(&unreadable);
+        self.watch_key(&http, &access, &unreadable).await;
         let count = page.messages.len();
-        let covered = coverage::window(start_msg_id, page.span);
+        let covered = coverage::window(start_msg_id, page.span, page.opaque_chats);
+        if page.opaque_chats > 0 {
+            log::warn!("snapchat window: {} message(s) could not be read", page.opaque_chats);
+        }
         self.apply(&access.me, page, false).map_err(|e| e.to_string())?;
         if let (Some((lo, hi)), Some(room)) = (covered, room_of(&self.inbox, &access.me, portal)) {
             let mut c = covered_of(&self.inbox, &room);
@@ -1129,7 +1651,13 @@ impl Snap {
                     me.fill_hole(&room, &portal).await;
                     me.reread_lines(&room, &portal).await;
                 }
-                Err(e) => log::warn!("snapchat fetch latest: {e}"),
+                Err(e) => {
+                    log::warn!("snapchat fetch latest: {e}");
+                    // Nothing was read: opening the chat again tries again, without the wait.
+                    if let Some(s) = OPENED.get() {
+                        s.lock().unwrap_or_else(|e| e.into_inner()).remove(&room);
+                    }
+                }
             }
         });
     }
@@ -1158,7 +1686,7 @@ impl Snap {
     async fn fill_hole(&self, room: &str, portal: &str) {
         let mut found = 0;
         for page in 0..HOLE_PAGES {
-            let Some(oldest) = crate::older::oldest_here(&self.inbox, room).and_then(|(id, _, _)| id.parse::<i64>().ok()) else { break };
+            let Some(oldest) = crate::older::oldest_here(&self.inbox, room).and_then(|(id, _, _)| message_id(&id)) else { break };
             let Some(start) = covered_of(&self.inbox, room).hole_above(oldest) else { break };
             if page > 0 {
                 tokio::time::sleep(crate::client_id::jitter(Duration::from_millis(1200), 0.3)).await;
@@ -1184,7 +1712,7 @@ impl Snap {
         static GATE: std::sync::OnceLock<crate::older::Gate> = std::sync::OnceLock::new();
         let gate = GATE.get_or_init(|| crate::older::Gate::new(Duration::from_secs(4)));
         let oldest = crate::older::oldest_here(&self.inbox, room)
-            .and_then(|(id, _, _)| id.parse::<i64>().ok())
+            .and_then(|(id, _, _)| message_id(&id))
             .unwrap_or(0);
         if oldest <= 1 {
             return;
@@ -1234,9 +1762,11 @@ impl Snap {
         let mut backoff = crate::client_id::Backoff::new(Duration::from_secs(5), Duration::from_secs(300));
         let mut renewed_after_denial = false;
         let mut recovered_encrypted = false;
+        let mut terms_read: Option<Instant> = None;
         // Older pages of the feed that failed in a row: the walk down to the oldest chats is
         // extra, and it never holds the live sync (nor the account's state) back.
         let mut walk_failures = 0u32;
+        let mut stalled_at = Instant::now();
         // The web page's real-time channel: a change it announces is synced at once, and the
         // poll slows to a safety net while it proves reliable (snap/duplex.rs).
         let duplex = duplex::Duplex::new();
@@ -1249,6 +1779,10 @@ impl Snap {
                 auth = None;
             }
             let triggered = duplex.link().take_pending();
+            if checkpoint.stalled.is_some() && stalled_at.elapsed() >= WALK_AGAIN {
+                walk_failures = 0;
+                checkpoint.walk_again();
+            }
             let walking = checkpoint.oldest.is_some();
             let versions_before = checkpoint.versions.clone();
             let step = async {
@@ -1267,7 +1801,12 @@ impl Snap {
                 self.ensure_fidelius(&http, access).await;
                 if !recovered_encrypted {
                     recovered_encrypted = true;
+                    self.recheck_key(&http, access).await;
                     self.recover_encrypted_rooms(&http, access).await;
+                }
+                if terms_read.is_none_or(|t| t.elapsed() > Duration::from_secs(24 * 3600)) {
+                    terms_read = Some(Instant::now());
+                    self.check_terms(&http, access).await;
                 }
                 let page = match first.take() {
                     Some(p) => p,
@@ -1291,7 +1830,8 @@ impl Snap {
                     }
                     crate::client_id::jitter(link.cadence(more), 0.2)
                 }
-                Err(Error::Auth) if auth.is_some() && !renewed_after_denial => {
+                // Refused with a session that worked: a new authorization says whether it is over.
+                Err(Error::Auth | Error::Refused) if auth.is_some() && !renewed_after_denial => {
                     auth = None;
                     renewed_after_denial = true;
                     continue;
@@ -1302,13 +1842,19 @@ impl Snap {
                 }
                 // An older page refused: the live sync goes on (the next step reads the feed
                 // itself); after three in a row the walk stops here, the chats read so far kept.
+                // The wait Snapchat asked for, whatever was asked: not a failure of the walk.
+                Err(Error::Limited(seconds)) => {
+                    log::warn!("snapchat sync: rate limited, next try in {seconds} s at least");
+                    self.state(epoch, "TRANSIENT_DISCONNECT");
+                    backoff.fail_after(Some(Duration::from_secs(seconds)))
+                }
                 Err(err) if walking => {
                     walk_failures += 1;
                     log::warn!("snapchat feed: an older page failed ({err:?}), {walk_failures} in a row");
                     if walk_failures >= 3 {
-                        log::warn!("snapchat feed: the walk to older chats stops here");
-                        checkpoint.oldest = None;
-                        checkpoint.walked = true;
+                        log::warn!("snapchat feed: the walk to older chats stops here for now");
+                        checkpoint.stall();
+                        stalled_at = Instant::now();
                         let _ = self.inbox.db().execute(
                             "INSERT INTO setting(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                             params![key, json!(checkpoint).to_string()],
@@ -1319,11 +1865,7 @@ impl Snap {
                 Err(err) => {
                     log::warn!("snapchat sync: {err:?}, trying again");
                     self.state(epoch, "TRANSIENT_DISCONNECT");
-                    // Jitter the local delay only. Retry-After is a minimum.
-                    match err {
-                        Error::Limited(seconds) => backoff.fail_after(Some(Duration::from_secs(seconds))),
-                        _ => backoff.fail(),
-                    }
+                    backoff.fail()
                 }
             };
             duplex.sleep(wait, wakeable).await;
@@ -1377,8 +1919,6 @@ impl Snap {
         let mut deltas = Vec::new();
         let mut retry = BTreeMap::new();
         let rooms: Vec<_> = pending.iter().collect();
-        let fid = self.fidelius_snapshot();
-        let me_raw = wire::raw_id(me).unwrap_or_default();
         let mut unreadable: Vec<(String, i64, i64)> = Vec::new();
         for batch in rooms.chunks(16) {
             let args: Vec<_> = batch
@@ -1395,18 +1935,15 @@ impl Snap {
                 && !checkpoint.pending.contains_key(*id)
             {
                 let body = wire::delta_request(me, id, *peer, *from).map_err(Error::Protocol)?;
-                let raw = transport::rpc(http, access, Endpoint::Delta, body).await?;
-                wire::decode_response_full_dest(Method::DeltaSync, &raw, |env, dest, sender_raw| {
-                    chat_text::decode_envelope_with_fidelius(env, dest, sender_raw, &me_raw, fid.as_ref())
-                })
-                .map_err(Error::Protocol)?
+                match transport::rpc(http, access, Endpoint::Delta, body).await {
+                    // This chat is refused, not the account (its feed was just read).
+                    Err(Error::Refused) => SyncPage { failed_rooms: vec![(id.to_string(), true)], ..Default::default() },
+                    raw => self.read_page(http, access, Method::DeltaSync, &raw?).await.map_err(Error::Protocol)?,
+                }
             } else {
                 let body = wire::batch_delta_request(me, &args).map_err(Error::Protocol)?;
                 let raw = transport::rpc(http, access, Endpoint::DeltaBatch, body).await?;
-                let mut delta = wire::decode_response_full_dest(Method::BatchDeltaSync, &raw, |env, dest, sender_raw| {
-                    chat_text::decode_envelope_with_fidelius(env, dest, sender_raw, &me_raw, fid.as_ref())
-                })
-                .map_err(Error::Protocol)?;
+                let mut delta = self.read_page(http, access, Method::BatchDeltaSync, &raw).await.map_err(Error::Protocol)?;
                 // A batch answered in part (a member missing, unreadable, or failed without
                 // its chat named): the chats with no answer count as failed for this time,
                 // instead of the whole sync stopping on them.
@@ -1496,6 +2033,8 @@ impl Snap {
             oldest,
             pending: retry,
             walked,
+            // Walked again from the feed's start (a reset): that walk covers it.
+            stalled: checkpoint.stalled.clone().filter(|_| !page.reset_feed),
         };
         {
             // Do not apply an old response after a pause, logout or switch of account.
@@ -1526,7 +2065,7 @@ impl Snap {
         }
         *checkpoint = next;
         fidelius::log_misses("sync");
-        self.watch_key(&unreadable);
+        self.watch_key(http, access, &unreadable).await;
         // Asked for once the chats' versions are those this sync just read (and saved): before,
         // each request went at the version of the sync before, older than the new messages
         // themselves, and Snapchat refuses a write at an older version.
@@ -1591,6 +2130,10 @@ impl Snap {
                         dm_avatar = av;
                     }
             let (room, _) = self.inbox.room_for(NET, me, &c.id, c.is_group != Some(true), &title);
+            // Not stored: the sync's place isn't kept either, so it comes again.
+            if room.is_empty() {
+                return Err(Error::Protocol("The chat couldn't be saved."));
+            }
             if !dm_avatar.is_empty() {
                 self.inbox.set_room_field(&room, "avatar", &dm_avatar);
             }
@@ -1662,7 +2205,9 @@ impl Snap {
                 .map_err(database_error)?;
         }
         page.messages.sort_by_key(|m| (m.created_at_ms, m.id));
-        for m in page.messages {
+        for (part, m) in page.messages.into_iter().flat_map(split_gallery) {
+            // One message for Snapchat: its other photos are not notified or counted again.
+            let live = live && part == 0;
             let deleted: bool = self
                 .inbox
                 .db()
@@ -1693,7 +2238,7 @@ impl Snap {
                     .map_err(database_error)?;
             }
 
-            let remote_id = m.id.to_string();
+            let remote_id = if part == 0 { m.id.to_string() } else { format!("{}#{part}", m.id) };
             // A message already here keeps its media address: each resync (deltas, the window
             // read when a chat opens) would otherwise add a media row per message.
             let known_url: Option<String> = self.inbox.event_of(&room, &remote_id).and_then(|ev| {
@@ -1734,7 +2279,7 @@ impl Snap {
                     "body": text,
                     "com.omnichat.snap": { "saved": saved, "saved_me": saved_me, "saved_other": saved_other },
                 }),
-                ChatBody::DeviceEncrypted => json!({
+                ChatBody::DeviceEncrypted | ChatBody::GroupEncrypted => json!({
                     "msgtype": "m.notice",
                     "body": "Encrypted message (open on Snapchat)",
                     "com.omnichat.snap": { "kind": "encrypted" },
@@ -1943,6 +2488,8 @@ impl Snap {
                     }
                     c
                 }
+                // Split above, one message per photo.
+                ChatBody::Gallery(_) => continue,
                 ChatBody::Status(label) => json!({ "msgtype": "m.notice", "body": label }),
                 // Kept, so it is stored once, but shown nowhere (see `inbox::HIDDEN`).
                 ChatBody::Hidden(what) => json!({ "msgtype": "m.notice", "body": "", (crate::inbox::HIDDEN): format!("snapchat.{what}") }),
@@ -2138,7 +2685,9 @@ impl Snap {
                 .map_err(database_error)?;
             if let Some(room) = room {
                 // Use inbox.redact so Premium preserves deleted Snapchat messages in deleted_kept.
-                self.inbox.redact(&room, &id.to_string());
+                for remote in stored_parts(&self.inbox, &room, id) {
+                    self.inbox.redact(&room, &remote);
+                }
             }
         }
         Ok(())
@@ -2185,11 +2734,55 @@ async fn feed(http: &wreq::Client, access: &Access, checkpoint: &Checkpoint) -> 
     wire::decode_response_full(Method::SyncConversations, &raw, chat_text::decode_envelope).map_err(Error::Protocol)
 }
 
+/// The Snapchat ID of a stored message. A message of several photos is stored as one message
+/// per photo, the ones after the first as "<ID>#1", "<ID>#2"…: all are that Snapchat message.
+pub(crate) fn message_id(remote: &str) -> Option<i64> {
+    remote.split_once('#').map_or(remote, |(id, _)| id).parse().ok()
+}
+
+/// The stored messages of one Snapchat message: itself, then its other photos.
+pub(crate) fn stored_parts(inbox: &Inbox, room: &str, id: i64) -> Vec<String> {
+    let mut all = vec![id.to_string()];
+    let db = inbox.db();
+    if let Ok(mut st) = db.prepare("SELECT remote_id FROM rs_message WHERE room_id=? AND remote_id GLOB ?")
+        && let Ok(rows) = st.query_map(params![room, format!("{id}#*")], |r| r.get::<_, String>(0))
+    {
+        all.extend(rows.flatten());
+    }
+    all
+}
+
+/// One message per photo of a message that holds several, with its place: the first carries
+/// what is said about the whole message (its reactions, the message it answers).
+fn split_gallery(m: wire::ChatMessage) -> Vec<(usize, wire::ChatMessage)> {
+    let ChatBody::Gallery(bodies) = m.body else { return vec![(0, m)] };
+    let part = |(n, body): (usize, ChatBody)| {
+        let first = n == 0;
+        let of_first = wire::ChatMessage {
+            conversation_id: m.conversation_id.clone(),
+            id: m.id,
+            sender_id: m.sender_id.clone(),
+            created_at_ms: m.created_at_ms,
+            read_at_ms: m.read_at_ms,
+            body,
+            read_by: m.read_by.clone(),
+            released_by: m.released_by.clone(),
+            saved_by: m.saved_by.clone(),
+            quoted_message_id: m.quoted_message_id.filter(|_| first),
+            reactions: if first { m.reactions.clone() } else { vec![] },
+        };
+        (n, of_first)
+    };
+    bodies.into_iter().enumerate().map(part).collect()
+}
+
 /// Pages read at most to fill a hole when a chat opens.
 const HOLE_PAGES: usize = 12;
 
+/// "snap.covered." held ranges whose windows each missed a message (see `query_window_request`):
+/// read again from the latest ones, those are found.
 fn covered_key(room: &str) -> String {
-    format!("snap.covered.{room}")
+    format!("snap.covered2.{room}")
 }
 
 fn covered_of(inbox: &Inbox, room: &str) -> coverage::Covered {
@@ -2230,6 +2823,19 @@ fn peer_of(inbox: &Inbox, room: &str) -> Option<String> {
         .optional()
         .ok()
         .flatten()
+}
+
+/// The other person of a chat, when it is known to be with one person only.
+fn one_to_one_peer(inbox: &Inbox, me: &str, portal: &str) -> Option<[u8; 16]> {
+    let room = room_of(inbox, me, portal).filter(|room| inbox.is_dm(room))?;
+    let others: Vec<String> = {
+        let db = inbox.db();
+        let mut st = db.prepare("SELECT user_id FROM member WHERE room_id=? AND user_id!=?").ok()?;
+        st.query_map(params![room, ME], |r| r.get(0)).ok()?.collect::<rusqlite::Result<_>>().ok()?
+    };
+    let [other] = others.as_slice() else { return None };
+    let id = other.strip_prefix("@snapchat_")?.split(':').next()?;
+    wire::raw_id(id).ok()
 }
 
 /// The reactions kept on a message: sender, emoji.
@@ -2396,6 +3002,13 @@ mod tests {
         // Walked, or in the middle of the walk: left as it is.
         let walked = super::Checkpoint { cursor: Some(vec![1]), walked: true, ..Default::default() }.resume();
         assert!(walked.cursor.is_some());
+        // Interrupted, a walk isn't done: it goes on from where it was at the next start.
+        let mut cut = super::Checkpoint { cursor: Some(vec![1]), oldest: Some((5, room.into())), ..Default::default() };
+        cut.stall();
+        assert!(cut.oldest.is_none() && cut.walked);
+        let saved: super::Checkpoint = serde_json::from_str(&serde_json::to_string(&cut).unwrap()).unwrap();
+        let again = saved.resume();
+        assert_eq!((again.oldest, again.stalled), (Some((5, room.into())), None));
         let paging = super::Checkpoint { cursor: Some(vec![1]), oldest: Some((5, room.into())), ..Default::default() }.resume();
         assert!(paging.cursor.is_some());
     }
@@ -2428,8 +3041,8 @@ mod tests {
     }
 
     #[test]
-    fn the_key_counts_as_taken_after_late_unreadable_messages_in_two_chats() {
-        use super::{key_taken_elsewhere, sent_after_key};
+    fn the_key_is_in_doubt_after_late_unreadable_messages_in_two_chats() {
+        use super::{key_maybe_gone, sent_after_key};
         let min = 60 * 1000;
         // Sent before the key, or while senders still learn it: not a sign.
         assert!(!sent_after_key(10 * min, 0));
@@ -2438,9 +3051,9 @@ mod tests {
         assert!(sent_after_key(31 * min + 2, 1));
         let late = |v: &[(&str, i64)]| v.iter().map(|(c, m)| (c.to_string(), *m)).collect::<std::collections::BTreeSet<_>>();
         // One chat alone (a person whose Snapchat doesn't encrypt for web keys): never.
-        assert!(!key_taken_elsewhere(&late(&[("a", 1), ("a", 2), ("a", 3), ("a", 4)])));
-        assert!(!key_taken_elsewhere(&late(&[("a", 1), ("b", 2)])));
-        assert!(key_taken_elsewhere(&late(&[("a", 1), ("a", 2), ("b", 3)])));
+        assert!(!key_maybe_gone(&late(&[("a", 1), ("a", 2), ("a", 3), ("a", 4)])));
+        assert!(!key_maybe_gone(&late(&[("a", 1), ("b", 2)])));
+        assert!(key_maybe_gone(&late(&[("a", 1), ("a", 2), ("b", 3)])));
     }
 
     #[test]
@@ -2466,6 +3079,61 @@ mod tests {
     impl ChangeListener for Silent {
         fn on_change(&self, _: String) {}
     }
+    /// One key per installation and account: logged out and in again, the account finds its own.
+    #[test]
+    fn an_account_logged_in_again_keeps_its_key() {
+        let dir = std::env::temp_dir().join(format!("mosaik-snap-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = || Snap::new(Arc::new(Inbox::in_memory(Arc::new(Silent)).unwrap()), dir.clone(), 0);
+        let (ana, bob) = ("aabbccdd-0000-4000-8000-000000000002", "aabbccdd-0000-4000-8000-000000000003");
+        let enter = |snap: &Snap, who: &str| {
+            snap.take_kept_key(who);
+            snap.run.lock().unwrap().account = Some(Account { id: who.into(), cookies: String::new() });
+        };
+        let key = |snap: &Snap| {
+            let id = snap.fidelius_snapshot().unwrap();
+            (*id.primary_key_id(), id.registered_at_ms)
+        };
+        let snap = open();
+        enter(&snap, ana);
+        snap.registered(snap.fidelius_snapshot().unwrap(), 5);
+        snap.fidelius_snapshot().unwrap().groups.lock().unwrap().current.insert([1; 16], 1);
+        let hers = key(&snap);
+        // Terms she still had to accept: not the next account's to answer for.
+        snap.inbox.set_setting(&snap.terms_setting(), r#"{"version":7,"text":"x"}"#);
+        assert!(snap.terms_wanted());
+        snap.logout(ana).unwrap();
+        assert!(!snap.terms_wanted());
+        assert!(!dir.join("snapchat-fidelius.json").exists());
+
+        // Someone else: a key of their own, not registered yet.
+        enter(&snap, bob);
+        assert_ne!(key(&snap).0, hers.0);
+        assert_eq!(key(&snap).1, 0);
+        snap.logout(bob).unwrap();
+        // Her again, after a restart too: the same key, already registered.
+        let snap = open();
+        enter(&snap, ana);
+        assert_eq!(key(&snap), hers);
+        assert!(snap.fidelius_snapshot().unwrap().groups.lock().unwrap().current.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_chat_opened_here_is_the_one_snapchat_will_name() {
+        let b = test_bridge();
+        let (me, ana) = ("aabbccdd-0000-4000-8000-000000000001", "aabbccdd-0000-4000-8000-000000000002");
+        assert!(b.open_dm(ana).is_err(), "no account");
+        b.run.lock().unwrap().account = Some(Account { id: me.into(), cookies: String::new() });
+        let friend = contacts::PublicName { id: ana.into(), name: "Ana".into(), avatar: String::new(), username: "ana.b".into() };
+        *b.friend_list.lock().unwrap() = Some((Instant::now(), vec![friend]));
+        let room = b.open_dm(ana).unwrap();
+        assert_eq!(b.open_dm(ana).unwrap(), room);
+        let portal = one_to_one_id(me, ana).unwrap();
+        assert_eq!(one_to_one_peer(&b.inbox, me, &portal), wire::raw_id(ana).ok(), "encrypted for this person");
+        let name: String = b.inbox.db().query_row("SELECT name FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+        assert_eq!(name, "Ana");
+        assert!(b.open_dm(me).is_err() && b.open_dm("ana").is_err());
+    }
     fn test_bridge() -> Arc<Snap> {
         Snap::new(
             Arc::new(Inbox::in_memory(Arc::new(Silent)).unwrap()),
@@ -2479,7 +3147,8 @@ mod tests {
     #[test]
     fn paused_snap_blocks_direct_requests_without_forgetting_the_account() {
         let inbox = Arc::new(Inbox::in_memory(Arc::new(Silent)).unwrap());
-        let snap = Snap::new(inbox.clone(), PathBuf::from("/dev/null"), 7);
+        // A slot of its own: the browser of a slot is cached for every test.
+        let snap = Snap::new(inbox.clone(), PathBuf::from("/dev/null"), 9);
         inbox.set_setting("paused", r#"["telegram","snapchat"]"#);
         assert!(snap.http().is_err());
         inbox.set_setting("paused", r#"["telegram"]"#);
@@ -2513,6 +3182,32 @@ mod tests {
         let gone = Snap::new(inbox.clone(), PathBuf::from("/dev/null"), u32::MAX);
         assert_eq!(gone.browser(), Browser::current(Platform::Linux));
         assert_eq!(inbox.setting(&transport::browser_key(u32::MAX)), None);
+    }
+
+    /// Messages are encrypted for devices only when asked, in a chat known to be with one person.
+    #[test]
+    fn only_one_to_one_chats_are_encrypted_and_only_when_asked() {
+        const ANA: &str = "aabbccdd-0000-4000-8000-000000000002";
+        let b = test_bridge();
+        assert_eq!(b.encrypts_sends(), ENCRYPT_SENDS);
+        for (said, on) in [("1", true), ("0", false)] {
+            b.inbox.set_setting("snap.encrypt_sends", said);
+            assert_eq!(b.encrypts_sends(), on);
+            assert!(!b.encrypts_group_sends(), "groups have their own switch");
+        }
+        let peer = |portal: &str, dm: bool, others: &[&str]| {
+            let (room, _) = b.inbox.room_for(NET, "me", portal, dm, "");
+            for id in others {
+                b.inbox.set_member(&room, &Inbox::user_id(NET, id), "", "");
+            }
+            b.inbox.set_member(&room, ME, "", "");
+            one_to_one_peer(&b.inbox, "me", portal)
+        };
+        assert_eq!(peer("one", true, &[ANA]), wire::raw_id(ANA).ok());
+        assert_eq!(peer("group", false, &[ANA]), None);
+        assert_eq!(peer("two", true, &[ANA, "aabbccdd-0000-4000-8000-000000000003"]), None);
+        assert_eq!(peer("unknown", true, &[]), None);
+        assert_eq!(one_to_one_peer(&b.inbox, "me", "not here"), None);
     }
 
     /// The chat read on the phone: its read watermark (a message ID) reads the chat here up to
@@ -2639,6 +3334,40 @@ mod tests {
             .query_row("SELECT e.ts FROM receipt r JOIN event e ON e.event_id=r.event_id WHERE r.room_id=? AND r.user_id=?", params![room, Inbox::user_id(NET, "ana")], |r| r.get(0))
             .optional()
             .unwrap()
+    }
+
+    /// Two photos sent as one message: two photos here, one message for Snapchat.
+    #[test]
+    fn a_message_of_several_photos_shows_them_all() {
+        let b = test_bridge();
+        let photo = |id: &str| ChatBody::Media { content_id: id.into(), location_id: 0, key: vec![1; 32], iv: vec![2; 16], is_video: false, width: 9, height: 16 };
+        let page = |saved: bool| {
+            let mut m = message(20, "ana", ChatBody::Gallery(vec![photo("one"), photo("two")]));
+            m.reactions = vec![("ana".into(), "🔥".into())];
+            m.saved_by = if saved { vec!["me".into()] } else { vec![] };
+            with(vec![m], vec![])
+        };
+        b.apply("me", page(false), true).unwrap();
+        b.apply("me", page(true), true).unwrap(); // again: no copy, both saved
+        let room = room_of(&b.inbox, "me", "c").unwrap();
+        let rows = || -> Vec<(String, String, bool, bool)> {
+            let db = b.inbox.db();
+            let mut st = db
+                .prepare("SELECT m.remote_id, COALESCE(json_extract(s.source, '$.snap_bolt'), ''), COALESCE(json_extract(e.content, '$.\"com.omnichat.snap\".saved_me'), 0), e.redacted
+                          FROM rs_message m JOIN event e ON e.event_id=m.event_id LEFT JOIN rs_media s ON s.uri=json_extract(e.content, '$.url')
+                          WHERE m.room_id=? AND e.type='m.room.message' ORDER BY e.rowid")
+                .unwrap();
+            st.query_map([&room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(rows(), [("20".to_string(), "one".to_string(), true, false), ("20#1".to_string(), "two".to_string(), true, false)]);
+        assert_eq!(reactions_here(&b.inbox, &room, "20").len(), 1);
+        assert!(reactions_here(&b.inbox, &room, "20#1").is_empty());
+        let unread: i64 = b.inbox.db().query_row("SELECT unread FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+        assert_eq!(unread, 1, "one message, counted once");
+        assert_eq!((message_id("20"), message_id("20#1"), message_id("pending-x")), (Some(20), Some(20), None));
+        // Deleted on Snapchat: every photo goes.
+        b.apply("me", SyncPage { deleted_messages: vec![("c".into(), 20)], ..Default::default() }, true).unwrap();
+        assert!(rows().iter().all(|r| r.3));
     }
 
     /// "Seen" under our texts: Snapchat gives how far the other person read, not each message.

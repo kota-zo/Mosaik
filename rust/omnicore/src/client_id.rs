@@ -96,7 +96,7 @@ pub const TIKTOK_IM_SDK: &str = "1.8.5";
 pub const TIKTOK_IM_BUILD: &str = "feffaa1:master";
 
 /// Snapchat's web client version, in the name it gives itself (x-snap-client-user-agent).
-pub const SNAPCHAT_WEB_VERSION: &str = "14.28.0";
+pub const SNAPCHAT_WEB_VERSION: &str = "14.33.0";
 
 /// The name WhatsApp's Linked devices list shows. whatsapp-rust reads WhatsApp Web's current
 /// version (web.whatsapp.com/sw.js) itself.
@@ -513,6 +513,7 @@ pub fn web_user_agent(network: &str) -> String {
         "messenger" => "msgr.browser",
         "snapchat" => "snap.browser",
         "linkedin" => "li.browser",
+        "slack" => "slack.browser",
         _ => "",
     };
     known_browser(key, network_platform(network)).user_agent()
@@ -674,8 +675,12 @@ pub fn discord_locale_for(tag: &str) -> String {
     let tag = clean_tag(tag);
     let mut parts = tag.split('-');
     let lang = parts.next().unwrap_or("en");
+    let script = parts.clone().find(|p| p.len() == 4).unwrap_or("");
     let region = parts.find(|p| p.len() == 2).unwrap_or("");
     match lang {
+        // The script says it when given, whatever the region.
+        "zh" if script == "Hant" => "zh-TW".into(),
+        "zh" if script == "Hans" => "zh-CN".into(),
         "en" if region == "GB" => "en-GB".into(),
         "es" if region == "ES" => "es-ES".into(),
         "es" => "es-419".into(),
@@ -1018,6 +1023,10 @@ mod tests {
         assert_eq!(discord_locale_for("es-MX"), "es-419");
         assert_eq!(discord_locale_for("pt-PT"), "pt-BR");
         assert_eq!(discord_locale_for("xx"), "en-US");
+        assert_eq!(discord_locale_for("zh-Hant"), "zh-TW");
+        assert_eq!(discord_locale_for("zh-Hans"), "zh-CN");
+        assert_eq!(discord_locale_for("zh-HK"), "zh-TW");
+        assert_eq!(discord_locale_for("zh"), "zh-CN");
     }
 
     #[test]

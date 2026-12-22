@@ -27,8 +27,12 @@ enum Out {
     Finalize,
 }
 
+/// Sound waiting to go out: about 30 s of it (20 ms at a time). More means the connection
+/// hangs: given up rather than piled up in memory.
+const WAITING_MAX: usize = 1500;
+
 pub struct Live {
-    out: tokio::sync::mpsc::UnboundedSender<Out>,
+    out: tokio::sync::mpsc::Sender<Out>,
     pub heard: mpsc::Receiver<Heard>,
     _thread: std::thread::JoinHandle<()>,
 }
@@ -65,7 +69,7 @@ pub fn read_deepgram(text: &str) -> Option<Heard> {
 impl Live {
     /// Opens the connection (waits for it, up to 5 s).
     pub fn open(url: String, key: String) -> Result<Live, String> {
-        let (out, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Out>();
+        let (out, mut out_rx) = tokio::sync::mpsc::channel::<Out>(WAITING_MAX);
         let (heard_tx, heard) = mpsc::channel::<Heard>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let thread = std::thread::Builder::new()
@@ -168,15 +172,15 @@ impl Live {
         }
     }
 
-    /// Sends sound (16 kHz mono samples).
+    /// Sends sound (16 kHz mono samples). False: the connection is gone, or too far behind.
     pub fn send(&self, samples: &[i16]) -> bool {
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        self.out.send(Out::Audio(bytes)).is_ok()
+        self.out.try_send(Out::Audio(bytes)).is_ok()
     }
 
     /// Asks for what it has so far, now.
     pub fn finalize(&self) {
-        let _ = self.out.send(Out::Finalize);
+        let _ = self.out.try_send(Out::Finalize);
     }
 }
 

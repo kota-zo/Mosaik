@@ -258,9 +258,21 @@ fn first_page(account: &str, username: &str) -> FirstPage {
 }
 
 /// Account IDs found by username in this run (the search behind them takes half a second).
-fn known_ids() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
-    static IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+fn known_ids() -> &'static std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, String)>> {
+    static IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, String)>>> = std::sync::OnceLock::new();
     IDS.get_or_init(Default::default)
+}
+
+/// How long a username's ID found here is taken again: a name can be given up, then taken by
+/// someone else.
+const KNOWN_ID_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn known_id(name: &str) -> Option<String> {
+    known_ids().lock().unwrap_or_else(|e| e.into_inner()).get(&name.to_lowercase()).filter(|(at, _)| at.elapsed() < KNOWN_ID_FOR).map(|(_, id)| id.clone())
+}
+
+fn keep_known_id(name: &str, id: &str) {
+    known_ids().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_lowercase(), (std::time::Instant::now(), id.to_string()));
 }
 
 /// An account's ID from its username for the app's API, which asks posts by ID: the one
@@ -269,13 +281,24 @@ async fn native_pk(ig: &ig::Ig, username: &str) -> R<String> {
     if digits(username) {
         return Ok(username.to_string());
     }
-    let key = username.to_lowercase();
-    if let Some(id) = known_ids().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return Ok(id.clone());
+    if let Some(id) = known_id(username) {
+        return Ok(id);
     }
     let id = ig.user_by_name(username).await?.0;
-    known_ids().lock().unwrap_or_else(|e| e.into_inner()).insert(key, id.clone());
+    keep_known_id(username, &id);
     Ok(id)
+}
+
+/// A followers or following page, `{users, next}`. An answer without its `users` is an error,
+/// not an empty list: the audience would take everyone in it for gone.
+fn follows_page(v: &Value) -> R<Value> {
+    let users = v.get("users").and_then(Value::as_array).ok_or_else(|| EngineError::msg("Instagram sent only a part of the list. Try again later."))?;
+    let mut out = json!({ "users": users.iter().map(user_out).collect::<Vec<_>>() });
+    let next = s(v, "next_max_id");
+    if !next.is_empty() {
+        out["next"] = json!(next);
+    }
+    Ok(out)
 }
 
 /// One page of an account's posts tab ([next] empty for the first).
@@ -328,16 +351,16 @@ impl Engine {
         // As the app, the posts are asked by the account's ID: found first, so the grid's
         // request does not look the name up a second time.
         if !digits(&who) && self.ig.of(&login_id).native_api().is_some() {
-            let id = self.ig_id(&who)?;
-            known_ids().lock().unwrap_or_else(|e| e.into_inner()).insert(who.to_lowercase(), id);
+            let id = self.ig_id_as(&self.ig.of(&login_id), &who)?;
+            keep_known_id(&who, &id);
         }
         // The posts grid asks for them next: they load meanwhile.
         if !digits(&who) {
             let (ig, name) = (self.ig.of(&login_id), who.clone());
             self.rt.spawn(async move { first_posts(ig, name).await });
         }
-        let igid = self.ig_id(&who)?;
         let ig = self.ig.of(&login_id);
+        let igid = self.ig_id_as(&ig, &who)?;
         let id2 = igid.clone();
         let data = self.rt.block_on(async move { ig.profile_data(&id2).await })?;
         let u = data.get("user").cloned().filter(|u| !u.is_null()).ok_or_else(|| EngineError::msg("Instagram: profile not found"))?;
@@ -408,13 +431,7 @@ impl Engine {
         let ig = self.ig.of(&login_id);
         let path = format!("friendships/{user_id}/{kind}/");
         let v = self.rt.block_on(async move { ig.api_get(&path, &q).await })?;
-        let users: Vec<Value> = candidates(&v, "/users").iter().map(user_out).collect();
-        let mut out = json!({ "users": users });
-        let next = s(&v, "next_max_id");
-        if !next.is_empty() {
-            out["next"] = json!(next);
-        }
-        Ok(out.to_string())
+        Ok(follows_page(&v)?.to_string())
     }
 
     // ---- Stories ----
@@ -478,7 +495,7 @@ impl Engine {
             if id.is_empty() {
                 continue;
             }
-            ids.push(if digits(id) || id.starts_with("highlight:") { id.to_string() } else { self.ig_id(id)? });
+            ids.push(if digits(id) || id.starts_with("highlight:") { id.to_string() } else { self.ig_id_as(&self.ig.of(&login_id), id)? });
         }
         if ids.is_empty() {
             return Err(EngineError::msg("no user"));
@@ -659,7 +676,7 @@ impl Engine {
         if self.ghost_on("stories") {
             return Ok(());
         }
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         if let Some(n) = ig.native_api() {
             return self.rt.block_on(async move { n.story_seen(&reel_id, &pk, &owner_id, taken_at).await });
         }
@@ -673,7 +690,7 @@ impl Engine {
     /// Tells an account its stories watched here in ghost mode were seen (up to the last one
     /// watched here).
     pub fn instagram_story_send_seen(&self, login_id: String, user_id: String) -> R<()> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let reel_ids = json!([user_id]).to_string();
         let native = ig.native_api();
         let app = native.clone();
@@ -710,7 +727,7 @@ impl Engine {
     }
 
     pub fn instagram_story_like(&self, login_id: String, media_pk: String, like: bool) -> R<()> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         if let Some(n) = ig.native_api() {
             return self.rt.block_on(async move { n.story_like(&media_pk, like).await });
         }
@@ -729,7 +746,7 @@ impl Engine {
             return Err(EngineError::msg("bad poll"));
         }
         let vote = u32::try_from(vote).map_err(|_| EngineError::msg("bad poll"))?;
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         // On the app's API for an account logged in as the app (ig/native_sync.rs).
         let v = self.rt.block_on(async move { ig.story_poll_vote(&media_id, &poll_id, vote).await })?;
         let counts: Vec<i64> = v
@@ -748,7 +765,7 @@ impl Engine {
         let (w, h) = (img.width(), img.height());
         let mut jpeg = std::io::Cursor::new(Vec::new());
         img.to_rgb8().write_to(&mut jpeg, image::ImageFormat::Jpeg).map_err(|e| EngineError::msg(e.to_string()))?;
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         self.rt.block_on(async move { ig.post_story(jpeg.into_inner(), w, h).await })
     }
 
@@ -814,7 +831,7 @@ impl Engine {
         if text.chars().count() > 60 {
             return Err(EngineError::msg("a note has at most 60 characters"));
         }
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         if let Some(n) = ig.native_api() {
             return self.rt.block_on(async move { n.create_note(&text).await });
         }
@@ -832,7 +849,7 @@ impl Engine {
     }
 
     pub fn instagram_delete_note(&self, login_id: String, note_id: String) -> R<()> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         if let Some(n) = ig.native_api() {
             return self.rt.block_on(async move { n.delete_note(&note_id).await });
         }
@@ -999,7 +1016,7 @@ impl Engine {
 
     /// Accepts a message request (the chat joins the inbox) or declines it (deleted).
     pub fn instagram_answer_request(&self, login_id: String, thread_id: String, accept: bool) -> R<()> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         // Logged in as the app: the request's long thread ID, as its list gave it.
         if let Some(n) = ig.native_api() {
             return self.rt.block_on(async move { if accept { n.approve_thread(&thread_id).await } else { n.hide_thread(&thread_id).await } });
@@ -1024,7 +1041,7 @@ impl Engine {
         if !digits(&user_id) {
             return Err(EngineError::msg("bad user ID"));
         }
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let v = self.rt.block_on(async move {
             if approve {
                 ig.api_post(&format!("friendships/approve/{user_id}/"), &[("has_seen_uk_osa_prompt", "false".into())]).await
@@ -1080,6 +1097,11 @@ impl Engine {
     /// An account's Instagram ID from its username: from the people seen in chats, else
     /// through Instagram's search.
     pub(crate) fn ig_id(&self, who: &str) -> R<String> {
+        self.ig_id_as(&self.ig.main(), who)
+    }
+
+    /// The same, a name not known here being looked up by [ig].
+    fn ig_id_as(&self, ig: &ig::Ig, who: &str) -> R<String> {
         if digits(who) {
             return Ok(who.to_string());
         }
@@ -1092,14 +1114,13 @@ impl Engine {
         if let Some(id) = known.filter(|i: &String| !i.is_empty()) {
             return Ok(id);
         }
-        let key = who.to_lowercase();
-        if let Some(id) = known_ids().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            return Ok(id.clone());
+        if let Some(id) = known_id(who) {
+            return Ok(id);
         }
-        let ig = self.ig.main();
+        let ig = ig.clone();
         let name = who.to_string();
         let id = self.rt.block_on(async move { ig.user_by_name(&name).await }).map(|(id, _)| id)?;
-        known_ids().lock().unwrap_or_else(|e| e.into_inner()).insert(key, id.clone());
+        keep_known_id(who, &id);
         Ok(id)
     }
 
@@ -1317,7 +1338,7 @@ impl Engine {
     /// Creates an Instagram group with people (user IDs, chats or usernames): two at least, as
     /// Instagram makes a group of three people or more (with one, it gives back the 1:1 chat).
     pub(crate) fn ig_create_group(&self, login_id: &str, name: &str, people: &[String]) -> R<String> {
-        let ig = self.ig.of_room(login_id);
+        let ig = self.ig.of(login_id);
         // Logged in as the app: a group of people's Instagram IDs (ig/native/threads.rs).
         if ig.native_api().is_some() {
             let mut igids = Vec::new();
@@ -1364,6 +1385,16 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_follow_list_without_its_people_is_an_error_not_an_empty_list() {
+        let page = follows_page(&json!({ "users": [{ "pk": "5", "username": "ana" }], "next_max_id": "25", "status": "ok" })).unwrap();
+        assert_eq!((page["users"].as_array().unwrap().len(), page["users"][0]["id"].as_str(), page["next"].as_str()), (1, Some("5"), Some("25")));
+        assert_eq!(follows_page(&json!({ "users": [], "status": "ok" })).unwrap(), json!({ "users": [] }), "nobody, said so");
+        for v in [json!({ "status": "ok" }), json!({ "users": null }), json!({ "users": "x" }), Value::Null] {
+            assert!(follows_page(&v).is_err(), "{v}");
+        }
+    }
 
     #[test]
     fn a_reel_is_seen_whole_when_seen_reaches_its_newest_story() {

@@ -905,6 +905,13 @@ impl Dc {
                 let db = self.inbox.db();
                 let _ = db.execute_batch("BEGIN");
                 for sql in [
+                    // What its messages left elsewhere first (deletions kept, transcripts,
+                    // receipts, hidden marks), found through the events.
+                    "DELETE FROM deleted_kept WHERE event_id IN (SELECT event_id FROM event WHERE room_id=?1)",
+                    "DELETE FROM transcript WHERE event_id IN (SELECT event_id FROM event WHERE room_id=?1)",
+                    "DELETE FROM msg_receipt WHERE event_id IN (SELECT event_id FROM event WHERE room_id=?1)",
+                    "DELETE FROM hidden WHERE event_id IN (SELECT event_id FROM event WHERE room_id=?1)",
+                    "DELETE FROM chat_setting WHERE room_id=?1",
                     "DELETE FROM reaction WHERE room_id=?1",
                     "DELETE FROM receipt WHERE room_id=?1",
                     "DELETE FROM member WHERE room_id=?1",
@@ -2022,16 +2029,25 @@ impl Dc {
         Ok(())
     }
 
-    /// Who chose an answer (100 at most): kept in the poll, their names learned.
+    /// Who chose an answer (page after page of 100, up to [`crate::polls::MAX_VOTERS`]): kept in
+    /// the poll, their names learned.
     pub async fn poll_voters(&self, room: &str, channel: &str, message: &str, answer: &str) -> R<Vec<String>> {
-        let v = self.call(wreq::Method::GET, &crate::polls::dc_voters_path(channel, message, answer), None).await?;
         let me = self.me().unwrap_or_default();
-        let ids: Vec<String> = v["users"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|u| if u["id"].as_str() == Some(me.as_str()) { crate::inbox::ME.to_string() } else { self.profile(u) })
-            .collect();
+        let mut ids: Vec<String> = vec![];
+        let mut after = String::new();
+        loop {
+            let v = self.call(wreq::Method::GET, &crate::polls::dc_voters_path(channel, message, answer, &after), None).await?;
+            let users = v["users"].as_array().cloned().unwrap_or_default();
+            for u in &users {
+                ids.push(if u["id"].as_str() == Some(me.as_str()) { crate::inbox::ME.to_string() } else { self.profile(u) });
+            }
+            let last = users.last().and_then(|u| u["id"].as_str()).unwrap_or_default().to_string();
+            if users.len() < 100 || last.is_empty() || last == after || ids.len() >= crate::polls::MAX_VOTERS {
+                break;
+            }
+            after = last;
+        }
+        ids.truncate(crate::polls::MAX_VOTERS);
         let kept = ids.clone();
         self.inbox.update_content(room, message, |c| {
             if c[crate::polls::DC]["voters"][answer] == json!(kept) {
@@ -2148,13 +2164,18 @@ impl Dc {
     }
 
     /// Sends the read marks waiting: one alone as the web client does, several at once in
-    /// bulk (one by one, spaced, if Discord refuses the bulk form).
+    /// bulk (one by one, spaced, if Discord refuses the bulk form). A mark that couldn't be sent
+    /// (connection lost) stays waiting, tried again later, and with the next mark if it still
+    /// fails: never dropped.
     async fn flush_acks(&self) {
+        let mut failures = 0u32;
         loop {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            let wait = if failures == 0 { 400 } else { (400u64 << failures.min(8)).min(60_000) };
+            tokio::time::sleep(Duration::from_millis(wait)).await;
             let batch: Vec<(String, String)> = {
                 let mut a = self.acks.lock().unwrap_or_else(|e| e.into_inner());
-                if a.0.is_empty() {
+                if a.0.is_empty() || failures >= 8 {
+                    // Given up for now: what is left goes with the next mark.
                     a.1 = false;
                     return;
                 }
@@ -2164,19 +2185,27 @@ impl Dc {
                 let path = format!("/channels/{c}/messages/{m}/ack");
                 async move { self.call(wreq::Method::POST, &path, Some(json!({ "token": null }))).await }
             };
+            let mut unsent: Vec<(String, String)> = Vec::new();
             if let [(c, m)] = batch.as_slice() {
-                let _ = one(c.as_str(), m.as_str()).await;
-                continue;
-            }
-            for chunk in batch.chunks(100) {
-                let states: Vec<Value> = chunk.iter().map(|(c, m)| json!({ "channel_id": c, "message_id": m, "read_state_type": 0 })).collect();
-                if self.call(wreq::Method::POST, "/read-states/ack-bulk", Some(json!({ "read_states": states }))).await.is_err() {
-                    for (c, m) in chunk {
-                        let _ = one(c.as_str(), m.as_str()).await;
-                        tokio::time::sleep(Duration::from_millis(300)).await;
+                if one(c.as_str(), m.as_str()).await.is_err() {
+                    unsent.push((c.clone(), m.clone()));
+                }
+            } else {
+                for chunk in batch.chunks(100) {
+                    let states: Vec<Value> = chunk.iter().map(|(c, m)| json!({ "channel_id": c, "message_id": m, "read_state_type": 0 })).collect();
+                    if self.call(wreq::Method::POST, "/read-states/ack-bulk", Some(json!({ "read_states": states }))).await.is_err() {
+                        for (c, m) in chunk {
+                            if one(c.as_str(), m.as_str()).await.is_err() {
+                                unsent.push((c.clone(), m.clone()));
+                            }
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                        }
                     }
                 }
             }
+            failures = if unsent.is_empty() { 0 } else { failures + 1 };
+            let mut a = self.acks.lock().unwrap_or_else(|e| e.into_inner());
+            requeue_acks(&mut a.0, unsent);
         }
     }
 
@@ -2329,6 +2358,17 @@ fn emoji_key(e: &Value) -> String {
     }
 }
 
+/// Read marks that couldn't be sent, waiting again, unless a later mark of the same channel
+/// came meanwhile (it covers them).
+fn requeue_acks(waiting: &mut std::collections::HashMap<String, String>, unsent: Vec<(String, String)>) {
+    for (c, m) in unsent {
+        let e = waiting.entry(c).or_default();
+        if e.parse::<u64>().unwrap_or(0) < m.parse::<u64>().unwrap_or(0) {
+            *e = m;
+        }
+    }
+}
+
 /// <@123> mentions turned into @names.
 #[cfg(test)]
 fn mentions_plain(text: &str, m: &Value) -> String {
@@ -2357,6 +2397,16 @@ pub(crate) fn parse_time(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read mark not sent (offline) waits again; a later one of the same channel covers it.
+    #[test]
+    fn unsent_read_marks_wait_again() {
+        let mut w = std::collections::HashMap::new();
+        w.insert("2".to_string(), "900".to_string());
+        requeue_acks(&mut w, vec![("1".into(), "500".into()), ("2".into(), "800".into())]);
+        assert_eq!(w.get("1").map(String::as_str), Some("500"));
+        assert_eq!(w.get("2").map(String::as_str), Some("900"));
+    }
 
     #[test]
     fn replies_keep_the_channel_and_message_even_with_previews_off() {

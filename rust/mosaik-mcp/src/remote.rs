@@ -788,6 +788,16 @@ fn want(dir: &Path, core: &crate::core::Core) -> Want {
     }
 }
 
+/// Stops a running connection: told to stop, then given a few seconds; one that still hangs
+/// (a network call that doesn't end) is cut, so a restart never waits on it.
+async fn stop_task(stop: tokio::sync::watch::Sender<bool>, mut task: tokio::task::JoinHandle<()>) {
+    let _ = stop.send(true);
+    if tokio::time::timeout(Duration::from_secs(10), &mut task).await.is_err() {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 /// Starts the remote MCP's watcher in this process (the one that runs the engine).
 pub fn spawn(rt: &tokio::runtime::Runtime, dir: PathBuf, server: Server) {
     let Some(core) = server.local_core() else { return };
@@ -804,15 +814,13 @@ pub fn spawn(rt: &tokio::runtime::Runtime, dir: PathBuf, server: Server) {
                 let _ = std::fs::remove_file(dir.join("remote-new-address"));
                 fresh_key = true;
                 if let Some((_, stop, task)) = running.take() {
-                    let _ = stop.send(true);
-                    let _ = task.await;
+                    stop_task(stop, task).await;
                 }
             }
             let same = running.as_ref().is_some_and(|(rw, _, t)| *rw == w && !t.is_finished());
             if !same {
                 if let Some((_, stop, task)) = running.take() {
-                    let _ = stop.send(true);
-                    let _ = task.await;
+                    stop_task(stop, task).await;
                 }
                 match &w {
                     Want::Off(why) => {
@@ -845,7 +853,12 @@ pub fn spawn(rt: &tokio::runtime::Runtime, dir: PathBuf, server: Server) {
                                 if started.elapsed() > Duration::from_secs(120) {
                                     wait = 2;
                                 }
-                                tokio::time::sleep(Duration::from_secs(wait)).await;
+                                // Asleep before trying again: a stop ends it at once, not after the wait.
+                                let mut stop = stop_rx.clone();
+                                tokio::select! {
+                                    _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                                    _ = stop.wait_for(|s| *s) => return,
+                                }
                                 wait = (wait * 2).min(60);
                             }
                         });
@@ -909,6 +922,22 @@ fn state_base(s: &State) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_stop_ends_a_sleeping_connection_at_once() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(async move {
+            let mut stop = rx.clone();
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                _ = stop.wait_for(|s| *s) => {}
+            }
+        });
+        tokio::task::yield_now().await;
+        let t0 = std::time::Instant::now();
+        super::stop_task(tx, task).await;
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "not after the minute of waiting");
+    }
+
     use super::*;
 
     #[test]

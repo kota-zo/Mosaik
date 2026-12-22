@@ -694,7 +694,7 @@ async fn open_websocket(b: Browser, url: &str, origin: &str, cookies: Option<&st
 }
 
 /// The Sec-WebSocket-Accept a server must answer for `key` (RFC 6455).
-fn accept_key(key: &str) -> String {
+pub(crate) fn accept_key(key: &str) -> String {
     use base64::Engine as _;
     use sha1::Digest as _;
     let mut h = sha1::Sha1::new();

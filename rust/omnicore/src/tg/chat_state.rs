@@ -246,7 +246,8 @@ impl Tg {
             }
             // The next page starts after the last dialog's top message.
             let Some(tl::enums::Dialog::Dialog(d)) = dialogs.last() else { break };
-            let Some(last_msg) = messages.iter().find(|m| message_id(m) == d.top_message) else { break };
+            // Message IDs are per channel: the same number can be another chat's message.
+            let Some(last_msg) = messages.iter().find(|m| message_id(m) == d.top_message && message_peer(m).as_ref() == Some(&d.peer)) else { break };
             req.offset_id = d.top_message;
             req.offset_date = message_date(last_msg);
             match id_ref(&peers, PeerId::from(d.peer.clone())).await {
@@ -262,6 +263,15 @@ fn message_id(m: &tl::enums::Message) -> i32 {
         tl::enums::Message::Message(m) => m.id,
         tl::enums::Message::Service(m) => m.id,
         tl::enums::Message::Empty(m) => m.id,
+    }
+}
+
+/// The chat a message is in.
+fn message_peer(m: &tl::enums::Message) -> Option<tl::enums::Peer> {
+    match m {
+        tl::enums::Message::Message(m) => Some(m.peer_id.clone()),
+        tl::enums::Message::Service(m) => Some(m.peer_id.clone()),
+        tl::enums::Message::Empty(m) => m.peer_id.clone(),
     }
 }
 

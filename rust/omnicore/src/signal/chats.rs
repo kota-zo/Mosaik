@@ -208,24 +208,15 @@ impl Signal {
                     continue;
                 }
                 match storage::open(&storage::item_key(&sk, &m.record_ikm, &key), &value) {
-                    Ok(rec) => {
-                        local.put_item(&key, &rec);
-                        records.push(rec);
-                    }
+                    Ok(rec) => records.push((key, rec)),
                     Err(e) => log::warn!("signal storage item: {e}"),
                 }
             }
         }
-        for (r, _) in &cur.ids {
-            if !now.contains(r) {
-                local.remove_item(r);
-            }
-        }
-        local.set_manifest(&m);
         log::info!("signal storage: version {version}, {} records read", records.len());
         // People and groups first: the account's pinned chats point at them.
         let mut account = None;
-        for rec in &records {
+        for (_, rec) in &records {
             match storage::parse_record(rec) {
                 Record::Account(a) => account = Some(a),
                 r => self.apply_record(&r),
@@ -234,6 +225,23 @@ impl Signal {
         if let Some(a) = account {
             self.apply_account(&a);
         }
+        // Kept only once every chunk was read and applied: an item stored before a later chunk
+        // fails would count as already known on the retry, and never be applied.
+        for (key, rec) in &records {
+            local.put_item(key, rec);
+        }
+        for (r, _) in &cur.ids {
+            if !now.contains(r) {
+                local.remove_item(r);
+            }
+        }
+        // An item the server left out (or that could not be opened) keeps the old version, so the
+        // next sync asks for it again instead of being told nothing changed.
+        if records.len() < missing.len() {
+            log::warn!("signal storage: {} of {} records missing, version {version} not kept yet", missing.len() - records.len(), missing.len());
+            return Ok(());
+        }
+        local.set_manifest(&m);
         Ok(())
     }
 

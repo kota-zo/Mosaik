@@ -136,6 +136,8 @@ pub struct Attachment {
     pub caption: String,
     pub blur_hash: String,
     pub duration_s: f32,
+    /// The sender's ID of this attachment (16 bytes): what a delete of one album photo names.
+    pub client_uuid: Vec<u8>,
 }
 
 pub const FLAG_VOICE: u32 = 1;
@@ -164,6 +166,7 @@ impl Attachment {
             caption: m.str(11),
             blur_hash: m.str(12),
             duration_s: duration.unwrap_or(0.0),
+            client_uuid: m.bytes(20).to_vec(),
         }
     }
 
@@ -272,6 +275,10 @@ pub struct Data {
     /// of the timer counts it up; 0 from older apps).
     pub expire_timer: u32,
     pub expire_timer_version: u32,
+    /// Restored from a backup only (never on the wire): the message's own timer (seconds, 0:
+    /// it doesn't disappear) and when it started (ms; 0: once read). Without it, the message
+    /// takes `expire_timer`.
+    pub history_expiry: Option<(u32, u64)>,
     pub profile_key: Vec<u8>,
     pub timestamp: u64,
     pub quote: Option<Quote>,
@@ -336,6 +343,7 @@ pub fn parse_data(b: &[u8]) -> Data {
         flags: m.num(4) as u32,
         expire_timer: m.num(5) as u32,
         expire_timer_version: m.num(23) as u32,
+        history_expiry: None,
         profile_key: m.bytes(6).to_vec(),
         timestamp: m.num(7),
         quote,
@@ -442,7 +450,18 @@ pub struct DeleteForMe {
     /// messages here, so they are not applied, as the bridge stopped applying them.
     pub chats: Vec<(ConversationId, Vec<(String, u64)>)>,
     /// One attachment of a message.
-    pub attachments: Vec<(ConversationId, (String, u64))>,
+    pub attachments: Vec<AttachmentDelete>,
+}
+
+/// SyncMessage.DeleteForMe.AttachmentDelete { conversation 1, targetMessage 2, clientUuid 3,
+/// fallbackDigest 4, fallbackPlaintextHash 5 }: which file of which message.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AttachmentDelete {
+    pub conversation: ConversationId,
+    pub message: (String, u64),
+    pub client_uuid: Vec<u8>,
+    pub digest: Vec<u8>,
+    pub plaintext_hash: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -528,7 +547,20 @@ fn parse_delete_for_me(b: &[u8]) -> DeleteForMe {
                 (conversation_id(d.bytes(1)), newest)
             })
             .collect(),
-        attachments: m.all(4).into_iter().map(|d| { let d = Msg::parse(d); (conversation_id(d.bytes(1)), addressable(d.bytes(2))) }).collect(),
+        attachments: m
+            .all(4)
+            .into_iter()
+            .map(|d| {
+                let d = Msg::parse(d);
+                AttachmentDelete {
+                    conversation: conversation_id(d.bytes(1)),
+                    message: addressable(d.bytes(2)),
+                    client_uuid: d.bytes(3).to_vec(),
+                    digest: d.bytes(4).to_vec(),
+                    plaintext_hash: d.bytes(5).to_vec(),
+                }
+            })
+            .collect(),
     }
 }
 

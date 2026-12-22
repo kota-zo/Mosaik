@@ -18,8 +18,18 @@ const FILE: &str = "call_agent.json";
 /// default (the call's own value first, then `defaults`, then the built-in one).
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default, Debug, PartialEq)]
 pub struct Profile {
-    /// A WAV file played first, as soon as the call is connected (a recorded greeting, a jingle, a
-    /// legal notice…); then the agent takes over and listens. "none": no greeting.
+    /// Your own words said first on every call the agent holds, in place of the built-in sentence
+    /// that announces an AI. Said as they are. In the European Union, the person called must know
+    /// that they are speaking to an AI: your message must say so, and you are responsible for it.
+    /// Empty: the built-in sentence. Only the user sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announcement: Option<String>,
+    /// The same as a recording of yours (a WAV file); `announcement` then says what it says, for
+    /// the agent and the transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announcement_audio: Option<String>,
+    /// A WAV file played right after the announcement (a recorded greeting, a jingle, a legal
+    /// notice…); then the agent takes over and listens. "none": no greeting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub greeting_audio: Option<String>,
     /// What that recording says, so the agent knows what was already said (and doesn't say it again).
@@ -32,8 +42,8 @@ pub struct Profile {
     /// to do in each case ("if they ask for a quote, take their email"…). As long as needed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    /// How it presents itself, in your words ("Léa, from the Martin garage", "don't say who you are
-    /// unless asked"…). Left out: as the assistant of the person it speaks for.
+    /// How it presents itself, in your words ("Léa, from the Martin garage"…).
+    /// Left out: as the assistant of the person it speaks for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presents_itself: Option<String>,
     /// When it hangs up, in your words ("as soon as the appointment is confirmed", "after taking the
@@ -91,8 +101,10 @@ pub struct Profile {
 impl Profile {
     /// `self` over `under`: each field set here wins.
     pub fn over(&self, under: &Profile) -> Profile {
+        // The announcement's words and recording go together: the closest place that sets either.
+        let own = if self.announcement.is_some() || self.announcement_audio.is_some() { self } else { under };
         macro_rules! pick {
-            ($($f:ident),*) => { Profile { $($f: self.$f.clone().or_else(|| under.$f.clone()),)* } };
+            ($($f:ident),*) => { Profile { announcement: own.announcement.clone(), announcement_audio: own.announcement_audio.clone(), $($f: self.$f.clone().or_else(|| under.$f.clone()),)* } };
         }
         pick!(greeting_audio, greeting_text, greeting_on_calls_placed, instructions, presents_itself, ends_when, wait_after_goodbye_ms, speaking_for, barge_in, system_prompt, first_words, language, max_turns, max_minutes, silence_ms, silences_before_hangup, goodbye, max_answer_tokens, record)
     }
@@ -108,6 +120,9 @@ impl Profile {
         if let Some(p) = self.greeting_audio.as_deref().map(str::trim).filter(|p| !p.is_empty() && *p != "none") {
             let path = Path::new(p.strip_prefix("file://").unwrap_or(p));
             crate::calls::read_wav(path).map_err(|e| format!("greeting_audio {p:?} can't be played: {e} (a WAV file, any rate, mono or stereo)."))?;
+        }
+        if let Some(path) = crate::announce::recording(self) {
+            crate::calls::read_wav(&path).map_err(|e| format!("announcement_audio {:?} can't be played: {e} (a WAV file, any rate, mono or stereo).", path.display().to_string()))?;
         }
         if let Some(s) = &self.system_prompt
             && !s.contains("{goal}")
@@ -244,7 +259,15 @@ fn forget_done(handled: &mut HashSet<String>, calls: &[Value]) {
 fn answer(core: Arc<Core>, calls: Arc<crate::calls::Calls>, id: String, rule: AnswerRule, defaults: Profile) {
     std::thread::sleep(Duration::from_secs(rule.after_seconds.unwrap_or(10).min(60)));
     // Taken, declined or ended meanwhile: left alone.
-    if core.calls.get(&id).is_none_or(|c| c["state"] != "ringing") {
+    let Some(call) = core.calls.get(&id).filter(|c| c["state"] == "ringing") else { return };
+    // Checked again just before taking it: sending stopped, the rule switched off or changed,
+    // the plan or the model gone while it rang: not answered.
+    if core.engine.mcp_tier() < omnicore::McpTier::Agent || crate::guard::paused(&core.dir).is_some() || crate::agent::model_ready(&core).is_err() {
+        log::info!("answer rule {:?} not used: changed while the call rang", rule.name);
+        return;
+    }
+    if !still_answers(&Settings::load(&core.dir), &call, &rule, crate::text::now_ms()) {
+        log::info!("answer rule {:?} not used: switched off or changed while the call rang", rule.name);
         return;
     }
     let profile = rule.agent.over(&defaults);
@@ -258,9 +281,26 @@ fn answer(core: Arc<Core>, calls: Arc<crate::calls::Calls>, id: String, rule: An
     log::info!("answer rule: {note}");
 }
 
+/// Whether the settings as they are now still answer this call with this very rule (the same
+/// name and settings): one switched off, removed or changed meanwhile doesn't.
+fn still_answers(now: &Settings, call: &Value, rule: &AnswerRule, now_ms: i64) -> bool {
+    now.rule_for(call, now_ms).is_some_and(|r| serde_json::to_value(r).ok() == serde_json::to_value(rule).ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rule_switched_off_while_it_rings_does_not_answer() {
+        let rule = AnswerRule { name: "all".into(), on: true, goal: "x".into(), ..Default::default() };
+        let call = json!({ "network": "whatsapp", "name": "Bob" });
+        let s = |r: AnswerRule| Settings { answer_rules: vec![r], ..Default::default() };
+        assert!(still_answers(&s(rule.clone()), &call, &rule, 0));
+        assert!(!still_answers(&s(AnswerRule { on: false, ..rule.clone() }), &call, &rule, 0), "switched off");
+        assert!(!still_answers(&s(AnswerRule { goal: "other".into(), ..rule.clone() }), &call, &rule, 0), "changed");
+        assert!(!still_answers(&Settings::default(), &call, &rule, 0), "removed");
+    }
 
     #[test]
     fn the_next_call_of_the_same_person_is_answered_too() {

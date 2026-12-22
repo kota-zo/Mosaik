@@ -110,7 +110,10 @@ fn main() {
             }
             "self" => {
                 let list = rooms(&engine);
-                let r = list.iter().find(|r| r["is_self"] == true || r["note_to_self"] == true).or_else(|| list.iter().find(|r| r["name"].as_str().is_some_and(|n| n.contains("Note") || n.contains("Moi") || n.contains("note"))));
+                // Its exact name only, and one chat: another chat must never be taken for it.
+                room.clear();
+                let named: Vec<_> = list.iter().filter(|r| r["is_dm"] == true && r["name"].as_str().is_some_and(|n| ["Note to Self", "Note à moi-même"].contains(&n))).collect();
+                let r = list.iter().find(|r| r["is_self"] == true || r["note_to_self"] == true).or(if named.len() == 1 { Some(named[0]) } else { None });
                 match r {
                     Some(r) => {
                         room = r["id"].as_str().unwrap().to_string();

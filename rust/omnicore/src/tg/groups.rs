@@ -4,7 +4,7 @@
 //! where grammers has no helper.
 
 use grammers_client::message::InputMessage;
-use grammers_client::session::types::{PeerInfo, PeerKind, PeerRef};
+use grammers_client::session::types::{PeerId, PeerInfo, PeerKind, PeerRef};
 use grammers_client::tl;
 use serde_json::json;
 
@@ -21,14 +21,33 @@ pub(crate) enum ChatKind {
     Channel,
 }
 
+/// By the ID's value, as https://core.telegram.org/api/bots/ids lays them out (users above
+/// zero, small groups -1 to -999999999999, channels and supergroups -(10^12 + their ID)): never
+/// by the digits it starts with ("-1005" is a small group).
 pub(crate) fn kind_of(remote: &str) -> ChatKind {
     let (chat, _) = split_portal(remote);
-    if chat.starts_with("-100") {
-        ChatKind::Channel
-    } else if let Some(id) = chat.strip_prefix('-').and_then(|s| s.parse().ok()) {
-        ChatKind::Basic(id)
-    } else {
-        ChatKind::User
+    match chat.parse::<i64>().ok().and_then(PeerId::from_bot_api_dialog_id) {
+        Some(p) => match p.kind() {
+            PeerKind::Chat => ChatKind::Basic(p.bare_id_unchecked()),
+            PeerKind::Channel => ChatKind::Channel,
+            PeerKind::User => ChatKind::User,
+        },
+        None => ChatKind::User,
+    }
+}
+
+/// A channel's (or supergroup's) chat ID here, from its bare MTProto ID: -(10^12 + id), for
+/// any length of ID (gluing "-100" in front only works for ten digits).
+pub(crate) fn channel_remote(id: i64) -> String {
+    (-(1_000_000_000_000_i64.saturating_add(id))).to_string()
+}
+
+/// A peer's chat ID here (its Bot API dialog ID).
+pub(crate) fn peer_remote(p: &tl::enums::Peer) -> String {
+    match p {
+        tl::enums::Peer::User(u) => u.user_id.to_string(),
+        tl::enums::Peer::Chat(c) => (-c.chat_id).to_string(),
+        tl::enums::Peer::Channel(c) => channel_remote(c.channel_id),
     }
 }
 
@@ -172,7 +191,7 @@ impl Tg {
         let peer = self.peer(remote).await?;
         let who = tl::enums::InputUser::from(&self.user_ref(user).await?);
         match kind_of(remote) {
-            ChatKind::Basic(id) => client.invoke(&tl::functions::messages::AddChatUser { chat_id: id, user_id: who, fwd_limit: 100 }).await.map(|_| ()),
+            ChatKind::Basic(id) => client.invoke(&tl::functions::messages::AddChatUser { chat_id: id, user_id: who, fwd_limit: 0 }).await.map(|_| ()),
             ChatKind::Channel => client.invoke(&tl::functions::channels::InviteToChannel { channel: (&peer).into(), users: vec![who] }).await.map(|_| ()),
             ChatKind::User => return Err(err("not a group")),
         }
@@ -342,16 +361,32 @@ impl Tg {
         Ok(())
     }
 
-    /// Who chose an answer of a public poll (`messages.getPollVotes`, 100 at most): the app's
-    /// IDs, their names kept for the list.
+    /// Who chose an answer of a public poll (`messages.getPollVotes`, page after page of 100, up
+    /// to [`crate::polls::MAX_VOTERS`]): the app's IDs, their names kept for the list.
     pub async fn poll_voters(&self, remote: &str, msg: i32, option: Vec<u8>) -> R<Vec<String>> {
         let client = self.client()?;
         let peer = self.peer(remote).await?;
-        let tl::enums::messages::VotesList::List(list) = client
-            .invoke(&tl::functions::messages::GetPollVotes { peer: (&peer).into(), id: msg, option: Some(option), offset: None, limit: 100 })
-            .await
-            .map_err(manage_err)?;
         let me = self.me().unwrap_or_default();
+        let mut ids = vec![];
+        let mut offset = None;
+        loop {
+            let tl::enums::messages::VotesList::List(list) = client
+                .invoke(&tl::functions::messages::GetPollVotes { peer: (&peer).into(), id: msg, option: Some(option.clone()), offset: offset.clone(), limit: 100 })
+                .await
+                .map_err(manage_err)?;
+            let got = list.votes.len();
+            ids.extend(self.poll_voter_ids(&list, &me));
+            match list.next_offset {
+                Some(next) if got > 0 && !next.is_empty() && ids.len() < crate::polls::MAX_VOTERS => offset = Some(next),
+                _ => break,
+            }
+        }
+        ids.truncate(crate::polls::MAX_VOTERS);
+        Ok(ids)
+    }
+
+    /// One page of a poll's voters: their names kept, their IDs as the app's.
+    fn poll_voter_ids(&self, list: &tl::types::messages::VotesList, me: &str) -> Vec<String> {
         for u in &list.users {
             if let tl::enums::User::User(u) = u {
                 let name = format!("{} {}", u.first_name.as_deref().unwrap_or_default(), u.last_name.as_deref().unwrap_or_default()).trim().to_string();
@@ -360,7 +395,7 @@ impl Tg {
                 }
             }
         }
-        Ok(list
+        list
             .votes
             .iter()
             .map(|v| {
@@ -369,14 +404,10 @@ impl Tg {
                     tl::enums::MessagePeerVote::InputOption(v) => &v.peer,
                     tl::enums::MessagePeerVote::Multiple(v) => &v.peer,
                 };
-                let id = match p {
-                    tl::enums::Peer::User(u) => u.user_id.to_string(),
-                    tl::enums::Peer::Chat(c) => format!("-{}", c.chat_id),
-                    tl::enums::Peer::Channel(c) => format!("-100{}", c.channel_id),
-                };
+                let id = peer_remote(p);
                 if id == me { ME.to_string() } else { Inbox::user_id(NET, &id) }
             })
-            .collect())
+            .collect()
     }
 
     /// A view-once media was opened: Telegram is told (the sender sees it was).
@@ -419,6 +450,11 @@ impl Tg {
         if !DONE.lock().unwrap_or_else(|e| e.into_inner()).insert(room.to_string()) {
             return;
         }
+        // Counted as done only once Telegram answered: a failed load is tried again when the
+        // chat is opened again.
+        let retry_later = || {
+            DONE.lock().unwrap_or_else(|e| e.into_inner()).remove(room);
+        };
         let full = match kind_of(remote) {
             ChatKind::Basic(id) => client.invoke(&tl::functions::messages::GetFullChat { chat_id: id }).await.ok(),
             ChatKind::Channel => client.invoke(&tl::functions::channels::GetFullChannel { channel: (&peer).into() }).await.ok(),
@@ -429,10 +465,16 @@ impl Tg {
                     self.inbox.set_setting(&format!("tg.blocked.{room}"), if f.blocked { "1" } else { "0" });
                     self.inbox.set_setting(&format!("disappear:{room}"), &(f.ttl_period.unwrap_or(0) as i64 * 1000).to_string());
                     self.inbox.emit("room", room, "", NET, None);
+                } else {
+                    retry_later();
                 }
                 None
             }
         };
+        if full.is_none() && kind_of(remote) != ChatKind::User {
+            retry_later();
+            return;
+        }
         if let Some(tl::enums::messages::ChatFull::Full(f)) = full {
             let (about, ttl) = match &f.full_chat {
                 tl::enums::ChatFull::Full(c) => (c.about.clone(), c.ttl_period),
@@ -491,8 +533,21 @@ mod tests {
     fn chat_kinds_from_ids() {
         assert_eq!(kind_of("12345"), ChatKind::User);
         assert_eq!(kind_of("-4567"), ChatKind::Basic(4567));
-        assert_eq!(kind_of("-1001234"), ChatKind::Channel);
-        assert_eq!(kind_of("-1001234/7"), ChatKind::Channel);
+        assert_eq!(kind_of("-1001234567890"), ChatKind::Channel);
+        assert_eq!(kind_of("-1001234567890/7"), ChatKind::Channel);
+        // By value, not by the digits it starts with.
+        assert_eq!(kind_of("-1005"), ChatKind::Basic(1005));
+        assert_eq!(kind_of("-100123456789"), ChatKind::Basic(100_123_456_789));
+        assert_eq!(kind_of("-999999999999"), ChatKind::Basic(999_999_999_999));
+        assert_eq!(kind_of("-1000000000001"), ChatKind::Channel);
+        assert_eq!(kind_of("-1000000000000"), ChatKind::User);
+        assert_eq!(kind_of("1099511627775"), ChatKind::User);
+        // Channel IDs of any length.
+        assert_eq!(channel_remote(55), "-1000000000055");
+        assert_eq!(channel_remote(1_234_567_890), "-1001234567890");
+        assert_eq!(channel_remote(12_345_678_901), "-1012345678901");
+        assert_eq!(kind_of(&channel_remote(997_852_516_352)), ChatKind::Channel);
+        assert_eq!(peer_remote(&tl::enums::Peer::Chat(tl::types::PeerChat { chat_id: 42 })), "-42");
     }
 
     #[test]

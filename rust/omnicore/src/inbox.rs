@@ -36,6 +36,20 @@ CREATE TABLE IF NOT EXISTS rs_media (
 );
 "#;
 
+/// The highest rowid an event had when it was deleted: SQLite would give it again to the next
+/// message, which whoever follows the order of arrival (the chat keeper) would then pass by.
+/// Made from the keeper's places the first time (a deletion before this version).
+const ARRIVAL: &str = "
+CREATE TABLE IF NOT EXISTS event_arrival (one INTEGER PRIMARY KEY CHECK (one = 1), high INTEGER NOT NULL);
+INSERT OR IGNORE INTO event_arrival (one, high)
+    SELECT 1, COALESCE(MAX(CAST(json_extract(value, '$.seq') AS INTEGER)), 0) FROM setting
+    WHERE (key LIKE 'keeper.%' OR key = 'snap_auto_save.since') AND json_valid(value);
+CREATE TRIGGER IF NOT EXISTS event_arrival_kept BEFORE DELETE ON event WHEN OLD.rowid = (SELECT MAX(rowid) FROM event)
+BEGIN UPDATE event_arrival SET high = MAX(high, OLD.rowid); END;
+";
+/// The rowid of the next event (see `ARRIVAL`).
+const NEXT_ARRIVAL: &str = "(SELECT MAX(COALESCE((SELECT MAX(rowid) FROM event), 0), COALESCE((SELECT high FROM event_arrival), 0)) + 1)";
+
 /// Lookups the engine makes all the time, without reading the whole table: a network's chat by
 /// its ID there (each incoming message), the chat list of one network, a chat's reactions and
 /// a person's chats (deleting an account, finding someone's chat).
@@ -68,7 +82,7 @@ pub struct Inbox {
 
 /// Settings that hold a login: sealed when the device has a vault key.
 pub fn is_secret_setting(key: &str) -> bool {
-    key.ends_with(".cookies") || key.ends_with(".token") || key.starts_with("link.key") || key.starts_with("mcp.remote.")
+    key.ends_with(".cookies") || key.ends_with(".token") || key.ends_with(".native.device") || (key.starts_with("slack") && key.ends_with(".teams")) || key.starts_with("link.key") || key.starts_with("mcp.remote.")
 }
 
 const SEALED: &str = "sealed1:";
@@ -236,7 +250,9 @@ impl Inbox {
         let _ = db.execute_batch("ALTER TABLE room ADD COLUMN server TEXT NOT NULL DEFAULT ''");
         let _ = db.execute_batch("ALTER TABLE room ADD COLUMN mentions INTEGER NOT NULL DEFAULT 0");
         let _ = db.execute_batch("ALTER TABLE room ADD COLUMN is_request INTEGER NOT NULL DEFAULT 0");
+        let _ = db.execute_batch("ALTER TABLE mcp_credit ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0");
         let _ = db.execute_batch(INDEXES);
+        db.execute_batch(ARRIVAL)?;
         // Repair any room whose last_event is empty, missing, redacted, or older than its newest
         // visible message (e.g. after clock skew, redactions, or feed-only timestamps).
         let _ = db.execute_batch(
@@ -280,7 +296,9 @@ impl Inbox {
         let _ = db.execute_batch("ALTER TABLE room ADD COLUMN server TEXT NOT NULL DEFAULT ''");
         let _ = db.execute_batch("ALTER TABLE room ADD COLUMN mentions INTEGER NOT NULL DEFAULT 0");
         let _ = db.execute_batch("ALTER TABLE room ADD COLUMN is_request INTEGER NOT NULL DEFAULT 0");
+        let _ = db.execute_batch("ALTER TABLE mcp_credit ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0");
         let _ = db.execute_batch(INDEXES);
+        db.execute_batch(ARRIVAL)?;
         // Repair any room whose last_event is empty, missing, redacted, or older than its newest
         // visible message (e.g. after clock skew, redactions, or feed-only timestamps).
         let _ = db.execute_batch(
@@ -360,11 +378,12 @@ impl Inbox {
             CallShow::Silent => return,
             CallShow::Private => json!({ "kind": "call", "network": network, "data": data, "private": true }),
             CallShow::Neutral => {
-                // Nothing of the person: no name, nor the code a secure call shows (it is
-                // the peer's too).
+                // Nothing of the person: no name, no chat, nor the code a secure call shows (it
+                // is the peer's too).
                 data["name"] = json!(NEUTRAL_CALLER);
                 if let Some(d) = data.as_object_mut() {
                     d.remove("emojis");
+                    d.remove("room");
                 }
                 json!({ "kind": "call", "network": network, "data": data })
             }
@@ -509,12 +528,26 @@ impl Inbox {
     pub fn export_room_rows(&self, room: &str, before_ts: i64, limit: i64, event: &str) -> Value {
         let limit = limit.clamp(1, 500);
         let before = if before_ts > 0 { before_ts } else { i64::MAX };
-        let mut events = self.rows("SELECT * FROM event WHERE room_id=?1 AND ts<?2 ORDER BY ts DESC LIMIT ?3", &[&room, &before, &limit]);
+        let mut events = self.rows("SELECT * FROM event WHERE room_id=?1 AND ts<?2 ORDER BY ts DESC, event_id DESC LIMIT ?3", &[&room, &before, &limit]);
         if !event.is_empty() && !events.iter().any(|e| e["event_id"] == event) {
             events.extend(self.rows("SELECT * FROM event WHERE event_id=?1 AND room_id=?2", &[&event, &room]));
         }
         let ids: Vec<String> = events.iter().filter_map(|e| e["event_id"].as_str().map(String::from)).collect();
         let ids_json = serde_json::to_string(&ids).unwrap_or_default();
+        // Every text of the messages' contents: those that name a file are found among them.
+        fn texts(v: &Value, out: &mut Vec<String>) {
+            match v {
+                Value::String(s) if s.len() < 300 => out.push(s.clone()),
+                Value::Array(a) => a.iter().for_each(|v| texts(v, out)),
+                Value::Object(o) => o.values().for_each(|v| texts(v, out)),
+                _ => {}
+            }
+        }
+        let mut uris = vec![];
+        for e in &events {
+            texts(&serde_json::from_str(e["content"].as_str().unwrap_or("")).unwrap_or_default(), &mut uris);
+        }
+        let uris = serde_json::to_string(&uris).unwrap_or_default();
         json!({
             "room": self.rows("SELECT * FROM room WHERE room_id=?1", &[&room]),
             "member": self.rows("SELECT * FROM member WHERE room_id=?1", &[&room]),
@@ -523,50 +556,103 @@ impl Inbox {
             "event": events,
             "reaction": self.rows("SELECT * FROM reaction WHERE room_id=?1 AND target IN (SELECT value FROM json_each(?2))", &[&room, &ids_json]),
             "msg_receipt": self.rows("SELECT * FROM msg_receipt WHERE event_id IN (SELECT value FROM json_each(?1))", &[&ids_json]),
+            // Each message's ID on the network: a computer that logs in itself later knows them.
+            "rs_message": self.rows("SELECT * FROM rs_message WHERE event_id IN (SELECT value FROM json_each(?1))", &[&ids_json]),
+            // Likewise where their files are, which any device of the account can download.
+            "rs_media": self.rows("SELECT * FROM rs_media WHERE room_id=?1 AND uri IN (SELECT value FROM json_each(?2))", &[&room, &uris]),
         })
     }
 
     /// Writes rows from `export_room_rows` (another device's), replacing what is here. A room
-    /// that the other device no longer has goes.
-    pub fn import_room_rows(&self, room: &str, rows: &Value) {
-        const TABLES: [&str; 7] = ["room", "member", "profile", "receipt", "event", "reaction", "msg_receipt"];
+    /// that the other device no longer has goes. One transaction: a row that can't be written
+    /// leaves the copy as it was. A row already here is updated in place (it keeps its rowid,
+    /// which the search index follows, see fts.rs); the reactions and per-person receipts of
+    /// the messages sent are the other device's, those it no longer has go. Whether they were written.
+    pub fn import_room_rows(&self, room: &str, rows: &Value) -> bool {
+        const TABLES: [&str; 9] = ["room", "member", "profile", "receipt", "event", "reaction", "msg_receipt", "rs_message", "rs_media"];
         if rows["room"].as_array().is_some_and(|a| a.is_empty()) {
             self.forget_room(room);
-            return;
+            return true;
         }
         let mut db = self.db();
-        let Ok(tx) = db.transaction() else { return };
-        for t in TABLES {
-            for r in rows[t].as_array().into_iter().flatten() {
-                let Some(o) = r.as_object() else { continue };
-                // Only the columns this version has (the other device may be newer).
-                let known: Vec<String> = match tx.prepare(&format!("SELECT * FROM {t} LIMIT 0")) {
-                    Ok(st) => st.column_names().map(|c| c.to_string()).collect(),
-                    Err(_) => continue,
-                };
-                let cols: Vec<&String> = o.keys().filter(|k| known.contains(k)).collect();
-                if cols.is_empty() {
-                    continue;
+        let done = (|| -> rusqlite::Result<()> {
+            let tx = db.transaction()?;
+            let ids: Vec<&str> = rows["event"].as_array().into_iter().flatten().filter_map(|e| e["event_id"].as_str()).collect();
+            let ids_json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
+            // Messages this device has by itself (the same ID on the network, another one here).
+            let mut have: std::collections::HashSet<&str> = Default::default();
+            for m in rows["rs_message"].as_array().into_iter().flatten() {
+                let (Some(id), Some(remote)) = (m["event_id"].as_str(), m["remote_id"].as_str()) else { continue };
+                if tx.query_row("SELECT 1 FROM rs_message WHERE room_id=?1 AND remote_id=?2 AND event_id<>?3", params![room, remote, id], |_| Ok(())).optional()?.is_some() {
+                    have.insert(id);
                 }
-                let sql = format!(
-                    "INSERT OR REPLACE INTO {t} ({}) VALUES ({})",
-                    cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(","),
-                    vec!["?"; cols.len()].join(",")
-                );
-                let vals: Vec<rusqlite::types::Value> = cols
-                    .iter()
-                    .map(|c| match &o[*c] {
-                        Value::Null => rusqlite::types::Value::Null,
-                        Value::Number(n) if n.is_i64() => rusqlite::types::Value::Integer(n.as_i64().unwrap_or(0)),
-                        Value::Number(n) => rusqlite::types::Value::Real(n.as_f64().unwrap_or(0.0)),
-                        Value::String(x) => rusqlite::types::Value::Text(x.clone()),
-                        v => rusqlite::types::Value::Text(v.to_string()),
-                    })
-                    .collect();
-                let _ = tx.execute(&sql, rusqlite::params_from_iter(vals));
             }
+            if rows["reaction"].is_array() {
+                tx.execute("DELETE FROM reaction WHERE room_id=?1 AND target IN (SELECT value FROM json_each(?2))", params![room, ids_json])?;
+            }
+            if rows["msg_receipt"].is_array() {
+                tx.execute("DELETE FROM msg_receipt WHERE event_id IN (SELECT value FROM json_each(?1))", [&ids_json])?;
+            }
+            for t in TABLES {
+                // Only the columns this version has (the other device may be newer).
+                let (known, keys): (Vec<String>, Vec<String>) = {
+                    let st = tx.prepare(&format!("SELECT * FROM {t} LIMIT 0"))?;
+                    let known = st.column_names().map(|c| c.to_string()).collect();
+                    let mut keys = vec![];
+                    let mut info = tx.prepare(&format!("PRAGMA table_info({t})"))?;
+                    for row in info.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(5)?)))? {
+                        let (name, pk) = row?;
+                        if pk > 0 {
+                            keys.push(name);
+                        }
+                    }
+                    (known, keys)
+                };
+                for r in rows[t].as_array().into_iter().flatten() {
+                    let Some(o) = r.as_object() else { continue };
+                    let about = if t == "reaction" { &r["target"] } else { &r["event_id"] };
+                    if about.as_str().is_some_and(|id| have.contains(id)) {
+                        continue;
+                    }
+                    let cols: Vec<&String> = o.keys().filter(|k| known.contains(k)).collect();
+                    if cols.is_empty() {
+                        continue;
+                    }
+                    let set: Vec<String> = cols.iter().filter(|c| !keys.contains(c)).map(|c| format!("\"{c}\"=excluded.\"{c}\"")).collect();
+                    let target = keys.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(",");
+                    let upsert = if keys.is_empty() || !keys.iter().all(|k| o.contains_key(k)) {
+                        // No key to update by: as before, the row replaces any equal one.
+                        String::new()
+                    } else if set.is_empty() {
+                        format!(" ON CONFLICT ({target}) DO NOTHING")
+                    } else {
+                        format!(" ON CONFLICT ({target}) DO UPDATE SET {}", set.join(","))
+                    };
+                    let sql = format!(
+                        "INSERT {}INTO {t} ({}) VALUES ({}){upsert}",
+                        if upsert.is_empty() { "OR REPLACE " } else { "" },
+                        cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(","),
+                        vec!["?"; cols.len()].join(",")
+                    );
+                    let vals: Vec<rusqlite::types::Value> = cols
+                        .iter()
+                        .map(|c| match &o[*c] {
+                            Value::Null => rusqlite::types::Value::Null,
+                            Value::Number(n) if n.is_i64() => rusqlite::types::Value::Integer(n.as_i64().unwrap_or(0)),
+                            Value::Number(n) => rusqlite::types::Value::Real(n.as_f64().unwrap_or(0.0)),
+                            Value::String(x) => rusqlite::types::Value::Text(x.clone()),
+                            v => rusqlite::types::Value::Text(v.to_string()),
+                        })
+                        .collect();
+                    tx.execute(&sql, rusqlite::params_from_iter(vals))?;
+                }
+            }
+            tx.commit()
+        })();
+        if let Err(e) = &done {
+            log::warn!("copying a chat from the other device failed: {e}");
         }
-        let _ = tx.commit();
+        done.is_ok()
     }
 
     /// Removes a room copied from another device, with its messages.
@@ -574,6 +660,8 @@ impl Inbox {
         let db = self.db();
         for sql in [
             "DELETE FROM msg_receipt WHERE event_id IN (SELECT event_id FROM event WHERE room_id=?1)",
+            "DELETE FROM rs_message WHERE room_id=?1",
+            "DELETE FROM rs_media WHERE room_id=?1",
             "DELETE FROM reaction WHERE room_id=?1",
             "DELETE FROM receipt WHERE room_id=?1",
             "DELETE FROM event WHERE room_id=?1",
@@ -590,6 +678,28 @@ impl Inbox {
         let db = self.db();
         let Ok(mut st) = db.prepare("SELECT room_id, network, last_ts FROM room WHERE network IN (SELECT value FROM json_each(?1))") else { return vec![] };
         st.query_map([nets], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// The latest message before `before` whose ID on the network isn't known here (its time).
+    pub fn unidentified_before(&self, room: &str, before: i64) -> Option<i64> {
+        self.db()
+            .query_row(
+                "SELECT MAX(e.ts) FROM event e LEFT JOIN rs_message m USING (event_id) WHERE e.room_id=?1 AND e.ts<?2 AND m.event_id IS NULL AND e.type='m.room.message' AND e.status<>'pending'",
+                params![room, before],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten()
+    }
+
+    /// The time of the first message of a page of `n` before `before`.
+    pub fn page_start(&self, room: &str, before: i64, n: i64) -> Option<i64> {
+        self.db().query_row("SELECT MIN(ts) FROM (SELECT ts FROM event WHERE room_id=?1 AND ts<?2 ORDER BY ts DESC LIMIT ?3)", params![room, before, n], |r| r.get(0)).ok().flatten()
+    }
+
+    /// The chat of a message.
+    pub fn room_of_event(&self, event: &str) -> Option<String> {
+        self.db().query_row("SELECT room_id FROM event WHERE event_id=?", [event], |r| r.get(0)).optional().ok().flatten()
     }
 
     /// The network of a room, or of the room an event is in.
@@ -631,10 +741,15 @@ impl Inbox {
             return (id, false);
         }
         let id = format!("!{}:{SERVER}", random_id(24));
-        let _ = db.execute(
+        if let Err(e) = db.execute(
             "INSERT INTO room (room_id, network, login_id, portal_id, kind, is_dm, name, created_ts) VALUES (?,?,?,?, 'chat', ?,?,?)",
             params![id, network, login, portal, is_dm, name, now_ms()],
-        );
+        ) {
+            // Never an ID for a room that isn't stored: messages filed under it would be
+            // invisible. "" lets the caller's writes be refused (see `add_message`).
+            log::warn!("storing a new chat failed: {e}");
+            return (String::new(), false);
+        }
         // The insert trigger runs before the first change or notification.
         if crate::private_space::account_hidden(&db, network, login) {
             self.private.set_room(&id, true);
@@ -722,6 +837,14 @@ impl Inbox {
                 optional += &format!("UPDATE OR IGNORE {table} SET room_id='{dst}' WHERE room_id='{src}'; DELETE FROM {table} WHERE room_id='{src}';\n");
             }
         }
+        // The transcripts of voice messages (made with the search index, fts.rs): a duplicate's
+        // follows the copy kept, before the duplicate goes.
+        let dup_optional = if has("transcript") {
+            "INSERT OR IGNORE INTO transcript (event_id, text, language, ts) SELECT m.d, t.text, t.language, t.ts FROM merge_dup m JOIN transcript t ON t.event_id=m.s;
+             DELETE FROM transcript WHERE event_id IN (SELECT s FROM merge_dup);"
+        } else {
+            ""
+        };
         let network: String = db.query_row("SELECT network FROM room WHERE room_id=?", [src], |r| r.get(0)).unwrap_or_default();
         // The app keeps its own choices about a chat (lock, folders, notes…) under its room ID:
         // told of the merge now, and again at the next start in case it missed it.
@@ -738,6 +861,9 @@ impl Inbox {
              INSERT OR IGNORE INTO starred (event_id, room_id, ts) SELECT m.d, '{dst}', st.ts FROM merge_dup m JOIN starred st ON st.event_id=m.s;
              UPDATE receipt SET event_id=(SELECT d FROM merge_dup WHERE s=receipt.event_id) WHERE event_id IN (SELECT s FROM merge_dup);
              UPDATE OR IGNORE msg_receipt SET event_id=(SELECT d FROM merge_dup WHERE s=msg_receipt.event_id) WHERE event_id IN (SELECT s FROM merge_dup);
+             -- A scheduled reply to a duplicate quotes the copy kept.
+             UPDATE scheduled SET reply_to=(SELECT d FROM merge_dup WHERE s=scheduled.reply_to) WHERE reply_to IN (SELECT s FROM merge_dup);
+             {dup_optional}
              DELETE FROM hidden WHERE event_id IN (SELECT s FROM merge_dup);
              DELETE FROM deleted_kept WHERE event_id IN (SELECT s FROM merge_dup);
              DELETE FROM starred WHERE event_id IN (SELECT s FROM merge_dup);
@@ -970,7 +1096,7 @@ impl Inbox {
             "org.matrix.msc3381.poll.response": { "answers": answers },
         });
         let _ = self.db().execute(
-            "INSERT INTO event (event_id, room_id, sender, type, content, ts, status) VALUES (?,?,?,'org.matrix.msc3381.poll.response',?,?,'')",
+            &format!("INSERT INTO event (rowid, event_id, room_id, sender, type, content, ts, status) VALUES ({NEXT_ARRIVAL},?,?,?,'org.matrix.msc3381.poll.response',?,?,'')"),
             params![event, room, sender, content.to_string(), ts],
         );
         self.emit("event_update", room, poll_event, "", None);
@@ -1002,6 +1128,9 @@ impl Inbox {
 
     /// Stores a message once (by its network ID). Returns its event ID when new.
     pub fn add_message(&self, network: &str, m: NewMessage) -> Option<String> {
+        if m.room.is_empty() {
+            return None;
+        }
         let event = format!("${}:{SERVER}", random_id(32));
         let quiet: bool;
         let sender = if m.mine { ME.to_string() } else { Self::user_id(network, m.remote_sender) };
@@ -1017,7 +1146,7 @@ impl Inbox {
                 return None;
             }
             tx.execute(
-                "INSERT INTO event (event_id, room_id, sender, type, content, ts, status) VALUES (?,?,?,?,?,?,?)",
+                &format!("INSERT INTO event (rowid, event_id, room_id, sender, type, content, ts, status) VALUES ({NEXT_ARRIVAL},?,?,?,?,?,?,?)"),
                 params![event, m.room, sender, ty, m.content.to_string(), m.ts, if m.mine { m.status } else { "" }],
             ).ok()?;
             // What the network's own app doesn't show (see `HIDDEN`): kept, so it is stored once,
@@ -1037,7 +1166,16 @@ impl Inbox {
                 )
                 .unwrap_or(0);
             let replaces_last = m.ts >= cur_last_ts;
-            if m.mine {
+            if m.mine && m.status == "pending" {
+                // Being sent from here: shown as the last line, but the chat is read up to it
+                // only once the network accepted it (`sent`): a send that fails or never
+                // leaves (a quick reply from a notification) does not mark the chat read.
+                if replaces_last {
+                    tx.execute("UPDATE room SET last_ts=MAX(last_ts, ?1), last_event=?2 WHERE room_id=?3", params![m.ts, event, m.room]).ok()?;
+                } else {
+                    tx.execute("UPDATE room SET last_ts=MAX(last_ts, ?1) WHERE room_id=?2", params![m.ts, m.room]).ok()?;
+                }
+            } else if m.mine {
                 if replaces_last {
                     tx.execute(
                         "UPDATE room SET last_ts=MAX(last_ts, ?1), last_event=?2, unread=CASE WHEN ?1>=last_ts THEN 0 ELSE unread END, read_upto_ts=MAX(read_upto_ts, ?1) WHERE room_id=?3",
@@ -1135,6 +1273,7 @@ impl Inbox {
 
     /// The network accepted (with its own ID) or refused a pending message.
     pub fn sent(&self, event: &str, remote_id: Option<&str>, error: Option<&str>) {
+        let mut now_read = false;
         let room = {
             let mut db = self.db();
             // One transaction: a half-applied answer would leave the message "pending" or twice.
@@ -1160,9 +1299,26 @@ impl Inbox {
                         }
                         tx.execute("UPDATE rs_message SET remote_id=? WHERE event_id=?", params![id, event])?;
                         tx.execute("UPDATE event SET status='sent', status_msg='' WHERE event_id=?", [event])?;
+                        // A scheduled message (engine_local.rs) is sent once the network took it.
+                        tx.execute("UPDATE scheduled SET state='sent', error='' WHERE event_id=?1 AND event_id<>'' AND state IN ('sending','failed')", [event])?;
+                        // Accepted: the chat is read up to it now (as a message sent elsewhere).
+                        now_read = tx
+                            .query_row("SELECT r.unread>0 AND e.ts>=r.last_ts FROM event e JOIN room r ON r.room_id=e.room_id WHERE e.event_id=?", [event], |r| r.get(0))
+                            .optional()?
+                            .unwrap_or(false);
+                        tx.execute(
+                            "UPDATE room SET unread=CASE WHEN e.ts>=room.last_ts THEN 0 ELSE room.unread END, read_upto_ts=MAX(room.read_upto_ts, e.ts)
+                             FROM (SELECT room_id, ts FROM event WHERE event_id=?1) e WHERE room.room_id=e.room_id",
+                            [event],
+                        )?;
                     }
                     (None, e) => {
-                        tx.execute("UPDATE event SET status='failed', status_msg=? WHERE event_id=?", params![e.unwrap_or(""), event])?;
+                        // The sync stream may already have confirmed this send. A late
+                        // timeout must not replace that confirmed state with "failed".
+                        let n = tx.execute("UPDATE event SET status='failed', status_msg=? WHERE event_id=? AND status='pending'", params![e.unwrap_or(""), event])?;
+                        if n > 0 {
+                            tx.execute("UPDATE scheduled SET state='failed', error=?1 WHERE event_id=?2 AND event_id<>'' AND state='sending'", params![e.unwrap_or(""), event])?;
+                        }
                     }
                 }
                 tx.commit()
@@ -1181,6 +1337,23 @@ impl Inbox {
             db.query_row("SELECT room_id FROM event WHERE event_id=?", [event], |r| r.get::<_, String>(0)).unwrap_or_default()
         };
         self.emit("message_status", &room, event, "", None);
+        if now_read {
+            self.emit("room", &room, "", "", None);
+        }
+    }
+
+    /// A negative delivery receipt with a known remote ID (not a local send timeout).
+    /// The remote service may first acknowledge a message ID, then refuse delivery.
+    pub(crate) fn delivery_failed(&self, room: &str, remote_id: &str, error: &str) {
+        let Some(event) = self.event_of(room, remote_id) else { return };
+        let changed = self.db().execute(
+            "UPDATE event SET status='failed', status_msg=?1 WHERE event_id=?2 AND status IN ('pending','sent','failed')
+             AND (status<>'failed' OR status_msg<>?1)",
+            params![error, event],
+        ).unwrap_or(0);
+        if changed > 0 {
+            self.emit("message_status", room, &event, "", None);
+        }
     }
 
     pub fn set_status(&self, room: &str, remote_id: &str, status: &str) {
@@ -1527,16 +1700,20 @@ impl Inbox {
         let (event, changed) = {
             let db = self.db();
             let Ok(event) = db.query_row(
-                "SELECT event_id FROM event WHERE room_id=? AND ts<=? AND state_key IS NULL ORDER BY ts DESC LIMIT 1",
+                "SELECT event_id FROM event WHERE room_id=? AND ts<=? AND state_key IS NULL AND event_id NOT IN (SELECT event_id FROM hidden)
+                 ORDER BY ts DESC, rowid DESC LIMIT 1",
                 params![room, ts],
                 |r| r.get::<_, String>(0),
             ) else {
                 return;
             };
+            // Only forward: an older watermark arriving late never moves the receipt back.
             let n = db
                 .execute(
                     "INSERT INTO receipt (room_id, user_id, event_id, ts) VALUES (?1,?2,?3,?4)
-                     ON CONFLICT (room_id, user_id) DO UPDATE SET event_id=excluded.event_id, ts=excluded.ts WHERE receipt.event_id<>excluded.event_id",
+                     ON CONFLICT (room_id, user_id) DO UPDATE SET event_id=excluded.event_id, ts=excluded.ts
+                     WHERE receipt.event_id<>excluded.event_id
+                       AND COALESCE((SELECT ts FROM event WHERE event_id=receipt.event_id), 0) <= (SELECT ts FROM event WHERE event_id=excluded.event_id)",
                     params![room, user, event, ts],
                 )
                 .unwrap_or(0);
@@ -1575,7 +1752,9 @@ impl Inbox {
             }
             let after: i64 = db
                 .query_row(
-                    "SELECT COUNT(*) FROM event WHERE room_id=?1 AND sender<>?3 AND ts>?2 AND state_key IS NULL AND redacted=0",
+                    // What isn't shown (see `HIDDEN`) is never counted as unread.
+                    "SELECT COUNT(*) FROM event WHERE room_id=?1 AND sender<>?3 AND ts>?2 AND state_key IS NULL AND redacted=0
+                       AND event_id NOT IN (SELECT event_id FROM hidden)",
                     params![room, ts, ME],
                     |r| r.get(0),
                 )
@@ -1754,10 +1933,16 @@ impl Inbox {
     pub fn receipt(&self, network: &str, room: &str, remote_reader: &str, remote_id: &str, ts: i64) {
         let Some(event) = self.event_of(room, remote_id) else { return };
         let user = Self::user_id(network, remote_reader);
-        let _ = self.db().execute(
-            "INSERT INTO receipt (room_id, user_id, event_id, ts) VALUES (?,?,?,?) ON CONFLICT (room_id, user_id) DO UPDATE SET event_id=excluded.event_id, ts=excluded.ts",
+        // Only forward, in the order of the messages: an older confirmation delivered late never
+        // moves the receipt back.
+        let moved = self.db().execute(
+            "INSERT INTO receipt (room_id, user_id, event_id, ts) VALUES (?,?,?,?) ON CONFLICT (room_id, user_id) DO UPDATE SET event_id=excluded.event_id, ts=excluded.ts
+             WHERE COALESCE((SELECT ts FROM event WHERE event_id=receipt.event_id), 0) <= (SELECT ts FROM event WHERE event_id=excluded.event_id)",
             params![room, user, event, ts],
         );
+        if moved.is_ok_and(|n| n == 0) {
+            return;
+        }
         self.emit("receipt", room, &event, network, Some(json!({ "user_id": user, "ts": ts })));
     }
 
@@ -1902,6 +2087,127 @@ mod tests {
 
     fn count(i: &Inbox, room: &str) -> i64 {
         i.db().query_row("SELECT COUNT(*) FROM event WHERE room_id=?", [room], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_copy_from_the_other_device_updates_in_place_and_replaces_reactions() {
+        let phone = inbox();
+        let (room, _) = phone.room_for("telegram", "me", "9", true, "Ana");
+        for n in 0..3 {
+            let id = format!("m{n}");
+            phone.add_message("telegram", NewMessage { room: &room, remote_id: &id, remote_sender: "x", mine: false, ts: 10 + n, content: json!({ "msgtype": "m.text", "body": "searchable words" }), status: "", live: false });
+        }
+        phone.react("telegram", &room, "m0", "x", false, "👍", 20);
+        let rows = phone.export_room_rows(&room, 0, 50, "");
+        let pc = Inbox::in_memory(Arc::new(Sink)).unwrap();
+        for _ in 0..3 {
+            pc.import_room_rows(&room, &rows);
+        }
+        let n = |i: &Inbox, sql: &str| -> i64 { i.db().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(n(&pc, "SELECT COUNT(*) FROM event"), 3);
+        assert_eq!(n(&pc, "SELECT COUNT(*) FROM msg_fts"), 3);
+        assert_eq!(n(&pc, "SELECT COUNT(*) FROM msg_fts WHERE rowid NOT IN (SELECT rowid FROM event)"), 0);
+        assert_eq!(n(&pc, "SELECT COUNT(*) FROM reaction"), 1);
+        // The reaction taken back on the phone goes from the copy too.
+        phone.db().execute("DELETE FROM reaction", []).unwrap();
+        pc.import_room_rows(&room, &phone.export_room_rows(&room, 0, 50, ""));
+        assert_eq!(n(&pc, "SELECT COUNT(*) FROM reaction"), 0);
+        // A row that can't be written leaves the copy as it was.
+        let mut bad = phone.export_room_rows(&room, 0, 50, "");
+        bad["event"][0]["content"] = json!("changed");
+        bad["event"][1]["sender"] = Value::Null;
+        pc.import_room_rows(&room, &bad);
+        assert_eq!(n(&pc, "SELECT COUNT(*) FROM event WHERE content='changed'"), 0);
+        assert!(pc.db().is_autocommit());
+    }
+
+    #[test]
+    fn the_order_of_arrival_never_goes_back_after_a_deletion() {
+        let i = inbox();
+        let (a, _) = i.room_for("telegram", "me", "30", true, "Ana");
+        let (b, _) = i.room_for("telegram", "me", "31", true, "Bo");
+        i.add_message("telegram", msg(&a, "1", false)).unwrap();
+        for n in 2..5 {
+            i.add_message("telegram", msg(&b, &n.to_string(), false)).unwrap();
+        }
+        // The chat keeper's place (engine_chat.rs): the newest event of the whole inbox.
+        let place: i64 = i.db().query_row("SELECT MAX(rowid) FROM event", [], |r| r.get(0)).unwrap();
+        i.db().execute("DELETE FROM event WHERE room_id=?", [&b]).unwrap();
+        let new = i.add_message("telegram", msg(&a, "5", false)).unwrap();
+        let row: i64 = i.db().query_row("SELECT rowid FROM event WHERE event_id=?", [&new], |r| r.get(0)).unwrap();
+        assert!(row > place, "{row} after {place}");
+    }
+
+    #[test]
+    fn a_merge_keeps_transcripts_and_scheduled_quotes() {
+        let i = inbox();
+        let (src, _) = i.room_for("telegram", "me", "20", true, "Ana");
+        let (dst, _) = i.room_for("telegram", "me", "21", true, "Ana");
+        let dup = i.add_message("telegram", msg(&src, "same", false)).unwrap();
+        let kept = i.add_message("telegram", msg(&dst, "same", false)).unwrap();
+        crate::fts::set_transcript(&i.db(), &dup, "spoken words", "en").unwrap();
+        i.db().execute("INSERT INTO scheduled (room_id, kind, reply_to, send_at, created) VALUES (?, 'text', ?, 1, 1)", [&src, &dup]).unwrap();
+        assert!(i.merge_rooms(&src, &dst));
+        let one = |sql: &str| -> String { i.db().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(one("SELECT event_id FROM transcript"), kept);
+        assert_eq!(one("SELECT reply_to FROM scheduled"), kept);
+    }
+
+    #[test]
+    fn a_pending_send_marks_the_chat_read_only_once_accepted() {
+        let i = inbox();
+        let (room, _) = i.room_for("telegram", "me", "11", true, "Ana");
+        i.add_message("telegram", NewMessage { room: &room, remote_id: "in", remote_sender: "x", mine: false, ts: now_ms() - 1000, content: json!({ "msgtype": "m.text", "body": "hello" }), status: "", live: true });
+        let unread = |i: &Inbox| -> i64 { i.db().query_row("SELECT unread FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap() };
+        assert_eq!(unread(&i), 1);
+        let failed = i.add_pending("telegram", &room, json!({ "msgtype": "m.text", "body": "reply" }));
+        assert_eq!(unread(&i), 1);
+        i.sent(&failed, None, Some("offline"));
+        assert_eq!(unread(&i), 1);
+        let ok = i.add_pending("telegram", &room, json!({ "msgtype": "m.text", "body": "again" }));
+        i.sent(&ok, Some("remote-1"), None);
+        assert_eq!(unread(&i), 0);
+    }
+
+    #[test]
+    fn an_old_watermark_never_moves_a_receipt_back_and_hidden_lines_are_not_unread() {
+        let i = inbox();
+        let (room, _) = i.room_for("instagram", "me", "12", true, "Ana");
+        for (id, ts) in [("a", 100), ("b", 200)] {
+            i.add_message("instagram", NewMessage { room: &room, remote_id: id, remote_sender: "x", mine: true, ts, content: json!({ "msgtype": "m.text", "body": id }), status: "sent", live: false });
+        }
+        i.receipt_upto("instagram", &room, "bob", 250);
+        i.receipt_upto("instagram", &room, "bob", 150);
+        i.receipt("instagram", &room, "bob", "a", 260);
+        let at: String = i.db().query_row("SELECT e.content FROM receipt r JOIN event e ON e.event_id=r.event_id WHERE r.room_id=?", [&room], |r| r.get(0)).unwrap();
+        assert!(at.contains("\"b\""), "{at}");
+        // Something the network's app doesn't show, after the read: not an unread message.
+        let ev = i.add_message("instagram", NewMessage { room: &room, remote_id: "c", remote_sender: "x", mine: false, ts: 300, content: json!({ "msgtype": "m.text", "body": "c" }), status: "", live: true }).unwrap();
+        i.db().execute("INSERT OR IGNORE INTO hidden (event_id) VALUES (?)", [&ev]).unwrap();
+        i.read_elsewhere(&room, 250, false);
+        let unread: i64 = i.db().query_row("SELECT unread FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+        assert_eq!(unread, 0);
+    }
+
+    #[test]
+    fn late_send_failure_does_not_undo_an_accepted_message() {
+        let i = inbox();
+        let (room, _) = i.room_for("instagram", "test-account", "test-chat", true, "Test");
+        let event = i.add_pending("instagram", &room, json!({ "msgtype":"m.text", "body":"fixture" }));
+        assert!(i.adopt_pending(&room, "server-event", "fixture"));
+        i.sent(&event, None, Some("late timeout"));
+        let state: (String, String, String) = i.db().query_row(
+            "SELECT e.status, e.status_msg, m.remote_id FROM event e JOIN rs_message m ON m.event_id=e.event_id WHERE e.event_id=?",
+            [&event], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(state, ("sent".into(), "".into(), "server-event".into()));
+
+        let unresolved = i.add_pending("instagram", &room, json!({ "msgtype":"m.text", "body":"second fixture" }));
+        i.sent(&unresolved, None, Some("early timeout"));
+        let status = |event: &str| i.db().query_row("SELECT status FROM event WHERE event_id=?", [event], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(status(&unresolved), "failed");
+        i.sent(&unresolved, Some("ack-event"), None);
+        assert_eq!(status(&unresolved), "sent");
     }
 
     #[test]

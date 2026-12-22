@@ -67,7 +67,9 @@ impl Engine {
             return Ok(());
         }
         if is_msgr(&id) {
-            return Ok(());
+            // No sound goes through a Messenger call yet (messenger/call.rs): nothing was cut,
+            // so it isn't said to be.
+            return Err(EngineError::msg("Messenger calls can't be muted yet"));
         }
         if crate::tg::is_call(&id) {
             self.tg_of_call(&id).set_call_muted(&id, muted);
@@ -158,6 +160,16 @@ impl Engine {
             return 0;
         }
         crate::wa::call_video_rotation(&id)
+    }
+
+    /// The bitrate the app's camera encoder should run at for this call, in bits a second,
+    /// following the peer's reports of loss and the call's send queue (WhatsApp). 0: no advice,
+    /// the app keeps its own fixed rate (Instagram, Signal).
+    pub fn call_video_bitrate(&self, id: String) -> i64 {
+        if crate::ig::call::is_call(&id) {
+            return 0;
+        }
+        crate::wa::call_video_bitrate(&id)
     }
 
     pub fn call_video_send(&self, id: String, au: Vec<u8>, dur_micros: i64) -> bool {

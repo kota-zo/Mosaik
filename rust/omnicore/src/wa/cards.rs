@@ -45,24 +45,27 @@ fn other(base: &wa::Message) -> Option<Value> {
     if base.status_mention_message.is_set() || base.group_status_mention_message.is_set() {
         return Some(json!({ "msgtype": "m.notice", "body": "Mentioned this chat in a status" }));
     }
-    // Meta AI's answers: their text comes in parts (paragraphs, code, tables as text).
+    // Meta AI's answers: their text comes in parts (paragraphs, code, tables as text): see
+    // bot_replies.rs. One with nothing readable here still shows.
     if let Some(r) = base.rich_response_message.as_option() {
-        let text: Vec<&str> = r.submessages.iter().filter_map(|s| s.message_text.as_deref()).filter(|t| !t.is_empty()).collect();
-        if !text.is_empty() {
-            return Some(json!({ "msgtype": "m.text", "body": text.join("\n") }));
-        }
+        return Some(super::bot_replies::content(r));
     }
     // Payments are only shown on the phone (they need WhatsApp Pay); the note sent with one
     // follows its line.
+    // Only a request says its amount: a payment sent keeps it in WhatsApp Pay's own data.
     let payment = if let Some(p) = base.send_payment_message.as_option() {
-        Some(("Sent a payment (open WhatsApp on your phone to see it)", p.note_message.as_option()))
+        Some(("Sent a payment (open WhatsApp on your phone to see it)", None, p.note_message.as_option()))
     } else {
-        base.request_payment_message.as_option().map(|p| ("Requested a payment (open WhatsApp on your phone to see it)", p.note_message.as_option()))
+        base.request_payment_message.as_option().map(|p| match requested(p) {
+            Some(a) => ("Requested a payment of %1$s (open WhatsApp on your phone to see it)", Some(a), p.note_message.as_option()),
+            None => ("Requested a payment (open WhatsApp on your phone to see it)", None, p.note_message.as_option()),
+        })
     };
-    if let Some((line, note)) = payment {
+    if let Some((line, amount, note)) = payment {
+        let amount: Vec<&str> = amount.iter().map(String::as_str).collect();
         let note = note.and_then(|n| n.conversation.clone().or_else(|| n.extended_text_message.as_option().and_then(|e| e.text.clone()))).unwrap_or_default();
         let mut c = json!({ "msgtype": "m.notice", "com.omnichat.unsupported": true });
-        crate::said::mark_then(&mut c, line, &[], &if note.is_empty() { note } else { format!("\n\n{note}") });
+        crate::said::mark_then(&mut c, line, &amount, &if note.is_empty() { note } else { format!("\n\n{note}") });
         return Some(c);
     }
     if base.decline_payment_request_message.is_set() || base.cancel_payment_request_message.is_set() || base.payment_invite_message.is_set() {
@@ -81,6 +84,27 @@ fn other(base: &wa::Message) -> Option<Value> {
         return Some(json!({ "msgtype": "m.notice", "body": "Message not supported here yet: open WhatsApp to see it.", "com.omnichat.unsupported": true }));
     }
     None
+}
+
+/// The amount of a payment request, "12.50 EUR": `Money` when its currency is there (its
+/// `offset` is a number of decimals, or the divisor itself above 4), else the older amount in
+/// thousandths, as mautrix-whatsapp reads them.
+fn requested(p: &wa::message::RequestPaymentMessage) -> Option<String> {
+    let currency = |c: &Option<String>| c.clone().filter(|c| !c.is_empty());
+    let money = p.amount.as_option();
+    let (value, decimals, currency) = if let Some((m, c)) = money.and_then(|m| Some((m, currency(&m.currency_code)?))) {
+        let offset = m.offset.unwrap_or(0);
+        let (divisor, decimals) = if offset > 4 { (f64::from(offset), f64::from(offset).log10().ceil() as usize) } else { (10f64.powi(offset as i32), offset as usize) };
+        (m.value.unwrap_or(0) as f64 / divisor, decimals, c)
+    } else {
+        (p.amount1000.unwrap_or(0) as f64 / 1000.0, 3, currency(&p.currency_code_iso4217)?)
+    };
+    let mut text = format!("{value:.decimals$}");
+    if let Some((whole, cents)) = text.split_once('.') {
+        let cents = cents.trim_end_matches('0');
+        text = if cents.is_empty() { whole.to_string() } else { format!("{whole}.{cents:0<2}") };
+    }
+    Some(format!("{text} {currency}"))
 }
 
 /// An event invitation read as the event it invites to (its status says when it was canceled).
@@ -608,7 +632,7 @@ mod tests {
         }
         let mut m = wa::Message::default();
         m.rich_response_message = r.into();
-        assert_eq!(content(&m, &no_save).unwrap()["body"], "Bonjour\nVoici la réponse");
+        assert_eq!(content(&m, &no_save).unwrap()["body"], "Bonjour\n\nVoici la réponse");
         let mut note = wa::Message::default();
         note.conversation = Some("pizza".into());
         let mut p = wa::message::SendPaymentMessage::default();
@@ -622,6 +646,42 @@ mod tests {
         let mut m = wa::Message::default();
         m.message_history_notice = wa::message::MessageHistoryNotice::default().into();
         assert_eq!(content(&m, &no_save).unwrap()["body"], "Shared the recent messages with new members");
+    }
+
+    /// The amount of a payment request, in both of WhatsApp's forms.
+    #[test]
+    fn a_payment_request_says_its_amount() {
+        let line = |p: wa::message::RequestPaymentMessage| {
+            let mut m = wa::Message::default();
+            m.request_payment_message = p.into();
+            content(&m, &no_save).unwrap()
+        };
+        let money = |value: i64, offset: u32| {
+            let mut m = wa::Money::default();
+            m.value = Some(value);
+            m.offset = Some(offset);
+            m.currency_code = Some("EUR".into());
+            let mut p = wa::message::RequestPaymentMessage::default();
+            p.amount = m.into();
+            requested(&p).unwrap()
+        };
+        assert_eq!(money(1250, 2), "12.50 EUR");
+        assert_eq!(money(1200, 2), "12 EUR");
+        assert_eq!(money(12, 0), "12 EUR");
+        assert_eq!(money(12_500, 1000), "12.50 EUR"); // the divisor itself
+        let mut note = wa::Message::default();
+        note.conversation = Some("pizza".into());
+        let mut p = wa::message::RequestPaymentMessage::default();
+        p.amount1000 = Some(8_125);
+        p.currency_code_iso4217 = Some("BRL".into());
+        p.note_message = note.into();
+        let c = line(p);
+        assert_eq!(c["body"], "Requested a payment of 8.125 BRL (open WhatsApp on your phone to see it)\n\npizza");
+        assert_eq!(c[crate::said::KEY]["a"], json!(["8.125 BRL"]));
+        // No currency: no amount.
+        let mut p = wa::message::RequestPaymentMessage::default();
+        p.amount1000 = Some(8_125);
+        assert_eq!(line(p)["body"], "Requested a payment (open WhatsApp on your phone to see it)");
     }
 
     fn contact(name: &str, vcard: &str) -> wa::message::ContactMessage {

@@ -444,12 +444,22 @@ impl Signal {
             .ok()
     }
 
+    /// Whether the group's state kept here is of a later revision than `revision`.
+    fn group_newer_than(&self, portal: &str, revision: u32) -> bool {
+        self.group_state(portal).is_some_and(|s| s.revision > revision)
+    }
+
     /// Keeps a group's state and shows it: name, description, picture, members, timer.
-    async fn apply_group_state(&self, portal: &str, params: &GroupParams, s: &State, endorsements: &[u8]) {
+    pub(super) async fn apply_group_state(&self, portal: &str, params: &GroupParams, s: &State, endorsements: &[u8]) {
         let me = self.me().unwrap_or_default();
         let mut g = self.store.group(portal);
         if g.is_null() {
             g = json!({ "master": b64(&params.master) });
+        }
+        // An answer older than what is kept (asked before, come after): nothing of it counts.
+        if self.group_newer_than(portal, s.revision) {
+            log::info!("signal group state: an older revision ({}) came late, left out", s.revision);
+            return;
         }
         let old_avatar = g["state"]["avatar_url"].as_str().unwrap_or_default().to_string();
         g["revision"] = json!(s.revision.max(g["revision"].as_u64().unwrap_or(0) as u32));
@@ -484,6 +494,10 @@ impl Signal {
                     Err(e) => log::info!("signal group picture: {e}"),
                 }
             }
+        }
+        // A newer state may have come during the picture's download: its members are the ones.
+        if self.group_newer_than(portal, s.revision) {
+            return;
         }
         // Members: joined, invited; the others left.
         let mut present = vec![];

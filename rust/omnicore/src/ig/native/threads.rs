@@ -278,9 +278,52 @@ pub fn pinned_of(thread: &Value) -> Vec<String> {
     pins.into_iter().map(|(_, id)| id).collect()
 }
 
+/// Pages of requests read at most in one folder (20 a page).
+const REQUEST_PAGES: usize = 10;
+
+/// A folder's requests, page after page (`fetch`: one page, from its cursor). A later page
+/// that fails leaves the ones already read.
+async fn all_requests<F, Fut>(hidden: bool, fetch: F) -> R<Vec<Value>>
+where
+    F: Fn(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = R<Value>>,
+{
+    let mut out: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for i in 0..REQUEST_PAGES {
+        if i > 0 {
+            tokio::time::sleep(crate::client_id::jitter(std::time::Duration::from_millis(500), 0.3)).await;
+        }
+        let v = match fetch(cursor.clone()).await {
+            Ok(v) => v,
+            Err(e) if i > 0 => {
+                log::warn!("instagram (app) requests, page {}: {e}", i + 1);
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        for r in requests_out(&v, hidden) {
+            if !out.iter().any(|o| o["thread_id"] == r["thread_id"]) {
+                out.push(r);
+            }
+        }
+        let next = super::direct::parse_inbox(&v).next_cursor;
+        if next.is_none() || next == cursor {
+            break;
+        }
+        cursor = next;
+    }
+    Ok(out)
+}
+
+/// A thread action's answer: done only when Instagram says so (`status: "ok"`).
+fn done(v: &Value) -> R<()> {
+    if v.get("status").and_then(Value::as_str) == Some("ok") { Ok(()) } else { Err(err("Instagram did not confirm the change")) }
+}
+
 impl Native {
     async fn thread_action(&self, (path, form): (String, Vec<(&'static str, String)>)) -> R<()> {
-        self.authed_post_form(&path, &form).await.map(|_| ())
+        done(&self.authed_post_form(&path, &form).await?)
     }
 
     /// One page of message requests, raw (`inbox: {threads, oldest_cursor, has_older}`).
@@ -291,9 +334,9 @@ impl Native {
     /// The message requests, then the hidden ones, as the app shows them. Reading them does not
     /// tell the senders. The hidden ones are left out when Instagram doesn't give them.
     pub async fn message_requests(&self) -> R<Vec<Value>> {
-        let mut out = requests_out(&self.requests_page(Requests::Pending, None).await?, false);
-        match self.requests_page(Requests::Hidden, None).await {
-            Ok(v) => out.extend(requests_out(&v, true)),
+        let mut out = all_requests(false, |c| async move { self.requests_page(Requests::Pending, c.as_deref()).await }).await?;
+        match all_requests(true, |c| async move { self.requests_page(Requests::Hidden, c.as_deref()).await }).await {
+            Ok(more) => out.extend(more),
             Err(e) => log::info!("instagram (app) hidden requests: {e}"),
         }
         Ok(out)
@@ -443,6 +486,26 @@ pub(crate) mod tests {
         assert_eq!(v["offline_threading_id"], "6800012345678901234");
         assert_eq!(v["body"]["sensitive_string_value"], "new text");
         assert_eq!(EDIT_MESSAGE.1, "direct_edit_message");
+    }
+
+    #[test]
+    fn an_action_is_done_only_when_instagram_says_so() {
+        assert!(done(&json!({ "status": "ok" })).is_ok());
+        assert!(done(&json!({ "status": "fail", "message": "x" })).is_err());
+        assert!(done(&json!({})).is_err() && done(&json!([1])).is_err());
+    }
+
+    /// Requests past the first page come too; a later page that fails keeps the first ones.
+    #[test]
+    fn requests_are_read_past_their_first_page() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let page = |id: &str, next: Option<&str>| json!({ "inbox": { "threads": [{ "thread_id": id, "users": [] }], "has_older": next.is_some(), "oldest_cursor": next } });
+        let ids = |v: Vec<Value>| v.iter().map(|r| r["thread_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let all = rt.block_on(all_requests(false, |c| async move { Ok(if c.is_none() { page("1", Some("c2")) } else { page("2", None) }) })).unwrap();
+        assert_eq!(ids(all), ["1", "2"]);
+        let cut = rt.block_on(all_requests(false, |c| async move { if c.is_none() { Ok(page("1", Some("c2"))) } else { Err(err("HTTP 500")) } })).unwrap();
+        assert_eq!(ids(cut), ["1"]);
+        assert!(rt.block_on(all_requests(false, |_| async { Err(err("HTTP 500")) })).is_err());
     }
 
     #[test]

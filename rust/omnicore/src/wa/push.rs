@@ -104,6 +104,8 @@ impl Wa {
 
     /// Stars or unstars a message on WhatsApp (`sender`: its author, "" for ours).
     pub async fn push_star(&self, chat: &str, id: &str, sender: &str, on: bool) -> Result<(), EngineError> {
+        // Kept with its time first: an older star replayed by the phone must not undo it.
+        self.note_star(id, on, crate::inbox::now_ms());
         let client = self.client()?;
         let jid = Self::jid(chat)?;
         let mine = sender.is_empty();

@@ -186,7 +186,7 @@ impl Engine {
 
     /// Likes (or unlikes) a post or reel.
     pub fn instagram_like_media(&self, login_id: String, media_id: String, like: bool) -> R<()> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let pk = pk_of(&media_id)?;
         if let Some(n) = ig.native_api() {
             return self.rt.block_on(async move { n.like_media(&pk, like).await });
@@ -247,7 +247,7 @@ impl Engine {
         if text.is_empty() {
             return Err(EngineError::msg("empty comment"));
         }
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let pk = pk_of(&media_id)?;
         let me = ig.me().unwrap_or_default();
         // A number, as the website and the app send it.
@@ -279,7 +279,7 @@ impl Engine {
 
     /// Deletes a comment this account wrote (or one on its own post).
     pub fn instagram_delete_comment(&self, login_id: String, media_id: String, comment_id: String) -> R<()> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let pk = pk_of(&media_id)?;
         let id = self::comment_id(&comment_id)?;
         if let Some(n) = ig.native_api() {
@@ -292,7 +292,7 @@ impl Engine {
 
     /// Likes (or unlikes) a comment.
     pub fn instagram_like_comment(&self, login_id: String, comment_id: String, like: bool) -> R<()> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let id = self::comment_id(&comment_id)?;
         if let Some(n) = ig.native_api() {
             return self.rt.block_on(async move { n.like_comment(&id, like).await });
@@ -306,7 +306,7 @@ impl Engine {
     /// Reposts a post or reel to this account's followers, as the website's repost button
     /// does; returns the repost's ID, which `instagram_unrepost` takes.
     pub fn instagram_repost(&self, login_id: String, media_id: String) -> R<String> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let pk = pk_of(&media_id)?;
         let key = repost_key(&ig, &pk);
         let id = if let Some(n) = ig.native_api() {
@@ -328,7 +328,7 @@ impl Engine {
 
     /// Takes a repost back: by the ID `instagram_repost` gave, or by the media reposted.
     pub fn instagram_unrepost(&self, login_id: String, media_id: String, repost_id: String) -> R<()> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let key = pk_of(&media_id).ok().map(|pk| repost_key(&ig, &pk));
         let id = Some(repost_id.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -379,7 +379,7 @@ impl Engine {
         let (w, h) = (img.width(), img.height());
         let mut jpeg = Vec::new();
         img.to_rgb8().write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).map_err(|e| EngineError::msg(e.to_string()))?;
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         self.rt.block_on(async move { ig.post_photo(jpeg, w, h, &caption).await })
     }
 
@@ -407,7 +407,7 @@ impl Engine {
             img.to_rgb8().write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).map_err(|e| EngineError::msg(e.to_string()))?;
             photos.push((jpeg, w, h));
         }
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         self.rt.block_on(async move { ig.post_carousel(photos, &caption).await })
     }
 
@@ -478,7 +478,7 @@ impl Engine {
         img.to_rgb8().write_to(&mut jpeg, image::ImageFormat::Jpeg).map_err(|e| EngineError::msg(e.to_string()))?;
         let extra: serde_json::Map<String, Value> = serde_json::from_str(&extra_json).map_err(|_| EngineError::msg("bad fields"))?;
         let fields: Vec<(String, String)> = extra.into_iter().map(|(k, v)| { let v = v.as_str().map(String::from).unwrap_or_else(|| v.to_string()); (k, v) }).collect();
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let (pk, media) = self.rt.block_on(async move { ig.post_story_with(jpeg.into_inner(), w, h, fields).await })?;
         Ok(json!({ "id": pk, "media": media }).to_string())
     }
@@ -491,7 +491,7 @@ impl Engine {
         if w == 0 || h == 0 || duration_ms == 0 {
             return Err(EngineError::msg("the video's size and length are needed"));
         }
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         self.rt.block_on(async move {
             if story { ig.post_video_story(mp4, cover, w, h, duration_ms).await } else { ig.post_reel(mp4, cover, w, h, duration_ms, &caption).await }
         })
@@ -499,7 +499,7 @@ impl Engine {
 
     /// Deletes one of this account's posts or reels.
     pub fn instagram_delete_post(&self, login_id: String, media_id: String) -> R<()> {
-        let ig = self.ig.of_room(&login_id);
+        let ig = self.ig.of(&login_id);
         let id = media_id.trim().to_string();
         if id.is_empty() {
             return Err(EngineError::msg("no media"));

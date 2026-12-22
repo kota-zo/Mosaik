@@ -298,6 +298,19 @@ mod tests {
         (dir, inbox, dc, room)
     }
 
+    /// "Mark unread" elsewhere: a text and its files are one unread message.
+    #[test]
+    fn a_message_with_files_counts_once() {
+        let (dir, inbox, dc, room) = setup("unread");
+        for id in ["300000000000000001", "300000000000000002", "300000000000000002/a1", "300000000000000002/a2"] {
+            inbox.add_message(NET, NewMessage { room: &room, remote_id: id, remote_sender: "7", mine: false, ts: 1, content: json!({ "msgtype": "m.text", "body": id }), status: "sent", live: false });
+        }
+        dc.on_ack(crate::dc::read::Ack { channel: "200000000000000001".into(), message: 300_000_000_000_000_001, manual: true, mentions: None });
+        let unread: i64 = inbox.db().query_row("SELECT unread FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+        assert_eq!(unread, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn content_of(inbox: &Inbox, room: &str, remote: &str) -> Value {
         let ev = inbox.event_of(room, remote).expect("stored");
         let (c, redacted): (String, bool) = inbox.db().query_row("SELECT content, redacted FROM event WHERE event_id=?", [&ev], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();

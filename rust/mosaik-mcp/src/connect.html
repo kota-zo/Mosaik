@@ -222,11 +222,13 @@ setInterval(async () => {
 function backFrom(n, canBack) { return canBack && (n.methods || []).length <= 1 ? pickNetwork() : pickMethod(n, canBack); }
 function pickMethod(n, canBack) {
   const methods = (n.methods || []).slice().sort((a, b) => (b.recommended === true) - (a.recommended === true));
-  if (methods.length <= 1) return start(n, methods[0] && methods[0].method, canBack);
+  // A page for one network still offers the phone (the list, which has it, isn't shown then).
+  const onPhone = canBack ? null : phoneBox;
+  if (!methods.length || (methods.length === 1 && !onPhone)) return start(n, methods[0] && methods[0].method, canBack);
   show(canBack ? el("button", { class: "back", on: { click: pickNetwork } }, "‹ " + t("back")) : null,
     glyph(n.network, true), el("h1", {}, t("connectTo", n.name)), el("p", { class: "lead" }, t("how")),
     el("div", { class: "list" }, methods.map((m) => el("button", { class: "row", on: { click: () => start(n, m.method, true) } },
-      el("span", { class: "t" }, el("b", {}, m.name, m.recommended ? el("span", { class: "tag" }, t("recommended")) : null), m.how ? el("small", {}, m.how) : null), el("span", { class: "chev" }, "›")))));
+      el("span", { class: "t" }, el("b", {}, m.name, m.recommended ? el("span", { class: "tag" }, t("recommended")) : null), m.how ? el("small", {}, m.how) : null), el("span", { class: "chev" }, "›")))), onPhone);
 }
 async function start(n, method, canBack) {
   show(glyph(n.network, true), el("h1", {}, t("connectTo", n.name)), el("div", { class: "wait" }, el("div", { class: "spinner" }), t("working")));

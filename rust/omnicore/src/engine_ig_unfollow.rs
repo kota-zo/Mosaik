@@ -73,6 +73,9 @@ struct Job {
     running: bool,
     /// The account's Instagram ID (the app tells its accounts' changes apart by it).
     login: String,
+    /// Which batch of the account this is: a batch started again after one ended is a new
+    /// one, which the task of the old one (still finishing an unfollow or a pause) leaves be.
+    generation: u64,
 }
 
 impl Job {
@@ -90,6 +93,36 @@ impl Job {
 fn jobs() -> std::sync::MutexGuard<'static, HashMap<String, Job>> {
     static JOBS: OnceLock<Mutex<HashMap<String, Job>>> = OnceLock::new();
     JOBS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A new batch's generation, never used before in this process.
+fn next_generation() -> u64 {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The batch of [key] if it is still generation [generation] (the one a task runs).
+fn job_of<'a>(all: &'a mut HashMap<String, Job>, key: &str, generation: u64) -> Option<&'a mut Job> {
+    all.get_mut(key).filter(|j| j.generation == generation)
+}
+
+/// Writes the outcome of one unfollow to the batch that asked for it; false when that batch is
+/// gone or was replaced by a newer one (the outcome is then not put in the newer one).
+fn settle(all: &mut HashMap<String, Job>, key: &str, generation: u64, id: &str, r: &Result<(), String>, now: i64) -> bool {
+    let Some(j) = job_of(all, key, generation) else { return false };
+    match r {
+        Ok(()) => {
+            j.left.retain(|x| x != id);
+            j.done.push(id.to_string());
+            j.next_at = now + pace();
+        }
+        Err(e) => {
+            j.state = State::Stopped;
+            j.stop = refusal(e);
+            j.error = e.clone();
+        }
+    }
+    true
 }
 
 fn in_window(log: &[i64], now: i64, window: i64) -> usize {
@@ -159,7 +192,7 @@ impl Side {
     }
 
     /// Runs the batch of [key] until it ends; one task per account.
-    async fn unfollow_run(&self, ig: crate::ig::Ig, key: String) {
+    async fn unfollow_run(&self, ig: crate::ig::Ig, key: String, generation: u64) {
         let login = ig.me().unwrap_or_default();
         loop {
             // What to do now: wait (paused, or a cap), stop, or unfollow the next one.
@@ -167,7 +200,7 @@ impl Side {
             let log = self.unfollow_log(&key);
             let next = {
                 let mut all = jobs();
-                let Some(j) = all.get_mut(&key) else { return };
+                let Some(j) = job_of(&mut all, &key, generation) else { return };
                 if j.state.ended() {
                     j.running = false;
                     None
@@ -204,24 +237,10 @@ impl Side {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
                 Some(Some((id, _))) => {
-                    let r = crate::engine_ig_follow::set_follow(&ig, &id, false).await;
+                    let r = crate::engine_ig_follow::set_follow(&ig, &id, false).await.map(|_| ()).map_err(|e| e.to_string());
                     let now = now_ms();
-                    {
-                        let mut all = jobs();
-                        let Some(j) = all.get_mut(&key) else { return };
-                        match &r {
-                            Ok(_) => {
-                                j.left.retain(|x| *x != id);
-                                j.done.push(id.clone());
-                                j.next_at = now + pace();
-                            }
-                            Err(e) => {
-                                j.state = State::Stopped;
-                                j.stop = refusal(&e.to_string());
-                                j.error = e.to_string();
-                            }
-                        }
-                    }
+                    let ours = settle(&mut jobs(), &key, generation, &id, &r, now);
+                    // What Instagram did is counted for the account all the same.
                     match r {
                         Ok(_) => {
                             let mut log = self.unfollow_log(&key);
@@ -230,12 +249,15 @@ impl Side {
                         }
                         Err(e) => {
                             log::warn!("instagram unfollow batch: stopped: {e}");
-                            if refusal(&e.to_string()) != "failed" {
+                            if refusal(&e) != "failed" {
                                 self.0.set_setting(&format!("{key}_cool"), &(now + COOL_DOWN_MS).to_string());
                             }
                         }
                     }
                     self.unfollow_emit(&key, &login);
+                    if !ours {
+                        return;
+                    }
                 }
             }
         }
@@ -262,6 +284,7 @@ impl Engine {
             let mut all = jobs();
             let fresh = || Job {
                 state: State::Running, left: VecDeque::new(), done: vec![], total: 0, next_at: 0, stop: "", error: String::new(), running: false, login: login.clone(),
+                generation: next_generation(),
             };
             let j = all.entry(key.clone()).or_insert_with(fresh);
             if j.state.ended() {
@@ -277,13 +300,13 @@ impl Engine {
             if start {
                 j.running = true;
             }
-            start
+            start.then_some(j.generation)
         };
         let side = Side(self.inbox.clone());
         let status = side.unfollow_status_of(&key, &login).to_string();
-        if start {
+        if let Some(generation) = start {
             let k = key.clone();
-            self.rt.spawn(async move { side.unfollow_run(ig, k).await });
+            self.rt.spawn(async move { side.unfollow_run(ig, k, generation).await });
         }
         Ok(status)
     }
@@ -365,7 +388,7 @@ mod tests {
     #[test]
     fn a_status_says_where_it_is() {
         let j = Job {
-            state: State::Paused, left: VecDeque::from(vec!["2".to_string()]), done: vec!["1".into()], total: 2, next_at: 99, stop: "", error: String::new(), running: true, login: "7".into(),
+            state: State::Paused, left: VecDeque::from(vec!["2".to_string()]), done: vec!["1".into()], total: 2, next_at: 99, stop: "", error: String::new(), running: true, login: "7".into(), generation: 1,
         };
         let s = j.status(&[1_000], 2_000);
         assert_eq!(s["state"], "paused");
@@ -373,5 +396,23 @@ mod tests {
         assert_eq!(s["done"], json!(["1"]));
         assert_eq!(s["next_at"], 0);
         assert_eq!(s["hour"], 1);
+    }
+
+    /// A batch cancelled then started again is a new one: the old task's unfollow, finishing
+    /// late, is not written into it (nor its refusal), and the old task stops.
+    #[test]
+    fn an_old_task_leaves_a_batch_started_again_be() {
+        let mut all = HashMap::new();
+        let job = |generation| Job {
+            state: State::Running, left: VecDeque::from(vec!["5".to_string()]), done: vec![], total: 1, next_at: 0, stop: "", error: String::new(), running: false, login: "7".into(), generation,
+        };
+        all.insert("k".to_string(), job(2));
+        assert!(!settle(&mut all, "k", 1, "5", &Ok(()), 10));
+        assert!(!settle(&mut all, "k", 1, "5", &Err("Please wait a few minutes".into()), 10));
+        let j = &all["k"];
+        assert_eq!((j.left.len(), j.done.len(), j.state, j.stop), (1, 0, State::Running, ""));
+        assert!(settle(&mut all, "k", 2, "5", &Ok(()), 10));
+        assert_eq!((all["k"].left.len(), all["k"].done.clone()), (0, vec!["5".to_string()]));
+        assert!(job_of(&mut all, "k", 1).is_none() && next_generation() != next_generation());
     }
 }

@@ -18,6 +18,8 @@ pub enum Frame {
     Peer,
     /// The relay says the other device left.
     Gone,
+    /// The relay's answer to `ping`.
+    Pong,
 }
 
 pub enum Pipe {
@@ -71,6 +73,15 @@ impl Pipe {
         }
     }
 
+    /// Over the relay, asks whether it is still there (it answers "pong" by itself, without
+    /// waking the room).
+    pub async fn ping(&mut self) -> Io<()> {
+        match self {
+            Pipe::Tcp { .. } => Ok(()),
+            Pipe::Ws(ws) => ws.send(Message::text("ping")).await.map_err(e),
+        }
+    }
+
     /// The next frame; None once the connection closed. Cancel-safe (used in `select!`).
     pub async fn recv(&mut self) -> Io<Option<Frame>> {
         match self {
@@ -97,6 +108,7 @@ impl Pipe {
                     match t {
                         "peer" => return Ok(Some(Frame::Peer)),
                         "gone" => return Ok(Some(Frame::Gone)),
+                        "pong" => return Ok(Some(Frame::Pong)),
                         _ => {}
                     }
                 }
@@ -117,7 +129,7 @@ impl Pipe {
                 Ok(Ok(None)) => return Err("the connection closed".into()),
                 Ok(Ok(Some(Frame::Data(d)))) => return Ok(d),
                 Ok(Ok(Some(Frame::Gone))) => return Err("the other device left".into()),
-                Ok(Ok(Some(Frame::Peer))) => {}
+                Ok(Ok(Some(Frame::Peer | Frame::Pong))) => {}
             }
         }
     }

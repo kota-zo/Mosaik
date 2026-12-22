@@ -3,6 +3,7 @@
 // plans, send limits, stop switch and confirmations.
 
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 /** A failed request: `code` says what to do (plan_required, rate_limited, forbidden, not_found…). */
 export class MosaikError extends Error {
@@ -89,7 +90,7 @@ export class Mosaik {
     this.events = {
       list: (query) => r("GET", "/v1/events", { query }),
       /**
-       * Events as they happen, forever (long poll), from `after` (default: from now).
+       * Events as they happen (long poll), from `after` (default: from now). Pass a signal to stop an in-flight poll.
        * for await (const ev of mosaik.events.stream({ types: ["message.*"] })) { … }
        */
       stream: (opts = {}) => this._stream(opts),
@@ -113,11 +114,11 @@ export class Mosaik {
   }
 
   /**
-   * One request. GET and requests with an idempotency key are retried on 409 in_progress, 429
+   * One request. GET and requests with an idempotency key are retried on 409 in_progress, 429, 5xx
    * and network failures; a POST without a key is never sent twice.
    * @returns {Promise<{ data: any, next?: object, notes?: string[] }>}
    */
-  async request(method, path, { query, body, idempotencyKey, raw } = {}) {
+  async request(method, path, { query, body, idempotencyKey, raw, signal } = {}) {
     const url = new URL(this.baseUrl + path);
     for (const [k, v] of Object.entries(query || {})) {
       if (v === undefined || v === null) continue;
@@ -133,30 +134,37 @@ export class Mosaik {
     if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
     const retryable = method === "GET" || !!idempotencyKey;
     for (let attempt = 0; ; attempt++) {
-      let res;
+      signal?.throwIfAborted();
+      let res, text;
       try {
-        res = await this._fetch(url, { method, headers, body: payload });
+        res = await this._fetch(url, { method, headers, body: payload, signal });
+        text = await res.text();
       } catch (e) {
+        if (signal?.aborted || e?.name === "AbortError") throw e;
         if (retryable && attempt < this.retries) {
-          await sleep(500 * 2 ** attempt);
+          await delay(500 * 2 ** attempt, undefined, { signal });
           continue;
         }
         throw e;
       }
-      const text = await res.text();
       let json;
-      try {
-        json = text ? JSON.parse(text) : {};
-      } catch {
-        json = { error: { code: res.status === 401 ? "unauthorized" : "failed", message: text.trim() } };
+      try { json = JSON.parse(text); } catch { json = null; }
+      const object = json !== null && typeof json === "object" && !Array.isArray(json);
+      if (res.ok) {
+        if (res.status === 204) return {};
+        if (!object) throw new MosaikError(res.status, { error: {
+          code: "invalid_response", message: "Expected a JSON object from Mosaik.",
+        } });
+        return json;
       }
-      if (res.ok) return json;
-      if (retryable && attempt < this.retries && (res.status === 429 || res.status === 409 || res.status >= 500)) {
-        await sleep(Number(res.headers.get("retry-after")) * 1000 || 1000 * 2 ** attempt);
+      const conflictInProgress = res.status === 409 && json?.error?.code === "in_progress";
+      if (retryable && attempt < this.retries && (res.status === 429 || conflictInProgress || res.status >= 500)) {
+        const retryAfter = Number(res.headers.get("retry-after"));
+        await delay(retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt, undefined, { signal });
         continue;
       }
-      if (raw && json && json.ok === false) return json;
-      throw new MosaikError(res.status, json);
+      if (raw && object && json.ok === false) return json;
+      throw new MosaikError(res.status, object ? json : { error: { code: res.status === 401 ? "unauthorized" : "failed" } });
     }
   }
 
@@ -164,20 +172,38 @@ export class Mosaik {
     let q = { ...query };
     for (;;) {
       const page = await this.request("GET", path, { query: q });
+      // Chats page with a cursor (no chat of the same time skipped); messages with before_ts.
+      const cursor = page.next?.cursor;
+      if (typeof cursor === "string" && cursor !== "") {
+        if (cursor === q.cursor) {
+          throw new MosaikError(200, { error: { code: "invalid_response", message: "Mosaik pagination did not advance." } });
+        }
+        for (const x of items(page.data) || []) yield x;
+        const { before_ts, ...rest } = q;
+        q = { ...rest, cursor };
+        continue;
+      }
+      const next = page.next?.before_ts;
+      if (next != null && (!Number.isFinite(next) || (q.before_ts > 0 && next >= q.before_ts))) {
+        throw new MosaikError(200, { error: { code: "invalid_response", message: "Mosaik pagination did not advance." } });
+      }
       for (const x of items(page.data) || []) yield x;
-      if (!page.next || !page.next.before_ts) return;
-      q = { ...q, before_ts: page.next.before_ts };
+      if (next == null || next <= 0) return;
+      q = { ...q, before_ts: next };
     }
   }
 
-  async *_stream({ after, types, wait = 30 } = {}) {
+  async *_stream({ after, types, wait = 30, signal } = {}) {
     if (after === undefined) {
-      const head = await this.request("GET", "/v1/events", { query: { after: Number.MAX_SAFE_INTEGER, limit: 1 } });
+      const head = await this.request("GET", "/v1/events", { query: { after: Number.MAX_SAFE_INTEGER, limit: 1 }, signal });
       after = head.data.latest_seq;
     }
     for (;;) {
-      const page = await this.request("GET", "/v1/events", { query: { after, types, wait_seconds: wait, limit: 100 } });
-      for (const ev of page.data.events) yield ev;
+      const page = await this.request("GET", "/v1/events", { query: { after, types, wait_seconds: wait, limit: 100 }, signal });
+      for (const ev of page.data.events) {
+        signal?.throwIfAborted();
+        yield ev;
+      }
       after = page.data.next_after ?? after;
     }
   }
@@ -195,7 +221,5 @@ export function verifyWebhook(secret, header, body, toleranceSeconds = 300) {
   const want = createHmac("sha256", secret).update(`${t}.`).update(body).digest("hex");
   return parts.v1.length === want.length && timingSafeEqual(Buffer.from(parts.v1), Buffer.from(want));
 }
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export default Mosaik;

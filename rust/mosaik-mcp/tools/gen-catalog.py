@@ -34,7 +34,7 @@ TOPICS = {
     "groups": ("Groups and communities", "Create groups, names, pictures, members, invite links, Telegram topics."),
     "polls": ("Polls and events", "Polls (create, vote, results) and WhatsApp events."),
     "schedule": ("Scheduling and reminders", "Messages sent later, reminders, follow-ups (who is waiting for an answer)."),
-    "stories": ("Statuses and stories", "WhatsApp statuses, posting stories on several networks. Network stories also in instagram/stories and snapchat."),
+    "stories": ("Statuses and stories", "WhatsApp statuses, posting stories on several networks. Instagram's own stories are in instagram/stories."),
     "privacy": ("Privacy", "Ghost mode (no read receipts / typing / online). The Mosaik app also keeps a private space, chat locks and link cleaning, not in mosaik-mcp."),
     "calls": ("Calls", "Voice and video calls (sound and video need the Mosaik app: agents can start, answer, decline)."),
     "instagram": ("Instagram", "Instagram beyond DMs."),
@@ -43,7 +43,7 @@ TOPICS = {
     "instagram/stories": ("Stories, notes, highlights", "Stories (see, like, answer polls, post), notes, highlights."),
     "tiktok": ("TikTok", "Feeds, profiles, videos, comments."),
     "discord": ("Discord", "Slash commands, bot buttons/menus/forms, stickers, voice channels."),
-    "snapchat": ("Snapchat", "Snaps, saving messages, auto-save, stories."),
+    "snapchat": ("Snapchat", "Snaps, saving messages, auto-save, friends' stories, the network's terms (read only)."),
     "whatsapp": ("WhatsApp extras", "Group invites, business answers, view-once."),
     "sms": ("SMS", "SMS on the Android phone (not on computers)."),
     "media": ("Media and stickers", "Files of messages, media of a chat, stickers, sticker packs."),
@@ -53,15 +53,15 @@ TOPICS = {
 EXACT = {
     "accounts": "networks network_capabilities start_login submit_login wait_login cancel_login logout default_account set_default_account set_network_paused reset_connections my_profile set_my_name set_my_about set_my_avatar presence set_locale set_telegram_app start stop".split(),
     "chats": "hide_chat_here list_rooms get_room room_info starred set_archived set_muted set_pinned set_marked_unread set_starred delete_chat export_chat chat_settings set_chat_setting set_disappearing set_blocked draft set_draft mark_read mark_read_here mark_read_network set_typing set_viewing accept_request start_chat start_chat_as direct_room suggest suggest_network chat_theme set_link_previews link_previews".split(),
-    "messages": "event_room timeline request_history message_info send_text send_text_mentions send_file send_voice send_gif send_location send_live_location move_live_location stop_live_location send_contact forward_message edit redact react resend hide_message send_view_once view_once_open view_once_closed".split(),
-    "search": "profile_photo search search_inbox search_messages search_users search_users_as contacts contacts_as transcript transcribe transcribe_release transcribe_supported set_transcript forget_transcripts".split(),
-    "groups": "create_group create_group_as set_room_name set_room_topic set_room_avatar set_membership invite_link create_topic wa_join_invite wa_join_link whatsapp_send_group_invite".split(),
+    "messages": "event_room timeline messages_of request_history message_info send_text send_text_mentions send_file send_file_reply send_voice send_voice_reply slack_reply_in_channel send_gif send_location send_live_location move_live_location stop_live_location send_contact forward_message edit redact react resend hide_message send_view_once view_once_open view_once_closed".split(),
+    "search": "profile_photo search search_inbox search_messages search_messages_from search_users search_users_as contacts contacts_as transcript transcribe transcribe_release transcribe_supported set_transcript forget_transcripts".split(),
+    "groups": "create_group create_group_as slack_channels slack_join_channel slack_create_channel set_room_name set_room_topic set_room_avatar set_membership invite_link create_topic wa_join_invite wa_join_link whatsapp_send_group_invite".split(),
     "polls": "create_poll send_poll close_poll poll_state poll_voters poll_votes refresh_poll vote_poll whatsapp_send_event whatsapp_answer_event".split(),
     "schedule": "send_due schedule_message scheduled edit_scheduled cancel_scheduled send_due_now next_scheduled reminder_add reminder_remove reminder_take reminders follow_ups".split(),
     "stories": "statuses post_whats_app_status mark_status_seen post_story story_targets".split(),
     "privacy": "ghost set_ghost room_ghost set_room_ghost chat_locks set_chat_lock".split(),
     "whatsapp": "whatsapp_answer_business".split(),
-    "media": "media_cached media_path media_export room_media purge_media recent_stickers send_sticker add_my_sticker import_sticker_pack remove_sticker sticker_packs".split(),
+    "media": "media_cached media_path media_export room_media room_media_from purge_media recent_stickers send_sticker add_my_sticker import_sticker_pack remove_sticker sticker_packs".split(),
     "app": "has_premium labs set_lab erase_collected seed_demo send_report server_popups set_shared_prefs track_analytics activity_stats keeper_busy".split(),
 }
 
@@ -171,7 +171,9 @@ DOCS = {
 }
 
 # Never callable by agents: they would break this computer's data or the engine itself.
-BLOCKED = {"send_due", "link_set_vault_key", "erase_collected", "seed_demo", "stop", "start", "set_shared_prefs"}
+BLOCKED = {"send_due", "link_set_vault_key", "erase_collected", "seed_demo", "stop", "start", "set_shared_prefs",
+           # Terms of service are read and accepted by the person, in the app.
+           "snap_accept_terms"}
 
 
 # Paid features, as the engine's docs name them (the engine itself refuses them on a plan

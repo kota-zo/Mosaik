@@ -232,16 +232,16 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
     z.finish().unwrap_or_default()
 }
 
-/// A payload inflated when it is zlib (first byte 0x78), else as it came.
-pub fn inflate(data: &[u8]) -> Vec<u8> {
-    if data.first() != Some(&0x78) {
-        return data.to_vec();
+/// A payload inflated when it is zlib (its two header bytes), else as it came. None when it
+/// can't be inflated whole: broken, or larger than [MAX_INFLATED] (never a part of it).
+pub fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+    let zlib = data.len() >= 2 && data[0] == 0x78 && u16::from_be_bytes([data[0], data[1]]) % 31 == 0;
+    if !zlib {
+        return Some(data.to_vec());
     }
     let mut out = Vec::new();
-    match flate2::read::ZlibDecoder::new(data).take(MAX_INFLATED).read_to_end(&mut out) {
-        Ok(_) => out,
-        Err(_) => data.to_vec(),
-    }
+    flate2::read::ZlibDecoder::new(data).take(MAX_INFLATED + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= MAX_INFLATED).then_some(out)
 }
 
 // ---- Thrift compact, the shapes MQTToT uses ----
@@ -639,7 +639,7 @@ mod tests {
         assert_eq!(keep_alive, 60);
         // The protocol name and level as the app sends them.
         assert_eq!(&p[p.len() - payload.len() - 12..p.len() - payload.len()], &[0, 6, b'M', b'Q', b'T', b'T', b'o', b'T', 3, 0xC2, 0, 60]);
-        let thrift = inflate(&payload);
+        let thrift = inflate(&payload).unwrap();
         assert_eq!(thrift, info.to_thrift());
         let f = read_struct(&thrift).unwrap();
         assert_eq!(field(&f, 1).and_then(TValue::str), Some("0123456789abcdef0123"));
@@ -714,7 +714,9 @@ mod tests {
         let mut r = Reader::new(b);
         let Packet::Publish { topic, id, payload, .. } = r.next().await.unwrap() else { panic!() };
         assert_eq!((topic.as_str(), id), ("146", Some(5)));
-        assert_eq!(inflate(&payload), br#"[{"a":1}]"#);
+        assert_eq!(inflate(&payload).unwrap(), br#"[{"a":1}]"#);
+        assert_eq!(inflate(&payload[..payload.len() - 6]), None, "cut short");
+        assert_eq!(inflate(&compress(&vec![0; MAX_INFLATED as usize + 1])), None, "too large");
         assert_eq!(r.next().await.unwrap(), Packet::PingResp);
         w.await.unwrap();
         assert!(r.next().await.is_err(), "end of stream");
@@ -729,7 +731,7 @@ mod tests {
         assert_eq!(field(&f, 40), Some(&TValue::Int(-3)));
         assert_eq!(field(&f, 41), Some(&TValue::Bool(true)));
         assert!(read_struct(&[0x18, 0x05, b'a']).is_none(), "a string cut short");
-        assert_eq!(inflate(b"plain"), b"plain");
+        assert_eq!(inflate(b"plain").unwrap(), b"plain");
         assert_eq!(topic::id("/ig_message_sync"), topic::MESSAGE_SYNC);
         assert_eq!(topic::id("146"), "146");
         assert_eq!(topic::id("/t_rtc_multi"), topic::RTC_MULTI);

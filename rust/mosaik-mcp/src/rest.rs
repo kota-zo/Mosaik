@@ -46,7 +46,7 @@ pub const ROUTES: &[Route] = &[
     Route { method: "POST", path: "/v1/logins/{session_id}", op: "continueLogin", tool: "login_continue", summary: "Give the values a login step asks for (code, password).", body: true, tag: "Accounts", ..R },
     Route { method: "DELETE", path: "/v1/logins/{session_id}", op: "cancelLogin", tool: "login_status", fixed: r#"{"cancel":true}"#, summary: "Cancel a login session.", tag: "Accounts", ..R },
     Route { method: "DELETE", path: "/v1/accounts/{network}/{account}", op: "disconnectAccount", tool: "logout", summary: "Disconnect an account and forget its session.", tag: "Accounts", ..R },
-    Route { path: "/v1/chats", op: "listChats", tool: "list_chats", summary: "Chats, most recent activity first. Page with next.before_ts.", query: &[("network", "string", "only this network"), ("unread_only", "boolean", "only chats with unread messages"), ("archived", "boolean", "the archived chats"), ("limit", "integer", "at most this many (200)"), ("before_ts", "integer", "chats whose last activity is before this time (ms): the next page")], tag: "Chats", ..R },
+    Route { path: "/v1/chats", op: "listChats", tool: "list_chats", summary: "Chats: pinned first, then the most recent activity. Page with next.cursor.", query: &[("network", "string", "only this network"), ("unread_only", "boolean", "only chats with unread messages"), ("archived", "boolean", "the archived chats"), ("limit", "integer", "at most this many (200)"), ("cursor", "string", "the next page: next.cursor of the last answer"), ("before_ts", "integer", "older form of the next page: chats whose last activity is before this time (ms); chats of the same time can be skipped")], tag: "Chats", ..R },
     Route { method: "POST", path: "/v1/chats", op: "startChat", tool: "start_chat", summary: "Open a chat with someone (a phone number, a username): sends nothing.", body: true, created: true, tag: "Chats", ..R },
     Route { path: "/v1/chats/search", op: "findChats", tool: "find_chats", summary: "Chats by a person's or group's name, and messages with the words.", query: &[("query", "string", "the name or words")], tag: "Chats", ..R },
     Route { path: "/v1/chats/{chat_id}", op: "getChat", tool: "read_messages", fixed: r#"{"limit":1}"#, summary: "One chat and its last message.", tag: "Chats", ..R },
@@ -72,7 +72,7 @@ pub const ROUTES: &[Route] = &[
     Route { method: "POST", path: "/v1/calls/{call_id}/say", op: "sayInCall", tool: "call", fixed: r#"{"action":"say"}"#, summary: "Speak a text (or play an audio file) in the call.", body: true, tag: "Calls", only: &["text", "audio_path", "language", "no_wait"], ..R },
     Route { method: "POST", path: "/v1/calls/{call_id}/listen", op: "listenInCall", tool: "call", fixed: r#"{"action":"listen"}"#, summary: "What the other side says next, as text (this computer's voice model).", body: true, only: &["wait_seconds", "silence_ms", "transcribe", "language"], tag: "Calls", ..R },
     Route { path: "/v1/calls/{call_id}/agent", op: "getCallAgent", tool: "call", fixed: r#"{"action":"agent_status"}"#, summary: "The call agent's state and transcript so far.", tag: "Calls", ..R },
-    Route { method: "DELETE", path: "/v1/calls/{call_id}/agent", op: "stopCallAgent", tool: "call", fixed: r#"{"action":"agent_stop"}"#, summary: "Stop the call agent (the call stays).", tag: "Calls", ..R },
+    Route { method: "DELETE", path: "/v1/calls/{call_id}/agent", op: "stopCallAgent", tool: "call", fixed: r#"{"action":"agent_stop"}"#, summary: "Stop the call agent: it finishes its sentence and hangs up.", tag: "Calls", ..R },
     Route { method: "DELETE", path: "/v1/calls/{call_id}", op: "hangUp", tool: "call", fixed: r#"{"action":"hangup"}"#, summary: "Hang up.", tag: "Calls", ..R },
 ];
 
@@ -199,12 +199,18 @@ pub fn answer(r: &Route, result: &CallToolResult) -> (StatusCode, Value) {
     {
         out["next"] = json!({ "before_ts": n });
     }
+    // list_chats: its cursor, and the older before_ts for clients that only know it.
+    if let Some(c) = data.get("next_cursor").and_then(Value::as_str) {
+        out["next"] = json!({ "cursor": c, "before_ts": data["next_before_ts"] });
+    }
     if r.op == "listEvents" {
         out["next"] = json!({ "after": data["next_after"] });
     }
     if let Some(o) = data.as_object_mut() {
         o.remove("mosaik_tip");
         o.remove("more");
+        o.remove("next_cursor");
+        o.remove("next_before_ts");
     }
     out["data"] = data;
     if texts.len() > 1 {
@@ -459,7 +465,7 @@ pub fn openapi(tools: &[rmcp::model::Tool]) -> Value {
             "schemas": {
                 "Answer": { "type": "object", "required": ["data"], "properties": {
                     "data": { "description": "The result (the tool's own JSON)." },
-                    "next": { "type": "object", "description": "The next page's parameters (before_ts, or after for events), when there are more." },
+                    "next": { "type": "object", "description": "The next page's parameters (cursor for chats, before_ts for messages, after for events), when there are more." },
                     "notes": { "type": "array", "items": { "type": "string" }, "description": "A trial left, a pace note." },
                     "images": { "type": "array", "items": { "type": "object", "properties": { "mime": { "type": "string" }, "base64": { "type": "string" } } } },
                 } },

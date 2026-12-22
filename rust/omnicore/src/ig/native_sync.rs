@@ -66,6 +66,14 @@ fn is_auth_failure(e: &str) -> bool {
 /// A thread to read again after an inbox read: (room, thread id, its activity key, activity).
 type Reread = (String, String, String, i64);
 
+/// Pages read at most, at once, to reach the messages a chat already had (200 messages).
+const GAP_PAGES: usize = 10;
+const GAP_PAUSE: Duration = Duration::from_millis(375);
+
+/// Set per chat while messages may be missing between those it had (their latest time, the
+/// value) and the newer ones: until they are read, whatever fails or stops meanwhile.
+const GAP: &str = "ig.native_gap.";
+
 impl Ig {
     /// Whether the account logged in as the Android app (and runs on its API).
     pub(crate) fn native_mode(&self) -> bool {
@@ -268,9 +276,16 @@ impl Ig {
             // The page holds everything new when one of its items was here already, or when the
             // thread has nothing older than them.
             let covered = !t.has_older || t.items.iter().any(|i| self.inbox.event_of(&room, &i.item_id).is_some());
+            let missing = known.is_some() && (moved || newest_unknown) && !covered;
+            let gap = self.native_gap(&room);
+            if missing && gap.is_none() {
+                self.note_native_gap(&room);
+            }
             self.add_native_items(&room, &t.items, live, true);
             self.keep_native_older(&room, t, false);
-            if known.is_some() && (moved || newest_unknown) && !covered {
+            // A gap left by a read that failed or was cut short: again too, though the page's
+            // items are here now.
+            if missing || gap.is_some() {
                 rereads.push((room.clone(), t.thread_id.clone(), act_key, t.last_activity_ms));
             } else if known.as_deref() != Some(activity.as_str()) {
                 self.inbox.set_setting(&act_key, &activity);
@@ -289,18 +304,73 @@ impl Ig {
         use futures_util::StreamExt;
         futures_util::stream::iter(rereads)
             .map(|(room, thread_id, act_key, activity)| async move {
-                tokio::time::sleep(crate::client_id::jitter(Duration::from_millis(375), 1.0 / 3.0)).await;
-                match n.thread(&thread_id, None, THREAD_PAGE).await {
-                    Ok(t) => {
-                        self.store_native_thread(&t, live);
-                        self.inbox.set_setting(&act_key, &activity.to_string());
-                    }
+                let id = &thread_id;
+                match self.native_catch_up(&room, live, GAP_PAUSE, |c| async move { n.thread(id, c.as_deref(), THREAD_PAGE).await }).await {
+                    Ok(()) => self.inbox.set_setting(&act_key, &activity.to_string()),
                     Err(e) => log::warn!("instagram (app) thread {room}: {e}"),
                 }
             })
             .buffer_unordered(2)
             .collect::<Vec<()>>()
             .await;
+    }
+
+    /// The time of the last message a chat had before a gap in it, when it has one.
+    fn native_gap(&self, room: &str) -> Option<i64> {
+        self.inbox.setting(&format!("{GAP}{room}")).and_then(|v| v.parse().ok()).filter(|t| *t > 0)
+    }
+
+    /// Notes that messages may be missing after the last one here (called before the newer ones
+    /// are stored). A chat with no message has nothing to be joined to.
+    fn note_native_gap(&self, room: &str) {
+        let last: i64 = self
+            .inbox
+            .db()
+            .query_row(
+                "SELECT coalesce(max(e.ts), 0) FROM event e JOIN rs_message m ON m.event_id=e.event_id
+                  WHERE e.room_id=? AND e.state_key IS NULL AND m.remote_id NOT LIKE 'pending-%'",
+                [room],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if last > 0 {
+            self.inbox.set_setting(&format!("{GAP}{room}"), &last.to_string());
+        }
+    }
+
+    /// Reads a chat's latest items, then the pages before them down to the messages it had when
+    /// there is a gap ([GAP]): a page is 20 items, and more may have come meanwhile. Past
+    /// [GAP_PAGES], scrolling up goes on from there (known items are gone through again rather
+    /// than the missing ones never read). An error leaves the gap noted, for the next read.
+    async fn native_catch_up<F, Fut>(&self, room: &str, live: bool, pause: Duration, mut page: F) -> R<()>
+    where
+        F: FnMut(Option<String>) -> Fut,
+        Fut: Future<Output = R<NThread>>,
+    {
+        let gap = self.native_gap(room);
+        let mut cursor: Option<String> = None;
+        for n in 0..GAP_PAGES {
+            tokio::time::sleep(crate::client_id::jitter(pause, 1.0 / 3.0)).await;
+            let t = page(cursor.take()).await?;
+            if n == 0 {
+                self.store_native_thread(&t, live);
+            } else {
+                // As history: older than what was just announced.
+                self.add_native_items(room, &t.items, false, false);
+            }
+            let Some(gap) = gap else { return Ok(()) };
+            let oldest = t.items.iter().map(|i| i.ts_ms).filter(|ts| *ts > 0).min();
+            if !t.has_older || t.oldest_cursor.is_empty() || oldest.is_some_and(|o| o <= gap) {
+                break;
+            }
+            if n + 1 == GAP_PAGES {
+                log::info!("instagram (app): a chat had more than {GAP_PAGES} pages to catch up, the rest when scrolled up");
+                self.keep_native_older(room, &t, true);
+            }
+            cursor = Some(t.oldest_cursor);
+        }
+        self.inbox.set_setting(&format!("{GAP}{room}"), "");
+        Ok(())
     }
 
     /// Stores a thread read on its own (its latest items). Returns its room.
@@ -529,10 +599,11 @@ impl Ig {
     }
 
     /// Keeps where the thread's older items start (`replace`: a page further back was read;
-    /// otherwise only the first cursor seen is kept, later reads being the newest page).
+    /// otherwise only the first cursor seen is kept, later reads being the newest page; one
+    /// that doesn't say leaves it to a later read).
     fn keep_native_older(&self, room: &str, t: &NThread, replace: bool) {
         let key = format!("ig.native_older.{room}");
-        if replace || self.inbox.setting(&key).is_none() {
+        if replace || (t.older_known && self.inbox.setting(&key).is_none()) {
             self.inbox.set_setting(&key, if t.has_older { &t.oldest_cursor } else { "" });
         }
     }
@@ -541,9 +612,8 @@ impl Ig {
     pub(super) async fn native_backfill(&self, room: &str) -> R<()> {
         let n = self.native().ok_or_else(|| err("Instagram is not connected"))?;
         let thread = self.native_thread_of(room).ok_or_else(|| err("Instagram: unknown chat"))?;
-        let t = n.thread(&thread, None, THREAD_PAGE).await?;
-        self.store_native_thread(&t, false);
-        Ok(())
+        let (n, thread) = (&n, &thread);
+        self.native_catch_up(room, false, Duration::ZERO, |c| async move { n.thread(thread, c.as_deref(), THREAD_PAGE).await }).await
     }
 
     /// The page of items before the oldest one here (none left: 0).
@@ -607,8 +677,8 @@ impl Ig {
     /// `older_threads`: each next page is read after a pause, and its chats added with their
     /// last items, as history. Once a day at most, up to [OLDER_INBOX_PAGES] pages. The run is
     /// kept per account slot (`native.older_inbox`: whose, when it last finished, where it
-    /// stopped): one cut short by a disconnection goes on from its page at the next one; a
-    /// failed page starts over next time.
+    /// stopped): one cut short by a disconnection, a failed page or the cap goes on from its page
+    /// next time; a page that fails twice in a row starts over.
     pub(super) async fn native_older_inbox<F, Fut>(&self, first: Option<String>, pause: Duration, mut fetch: F)
     where
         F: FnMut(String) -> Fut,
@@ -621,22 +691,27 @@ impl Ig {
         if user.is_empty() || now_ms() - at < DAY_MS {
             return;
         }
-        let save = |at: i64, cursor: &str| self.inbox.set_setting(&key, &json!({ "user": user, "at": at, "cursor": cursor }).to_string());
+        let failed = state.as_ref().and_then(|v| v["failed"].as_str()).unwrap_or("").to_string();
+        let keep = |at: i64, cursor: &str, failed: &str| self.inbox.set_setting(&key, &json!({ "user": user, "at": at, "cursor": cursor, "failed": failed }).to_string());
+        let save = |at: i64, cursor: &str| keep(at, cursor, "");
         let mut cursor = state.as_ref().and_then(|v| v["cursor"].as_str()).filter(|c| !c.is_empty()).map(str::to_string).or(first);
         let (mut pages, mut chats) = (0, 0);
         while let Some(c) = cursor.take().filter(|c| !c.is_empty()) {
             if pages >= OLDER_INBOX_PAGES {
-                break;
+                // The rest another day, from here.
+                log::info!("instagram (app) older chats: {pages} more pages, {chats} chats, more to read");
+                save(now_ms(), &c);
+                return;
             }
             tokio::time::sleep(crate::client_id::jitter(pause, 1.0 / 3.0)).await;
             if self.native().is_none() {
                 return;
             }
-            let page = match fetch(c).await {
+            let page = match fetch(c.clone()).await {
                 Ok(p) => p,
                 Err(e) => {
                     log::warn!("instagram (app) older chats, page {}: {e}", pages + 1);
-                    save(at, "");
+                    if failed == c { save(at, "") } else { keep(at, &c, &c) }
                     return;
                 }
             };
@@ -808,7 +883,9 @@ impl Ig {
             // the read's IDs.
             let mut shown = 0usize;
             for o in p.options.iter_mut() {
-                let Some(ids) = o.voters.clone().filter(|v| !v.is_empty()) else { continue };
+                if o.voters.as_ref().is_some_and(Vec::is_empty) {
+                    continue;
+                }
                 let Some(oid) = o.id.clone() else { continue };
                 let Ok(v) = n.group_poll_option(&poll_id, &oid).await else { continue };
                 let listed = polls::option_voters(&v);
@@ -817,6 +894,14 @@ impl Ig {
                 }
                 let complete = v.get("next_cursor").is_none_or(Value::is_null);
                 let pks: Vec<String> = listed.iter().map(|(pk, _, _)| pk.clone()).collect();
+                let Some(ids) = o.voters.clone() else {
+                    // The read left this answer's voters out: the list's, when it is whole.
+                    if complete {
+                        o.count = Some(pks.len() as i64);
+                        o.voters = Some(pks);
+                    }
+                    continue;
+                };
                 // Our own vote stays even if the list leaves us out.
                 let keep: Vec<String> = ids.iter().filter(|id| pks.contains(id) || (**id == mine && o.viewer_voted)).cloned().collect();
                 let left = ids.len() - keep.len();
@@ -828,6 +913,9 @@ impl Ig {
                 } else if left > 0 {
                     log::info!("instagram: poll read: an answer's list has {} of {} voters (more pages: {}), the read's kept", keep.len(), ids.len(), !complete);
                 }
+            }
+            if p.options.iter().any(|o| o.count.is_none()) {
+                return log::info!("instagram: poll read: an answer's voters are missing, the card is left as it was");
             }
             log::info!(
                 "instagram: poll read: {} answers, {} votes, {} not shown by Instagram",
@@ -1685,6 +1773,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// More came while offline than a page holds: every page down to what the chat had is read,
+    /// also after a read that failed; past the cap, scrolling up goes on from there.
+    #[test]
+    fn a_gap_is_read_down_to_the_messages_the_chat_had() {
+        let (dir, ig) = account("gap", 0);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let t = |id: u64| item(id, "2222", 1_765_600_000 + id as i64, json!({ "item_type": "text", "text": format!("m{id}") }));
+        // The thread's items from `top` down, `n` of them; the cursor is the next one's id.
+        let thread = move |top: u64, n: u64| {
+            let low = top.saturating_sub(n - 1).max(1);
+            json!({ "thread_id": "77", "users": [{ "pk": "2222", "username": "alice" }], "items": (low..=top).rev().map(t).collect::<Vec<_>>(),
+                    "last_activity_at": (1_765_600_000 + top as i64) * 1_000_000, "has_older": low > 1, "oldest_cursor": (low - 1).to_string() })
+        };
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let read = |top: u64, fail_at: Option<usize>| {
+            let asked = asked.clone();
+            move |c: Option<String>| {
+                let mut a = asked.lock().unwrap();
+                let fail = Some(a.len()) == fail_at;
+                a.push(c.clone().unwrap_or_default());
+                let from = c.map_or(top, |c| c.parse().unwrap());
+                async move { if fail { Err(err("HTTP 500")) } else { Ok(parse_thread(&thread(from, 20)).unwrap()) } }
+            }
+        };
+        let missing = |ig: &Ig, room: &str, from: u64, to: u64| (from..=to).filter(|i| ig.inbox.event_of(room, &i.to_string()).is_none()).count();
+
+        // Item 5 is the last one here; 70 more come while offline.
+        assert!(ig.store_native_inbox(&page(vec![thread(5, 1)]), false).is_empty());
+        let (room, ..) = room_of(&ig);
+        let first_cursor = ig.inbox.setting(&format!("ig.native_older.{room}"));
+        assert_eq!(ig.store_native_inbox(&page(vec![thread(75, 1)]), true).len(), 1);
+        // The second page fails: the chat is read again at the next inbox read, though the
+        // page's own item is here now.
+        assert!(rt.block_on(ig.native_catch_up(&room, true, Duration::ZERO, read(75, Some(1)))).is_err());
+        assert!(missing(&ig, &room, 5, 75) > 0);
+        assert_eq!(ig.store_native_inbox(&page(vec![thread(75, 1)]), true).len(), 1);
+        asked.lock().unwrap().clear();
+        rt.block_on(ig.native_catch_up(&room, true, Duration::ZERO, read(75, None))).unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["", "55", "35", "15"]);
+        assert_eq!(missing(&ig, &room, 5, 75), 0, "nothing missing in between");
+        assert_eq!(ig.inbox.setting(&format!("ig.native_older.{room}")), first_cursor);
+        assert!(ig.store_native_inbox(&page(vec![thread(75, 1)]), true).is_empty(), "joined: not read again");
+        // No gap: one page, as before.
+        asked.lock().unwrap().clear();
+        rt.block_on(ig.native_catch_up(&room, true, Duration::ZERO, read(75, None))).unwrap();
+        assert_eq!(asked.lock().unwrap().len(), 1);
+
+        // Far more than the cap: the rest is where scrolling up goes on from.
+        assert_eq!(ig.store_native_inbox(&page(vec![thread(900, 1)]), true).len(), 1);
+        asked.lock().unwrap().clear();
+        rt.block_on(ig.native_catch_up(&room, true, Duration::ZERO, read(900, None))).unwrap();
+        assert_eq!(asked.lock().unwrap().len(), GAP_PAGES);
+        assert_eq!(missing(&ig, &room, 701, 900), 0);
+        assert_eq!(ig.inbox.setting(&format!("ig.native_older.{room}")).as_deref(), Some("700"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_dm_is_named_after_its_person_and_a_thread_read_adds_to_it() {
         let (dir, ig) = account("dm", 0);
@@ -2266,13 +2411,17 @@ mod tests {
         asked.lock().unwrap().clear();
         rt.block_on(ig.native_older_inbox(Some("c1".into()), Duration::ZERO, fetch(u64::MAX, None)));
         assert_eq!(asked.lock().unwrap().len(), OLDER_INBOX_PAGES);
-        assert_eq!(older_state(&ig)["cursor"], "");
-        // A run cut short goes on from its page; a failed page starts over next time.
+        assert_eq!(older_state(&ig)["cursor"], format!("c{}", OLDER_INBOX_PAGES + 1), "the rest another day");
+        // A run cut short goes on from its page; a page failing twice in a row starts over.
         ig.inbox.set_setting(&ig.skey("native.older_inbox"), &json!({ "user": ME, "at": 0, "cursor": "c40" }).to_string());
         asked.lock().unwrap().clear();
         rt.block_on(ig.native_older_inbox(Some("c1".into()), Duration::ZERO, fetch(100, Some(41))));
         assert_eq!(*asked.lock().unwrap(), ["c40", "c41"]);
-        assert_eq!((older_state(&ig)["cursor"].as_str(), older_state(&ig)["at"].as_i64()), (Some(""), Some(0)));
+        assert_eq!((older_state(&ig)["cursor"].as_str(), older_state(&ig)["at"].as_i64()), (Some("c41"), Some(0)));
+        asked.lock().unwrap().clear();
+        rt.block_on(ig.native_older_inbox(Some("c1".into()), Duration::ZERO, fetch(100, Some(41))));
+        assert_eq!(*asked.lock().unwrap(), ["c41"]);
+        assert_eq!(older_state(&ig)["cursor"], "");
         // Disconnected: nothing read, where it stopped kept.
         ig.inbox.set_setting(&ig.skey("native.older_inbox"), &json!({ "user": ME, "at": 0, "cursor": "c50" }).to_string());
         ig.lock().native = None;

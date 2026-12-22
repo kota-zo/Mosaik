@@ -353,6 +353,30 @@ impl Signal {
         .ok()
     }
 
+    /// The room of our message `id` that `by` acknowledges: the one they are in, when several of
+    /// this account's chats hold a message with that ID (sent in the same millisecond). None
+    /// when it can't be told.
+    fn room_of_receipt(&self, id: &str, by: &str) -> Option<String> {
+        let me = self.me().unwrap_or_default();
+        let rooms: Vec<(String, bool)> = {
+            let db = self.inbox.db();
+            let mut st = db
+                .prepare(
+                    "SELECT m.room_id, r.portal_id=?4 OR EXISTS (SELECT 1 FROM member p WHERE p.room_id=m.room_id AND p.user_id=?5 AND p.membership='join' AND r.is_dm=0)
+                     FROM rs_message m JOIN room r ON r.room_id=m.room_id
+                     WHERE r.network=?1 AND m.remote_id=?2 AND (r.login_id=?3 OR r.login_id='')",
+                )
+                .ok()?;
+            st.query_map(rusqlite::params![NET, id, me, by, crate::inbox::Inbox::user_id(NET, by)], |r| Ok((r.get(0)?, r.get(1)?))).ok()?.flatten().collect()
+        };
+        if let [(only, _)] = rooms.as_slice() {
+            return Some(only.clone());
+        }
+        let mut theirs = rooms.into_iter().filter(|r| r.1);
+        let first = theirs.next()?;
+        theirs.next().is_none().then_some(first.0)
+    }
+
     // ---- Messages ----
 
     /// A chat message: from `sender` (us when it is our phone's sync of what it sent, then
@@ -437,16 +461,22 @@ impl Signal {
         if !mine && d.group_master_key.is_empty() {
             self.maybe_request(&room, sender);
         }
-        // Disappearing: ours from when sent; theirs from when read.
+        // Disappearing: ours from when sent; theirs from when read. A restored message keeps its
+        // own timer and start, never the chat's current one.
+        let (secs, started) = match d.history_expiry {
+            Some((secs, started)) => (secs, if started == 0 && mine { ts } else { started }),
+            None => (d.expire_timer, if mine { ts } else { 0 }),
+        };
         for i in 0..parts.len() {
             let rid = if i == 0 { id.clone() } else { format!("{id}/{i}") };
-            self.note_expiring(&room, &rid, d.expire_timer, mine, ts, if mine { ts } else { 0 });
+            self.note_expiring(&room, &rid, secs, mine, ts, started);
         }
         if let Some(q) = &d.quote
             && let Some(ev) = self.inbox.event_of(&room, &msg_id(&q.author, q.id)) {
                 parts[0]["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": ev } });
             }
         let remote_sender = if mine { String::new() } else { sender.to_string() };
+        let long_start = parts[0]["body"].clone();
         for (i, content) in parts.into_iter().enumerate() {
             let rid = if i == 0 { id.clone() } else { format!("{id}/{i}") };
             self.inbox.add_message(NET, NewMessage { room: &room, remote_id: &rid, remote_sender: &remote_sender, mine, ts: ts as i64, content, status: "sent", live: live && !mine });
@@ -455,15 +485,26 @@ impl Signal {
         if let Some(long) = d.attachments.iter().find(|a| a.content_type == content::LONG_TEXT).cloned() {
             let me2 = self.clone();
             let (room2, id2) = (room.clone(), id.clone());
+            let (start, ranges) = (long_start, d.ranges.clone());
             tokio::spawn(async move {
                 match super::attach::download_at_most(&super::net::shared_http(), &long, super::attach::MAX_LONG_TEXT).await {
                     Ok(text) => {
                         let text = String::from_utf8_lossy(&text).into_owned();
+                        // Its spoilers, mentions and styles are said over the whole text.
+                        let (body, html) = content::render(&text, &ranges, &|aci| me2.name_of(aci));
                         me2.inbox.update_content(&room2, &id2, |c| {
-                            c["body"] = json!(text);
+                            // Edited (or gone) while it downloaded: that is the newer text.
+                            if c["body"] != start {
+                                return false;
+                            }
+                            c["body"] = json!(body);
                             if let Some(o) = c.as_object_mut() {
                                 o.remove("formatted_body");
                                 o.remove("format");
+                            }
+                            if let Some(h) = html {
+                                c["format"] = json!("org.matrix.custom.html");
+                                c["formatted_body"] = json!(h);
                             }
                             true
                         });
@@ -585,6 +626,10 @@ impl Signal {
         if !a.plaintext_hash.is_empty() {
             source["ph"] = json!(b64(&a.plaintext_hash));
         }
+        // Which file of an album a later "delete this attachment" means (sync.rs).
+        if !a.client_uuid.is_empty() {
+            source["cu"] = json!(b64(&a.client_uuid));
+        }
         let uri = self.inbox.media_later(room, &source);
         let what = if a.file_name.is_empty() { msgtype.trim_start_matches("m.").to_string() } else { a.file_name.clone() };
         let body = if caption.is_empty() { what.clone() } else { caption.to_string() };
@@ -662,7 +707,7 @@ impl Signal {
         let me = self.me().unwrap_or_default();
         for t in timestamps {
             let id = msg_id(&me, *t);
-            if let Some(room) = self.room_of_message(&id) {
+            if let Some(room) = self.room_of_receipt(&id, by) {
                 self.inbox.note_receipt(NET, &room, by, &id, "delivered", ts);
                 self.inbox.set_status(&room, &id, "delivered");
             }
@@ -673,7 +718,7 @@ impl Signal {
         let me = self.me().unwrap_or_default();
         for t in timestamps {
             let id = msg_id(&me, *t);
-            if let Some(room) = self.room_of_message(&id) {
+            if let Some(room) = self.room_of_receipt(&id, by) {
                 self.inbox.note_receipt(NET, &room, by, &id, if viewed { "played" } else { "read" }, ts);
                 self.inbox.set_status(&room, &id, "delivered");
                 self.inbox.receipt(NET, &room, by, &id, ts);
@@ -866,6 +911,55 @@ mod tests {
             ..Default::default()
         });
         (sg, id)
+    }
+
+    /// Two messages of ours with one ID (sent in the same millisecond): a receipt goes to the
+    /// chat of who sent it.
+    #[test]
+    fn a_receipt_goes_to_its_senders_chat() {
+        let (sg, _) = signal();
+        let carol = "33333333-3333-3333-3333-333333333333";
+        let id = msg_id(ME, 777);
+        let rooms: Vec<String> = [BOB, carol]
+            .iter()
+            .map(|p| {
+                let (room, _) = sg.inbox.room_for(NET, ME, p, true, "x");
+                sg.inbox.add_message(NET, NewMessage { room: &room, remote_id: &id, remote_sender: "", mine: true, ts: 777, content: json!({ "msgtype": "m.text", "body": "hi" }), status: "sent", live: false });
+                room
+            })
+            .collect();
+        assert_eq!(sg.room_of_receipt(&id, BOB).as_ref(), Some(&rooms[0]));
+        assert_eq!(sg.room_of_receipt(&id, carol).as_ref(), Some(&rooms[1]));
+        assert_eq!(sg.room_of_receipt(&id, "44444444-4444-4444-4444-444444444444"), None);
+    }
+
+    /// A restored message keeps its own timer, whatever the chat's is now.
+    #[tokio::test]
+    async fn a_restored_message_keeps_its_own_timer() {
+        let (sg, _) = signal();
+        let d = |body: &str, history| Data { body: body.into(), expire_timer: 60, expire_timer_version: 3, history_expiry: history, ..Default::default() };
+        sg.apply_data(BOB, &d("permanent", Some((0, 0))), 1_000, None, false).await;
+        sg.apply_data(BOB, &d("a day", Some((86_400, 5_000))), 2_000, None, false).await;
+        sg.apply_data(BOB, &d("live", None), 3_000, None, false).await;
+        let room = sg.dm_room(BOB).unwrap();
+        assert_eq!(sg.store.expiring(&room, &msg_id(BOB, 1_000)), None);
+        assert_eq!(sg.store.expiring(&room, &msg_id(BOB, 2_000)), Some((86_400, 5_000)));
+        assert_eq!(sg.store.expiring(&room, &msg_id(BOB, 3_000)), Some((60, 0)));
+        assert_eq!(sg.chat_timer(BOB).0, 60);
+    }
+
+    /// A group state read earlier but answered later doesn't undo the newer one.
+    #[tokio::test]
+    async fn an_older_group_state_is_left_out() {
+        let (sg, _) = signal();
+        let params = super::super::zkgroup::GroupParams::derive(&[9u8; 32]).unwrap();
+        let state = |revision: u32, title: &str| super::super::groups::State { revision, title: title.into(), ..Default::default() };
+        sg.apply_group_state("group:x", &params, &state(5, "New"), &[]).await;
+        sg.apply_group_state("group:x", &params, &state(4, "Old"), &[]).await;
+        let kept = sg.group_state("group:x").unwrap();
+        assert_eq!((kept.revision, kept.title.as_str()), (5, "New"));
+        let name: String = sg.inbox.db().query_row("SELECT name FROM room WHERE portal_id='group:x'", [], |r| r.get(0)).unwrap();
+        assert_eq!(name, "New");
     }
 
     /// A pre-key bundle of one of `who`'s devices, with its keys kept in `store`.

@@ -8,6 +8,7 @@
 //! on stdio (what AI clients launch); its commands do the same things from a terminal or a
 //! script, through the mosaik-mcp already running when there is one (control.rs).
 
+mod announce;
 mod auto;
 mod browser;
 mod billing;
@@ -578,13 +579,36 @@ fn upgrade(dir: PathBuf, rest: &[String]) -> i32 {
     let status = text(&runner.tool("plan", json!({ "action": "status" })));
     let now = status["plan"]["plan"].as_str().unwrap_or("Free").to_string();
     println!("\x1b[1m{}\x1b[0m\n", i18n::tf("mosaik-mcp plans (this computer: {})", &[&now]));
+    // The words given are read first: a plan asked for by name is never replaced by the page
+    // of another plan already waiting.
+    let a = rest.iter().map(|x| x.to_lowercase()).collect::<Vec<_>>();
+    // Only the words it knows: anything else is said, never taken for a plan.
+    if let Some(bad) = a.iter().find(|x| !matches!(x.as_str(), "pro" | "agent" | "mcp_pro" | "mcp_agent" | "monthly" | "month" | "yearly" | "year" | "annual")) {
+        fatal(&i18n::tf("Unknown choice {}: mosaik-mcp upgrade [pro|agent] [monthly|yearly]", &[bad]));
+    }
+    let asked_tier = if a.iter().any(|x| x.ends_with("agent")) { Some("agent") } else if a.iter().any(|x| x.ends_with("pro")) { Some("pro") } else { None };
+    let asked_period = if a.iter().any(|x| matches!(x.as_str(), "yearly" | "year" | "annual")) {
+        Some("yearly")
+    } else if a.iter().any(|x| matches!(x.as_str(), "monthly" | "month")) {
+        Some("monthly")
+    } else {
+        None
+    };
     // A page already waiting: the same one again (Stripe keeps it 24 hours).
     let waiting = &status["purchase"];
     let mut url = String::new();
     let mut plan = String::new();
     if waiting["state"] == "pending" && waiting["url"].is_string() {
         let p = waiting["plan"].as_str().unwrap_or("").to_string();
-        if i18n::is_yes(&prompt(&format!("{} {}", i18n::tf("A payment page for {} is already open. Open it again?", &[&p]), i18n::yes_no(true)), "y")) {
+        let other = asked_tier.is_some_and(|t| !p.starts_with(&format!("mcp_{t}_"))) || asked_period.is_some_and(|x| !p.ends_with(&format!("_{x}")));
+        if other {
+            // Another plan was asked for: the waiting page is closed first (never left open
+            // beside a second one), and only if it is confirmed closed.
+            if runner.tool("plan", json!({ "action": "cancel" }))["isError"] == true {
+                eprintln!("{}", i18n::t("The payment page couldn't be confirmed closed: it may still be paid. Try again in a moment (mosaik-mcp upgrade, then c)."));
+                return 1;
+            }
+        } else if i18n::is_yes(&prompt(&format!("{} {}", i18n::tf("A payment page for {} is already open. Open it again?", &[&p]), i18n::yes_no(true)), "y")) {
             url = waiting["url"].as_str().unwrap_or("").to_string();
             plan = p;
         } else if runner.tool("plan", json!({ "action": "cancel" }))["isError"] == true {
@@ -595,25 +619,32 @@ fn upgrade(dir: PathBuf, rest: &[String]) -> i32 {
     }
     if url.is_empty() {
         println!("{}", i18n::t("  Free       0 €: reading, search, media and local transcription with no limit on the 6 networks,\n             1 account per network; discovery pack: 15 trial sends, 3 trial calls of 90 s,\n             10 runs over HTTP / REST API"));
-        println!("{}", i18n::t("  MCP Pro    12 €/month or 120 €/year: everything that sends or changes something on the 6 networks,\n             3 accounts per network, Ghost Mode, scheduled messages, voice notes, the MCP over HTTP,\n             scoped tokens, audit log"));
-        println!("{}", i18n::t("  MCP Agent  25 €/month or 240 €/year: MCP Pro + unlimited accounts, calls, automations that run,\n             webhooks (n8n, Make, Zapier), broadcasts, the REST API, Rhai scripts"));
-        if now == "Free" {
-            println!("{}", i18n::t("  Both: 7 days free (once per customer), cancel any time; Mosaik App Premium included."));
-        }
-        // An offer running (the licence server's MCP_PROMO): said as it is, only while it runs.
         let plans = text(&runner.tool("plan", json!({ "action": "plans" })));
+        let mut listed = false;
+        for p in plans["plans"].as_array().into_iter().flatten() {
+            let (Some(id), Some(amount), Some(currency)) = (p["id"].as_str(), p["amount"].as_i64(), p["currency"].as_str()) else { continue };
+            if !billing::MCP_PLANS.contains(&id) || amount <= 0 || currency.is_empty() { continue; }
+            let tier = if id.starts_with("mcp_agent_") { "MCP Agent" } else { "MCP Pro" };
+            let interval = if id.ends_with("_yearly") { "year" } else { "month" };
+            let locale = i18n::lang();
+            let price = i18n::money(locale, amount, currency);
+            let per = i18n::per(locale, interval, 1);
+            let days = p["trialDays"].as_i64().unwrap_or(0);
+            let trial = if now == "Free" && days > 0 {
+                i18n::trf(locale, " ({} days free first)", &[&days.to_string()])
+            } else { String::new() };
+            println!("  {tier:<10} {price}{per}{trial}");
+            listed = true;
+        }
+        if !listed {
+            println!("{}", i18n::t("Live prices are unavailable. Stripe shows the final price before you confirm."));
+        }
+        println!("{}", i18n::t("Mosaik App Premium is included with both paid MCP plans."));
         if let Some(o) = account::offer_line_in(&plans, i18n::lang()) {
             println!("\n  \x1b[1m{}\x1b[0m {o}.", i18n::t("Offer:"));
         }
-        let a = rest.iter().map(|x| x.to_lowercase()).collect::<Vec<_>>();
-        // Only the words it knows: anything else is said, never taken for a plan.
-        if let Some(bad) = a.iter().find(|x| !matches!(x.as_str(), "pro" | "agent" | "mcp_pro" | "mcp_agent" | "monthly" | "month" | "yearly" | "year" | "annual")) {
-            fatal(&i18n::tf("Unknown choice {}: mosaik-mcp upgrade [pro|agent] [monthly|yearly]", &[bad]));
-        }
-        let tier = if a.iter().any(|x| x.ends_with("agent")) {
-            "agent".to_string()
-        } else if a.iter().any(|x| x.ends_with("pro")) {
-            "pro".to_string()
+        let tier = if let Some(t) = asked_tier {
+            t.to_string()
         } else {
             match prompt(&format!("\n{}", i18n::t("Which plan? [1] MCP Pro  [2] MCP Agent  (Enter: 1, q: quit)")), "1").as_str() {
                 "2" | "agent" => "agent".into(),
@@ -621,10 +652,8 @@ fn upgrade(dir: PathBuf, rest: &[String]) -> i32 {
                 _ => "pro".into(),
             }
         };
-        let period = if a.iter().any(|x| matches!(x.as_str(), "yearly" | "year" | "annual")) {
-            "yearly".to_string()
-        } else if a.iter().any(|x| matches!(x.as_str(), "monthly" | "month")) {
-            "monthly".to_string()
+        let period = if let Some(x) = asked_period {
+            x.to_string()
         } else {
             // y, or the language's own letter (a: annuel, anual, annuale; j: jährlich).
             match prompt(i18n::t("Monthly or yearly? [m/y] (Enter: m)"), "m").chars().next() {

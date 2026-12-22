@@ -70,7 +70,7 @@ impl Native {
                 (path, self.http.post(format!("{}{path}", super::API)).header("X-IG-Nav-Chain", NAV_CHAIN).form(&form))
             }
             MediaKind::Video => {
-                let (w, h, secs) = mp4_info(&data).unwrap_or((720, 1280, 1.0));
+                let (w, h, secs) = mp4_info(&data).ok_or_else(|| err("This video can't be read"))?;
                 let up = Upload::video(now, data.len(), &random_hex(16), &random_digits(12));
                 let media_id = self.rupload(&s, &up, &data).await?;
                 let body = video_body(&self.device, &self.hardware, &s.user_id, tid, &media_id, &up.upload_id, (w, h, secs), &token, now / 1000);
@@ -411,7 +411,7 @@ fn children(b: &[u8]) -> Vec<(&[u8], &[u8])> {
         let size = be(b, i, 4).unwrap_or(0) as usize;
         let (head, size) = match size {
             1 => match be(b, i + 8, 8) {
-                Some(s) => (16, s as usize),
+                Some(s) => (16, usize::try_from(s).unwrap_or(usize::MAX)),
                 None => break,
             },
             0 => (8, b.len() - i),

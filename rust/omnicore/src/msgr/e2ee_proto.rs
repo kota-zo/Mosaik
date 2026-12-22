@@ -570,7 +570,7 @@ pub enum Consumer {
     /// A text with a link preview.
     ExtendedText { text: MessageText, url: String, title: String, description: String },
     Media { kind: MediaKind, media: Media, caption: Option<MessageText>, file_name: Option<String>, view_once: bool },
-    Location { lat: f64, lng: f64, name: String, address: String, live: bool },
+    Location { point: Option<(f64, f64)>, name: String, address: String, live: bool },
     Contact { display_name: String },
     Reaction { key: MessageKey, text: String, timestamp_ms: i64 },
     Edit { key: MessageKey, text: MessageText, timestamp_ms: i64 },
@@ -746,13 +746,13 @@ fn media_of(buf: &[u8], kind: MediaKind, media_field: u32, caption_field: Option
 }
 
 fn decode_location(buf: &[u8], live: bool) -> Res<Consumer> {
-    let (mut lat, mut lng, mut name, mut address) = (0.0, 0.0, String::new(), String::new());
+    let (mut lat, mut lng, mut name, mut address) = (None, None, String::new(), String::new());
     each(buf, |n, v| {
         match n {
             1 => each(v.bytes(), |n, v| {
                 match n {
-                    1 => lat = v.f64(),
-                    2 => lng = v.f64(),
+                    1 => lat = Some(v.f64()),
+                    2 => lng = Some(v.f64()),
                     3 => name = v.string(),
                     _ => {}
                 }
@@ -763,7 +763,9 @@ fn decode_location(buf: &[u8], live: bool) -> Res<Consumer> {
         }
         Ok(())
     })?;
-    Ok(Consumer::Location { lat, lng, name, address, live })
+    // Both given and on the map, else the point isn't known.
+    let point = lat.zip(lng).filter(|(a, b): &(f64, f64)| a.abs() <= 90.0 && b.abs() <= 180.0);
+    Ok(Consumer::Location { point, name, address, live })
 }
 
 fn decode_content(field: u32, buf: &[u8]) -> Res<Consumer> {
@@ -912,6 +914,29 @@ pub fn build_application(consumer: &Consumer, quoted: Option<Quoted>) -> (Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_without_its_point_is_not_at_zero_zero() {
+        let f64s = |fields: &[(u8, f64)]| -> Vec<u8> {
+            let mut inner = Vec::new();
+            for (n, v) in fields {
+                inner.push(n << 3 | 1);
+                inner.extend_from_slice(&v.to_le_bytes());
+            }
+            let mut out = vec![1 << 3 | 2, inner.len() as u8];
+            out.extend(inner);
+            out
+        };
+        let point = |b: &[u8]| match decode_location(b, false).unwrap() {
+            Consumer::Location { point, .. } => point,
+            _ => panic!(),
+        };
+        assert_eq!(point(&f64s(&[(1, 0.0), (2, 0.0)])), Some((0.0, 0.0)));
+        assert_eq!(point(&f64s(&[(1, 46.5), (2, 6.6)])), Some((46.5, 6.6)));
+        assert_eq!(point(&f64s(&[(1, 46.5)])), None);
+        assert_eq!(point(&f64s(&[(1, 460.5), (2, 6.6)])), None);
+        assert_eq!(point(&[]), None);
+    }
 
     fn wrap(consumer: &Consumer) -> Vec<u8> {
         let (app, _) = build_application(consumer, Some(Quoted { stanza_id: "Q1".into(), ..Default::default() }));

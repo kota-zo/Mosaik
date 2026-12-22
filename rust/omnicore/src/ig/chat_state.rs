@@ -40,19 +40,13 @@ pub(super) fn list_state(thread: &Value, muted_here: bool) -> NetChatState {
     }
 }
 
-/// The sync socket's deltas of sound and pin: (thread_fbid, muted now?, pinned?).
+/// The sync socket's deltas of sound and pin: (thread_fbid, muted now?, pinned?), in a list
+/// of payloads or alone (read_sync.rs reads the same envelope).
 pub(super) fn state_deltas(text: &str) -> Vec<(String, Option<bool>, Option<bool>)> {
-    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| p.pointer("/data/slide_delta_processor").and_then(Value::as_array))
-        .flatten()
+    super::read_sync::delta_items(text)
+        .iter()
         .filter_map(|d| {
-            let thread = match d.get("thread_fbid")? {
-                Value::String(s) => s.clone(),
-                n => n.to_string(),
-            };
+            let thread = super::read_sync::delta_id(d.get("thread_fbid"))?;
             match d.get("__typename").and_then(Value::as_str)? {
                 "SlideUQPPChangeMuteSettings" => Some((thread, d.get("is_muted_now").and_then(Value::as_bool), None)),
                 "SlideUQPPPinnedThread" => Some((thread, None, d.get("is_pinned").and_then(Value::as_bool))),
@@ -143,6 +137,14 @@ mod tests {
         assert_eq!(state_deltas(text), vec![("1477224631188657".to_string(), Some(false), None)]);
         let text = r#"[{"data":{"slide_delta_processor":[{"__typename":"SlideUQPPPinnedThread","uq_seq_id":"12108","thread_fbid":"1477224631188657","is_pinned":true},{"__typename":"SlideUQPPNewMessage","thread_fbid":"2"}]}}]"#;
         assert_eq!(state_deltas(text), vec![("1477224631188657".to_string(), None, Some(true))]);
+        // One delta alone, its payload not in a list, or the delta not in a list.
+        let text = r#"{"data":{"slide_delta_processor":[{"__typename":"SlideUQPPPinnedThread","thread_fbid":"7","is_pinned":false}]}}"#;
+        assert_eq!(state_deltas(text), vec![("7".to_string(), None, Some(false))]);
+        let text = r#"[{"data":{"slide_delta_processor":{"__typename":"SlideUQPPChangeMuteSettings","thread_fbid":8,"is_muted_now":true}}}]"#;
+        assert_eq!(state_deltas(text), vec![("8".to_string(), Some(true), None)]);
+        // No thread: nothing (not a thread "null").
+        let text = r#"[{"data":{"slide_delta_processor":[{"__typename":"SlideUQPPPinnedThread","thread_fbid":null,"is_pinned":true}]}}]"#;
+        assert!(state_deltas(text).is_empty());
     }
 
     #[test]

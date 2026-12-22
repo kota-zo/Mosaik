@@ -378,6 +378,12 @@ impl Native {
         self.authed_send(path, rb).await
     }
 
+    /// The name the realtime connection goes by: the device's, or the one of a login copied from
+    /// a paired device (engine_link_move.rs).
+    pub(crate) fn rt_phone(&self) -> String {
+        self.inbox.setting(&self.skey("native.rt_phone")).filter(|p| p.len() == 36).unwrap_or_else(|| self.device.phone_id.clone())
+    }
+
     /// The device's ID, the `_uuid` the app's forms carry.
     pub(crate) fn device_uuid(&self) -> String {
         self.device.device_id.clone()
@@ -459,7 +465,7 @@ impl Native {
 
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let api_status = v.get("status").and_then(|x| x.as_str());
-        if status.is_success() && api_status.is_none_or(|x| x == "ok") && !v.is_null() {
+        if status.is_success() && api_status.is_none_or(|x| x == "ok") && v.is_object() {
             return Ok(v);
         }
         // The status goes with the message: a refused session (401/403) is told apart by it.

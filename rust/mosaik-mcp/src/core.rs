@@ -256,6 +256,20 @@ pub fn open(dir: PathBuf) -> Result<Core, String> {
     Ok(Core { engine, feed, calls, dir, sends, keyring_note, events, raw: Mutex::new(Some(raw_rx)) })
 }
 
+/// An engine on an empty folder for the tests: no keyring touched, no account.
+#[cfg(test)]
+pub fn open_test(name: &str) -> Core {
+    let dir = std::env::temp_dir().join(format!("mosaik-core-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (feed, calls) = (Arc::new(Feed::default()), Arc::new(CallBoard::default()));
+    let (raw_tx, raw_rx) = std::sync::mpsc::channel();
+    let engine = Engine::open(dir.to_string_lossy().to_string(), Arc::new(Listener { feed: feed.clone(), calls: calls.clone(), raw: raw_tx })).unwrap();
+    let sends = crate::guard::Sends::load(&dir);
+    let events = Arc::new(crate::events::Journal::open(&dir));
+    Core { engine, feed, calls, dir, sends, keyring_note: None, events, raw: Mutex::new(Some(raw_rx)) }
+}
+
 /// The key (64 hex digits) from the keyring, made the first time.
 fn vault_key() -> Result<String, String> {
     // Servers without a keyring (headless, containers) and tests.

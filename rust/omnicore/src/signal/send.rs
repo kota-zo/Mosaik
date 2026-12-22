@@ -63,8 +63,23 @@ pub fn target(portal: &str) -> Target {
     if portal.starts_with("group:") { Target::Group(portal.to_string()) } else { Target::Person(portal.to_string()) }
 }
 
+/// The time, never the same twice: Signal names a message by its author and time, so two sent
+/// in one millisecond would share their ID (and their receipts).
 pub fn now() -> u64 {
-    crate::inbox::now_ms() as u64
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let clock = crate::inbox::now_ms() as u64;
+    let mut given = clock;
+    let _ = LAST.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |last| {
+        given = next_time(last, clock);
+        Some(given)
+    });
+    given
+}
+
+/// The time after `last`: the clock's, or just past `last` in the same instant (a clock set
+/// back by more than a second is followed).
+fn next_time(last: u64, clock: u64) -> u64 {
+    if clock > last || last - clock > 1_000 { clock } else { last + 1 }
 }
 
 impl Signal {
@@ -515,6 +530,16 @@ pub fn split_id(id: &str) -> Option<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_two_messages_share_their_time() {
+        assert_eq!(next_time(0, 5_000), 5_000);
+        assert_eq!(next_time(5_000, 5_000), 5_001);
+        assert_eq!(next_time(5_001, 5_000), 5_002);
+        assert_eq!(next_time(900_000, 5_000), 5_000, "the clock was set back");
+        let a: Vec<u64> = (0..50).map(|_| now()).collect();
+        assert!(a.windows(2).all(|w| w[0] < w[1]));
+    }
 
     #[test]
     fn bundles_and_ids() {

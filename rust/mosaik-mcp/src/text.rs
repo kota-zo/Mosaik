@@ -69,6 +69,8 @@ pub fn chat(r: &Value) -> Value {
         "muted": r["muted"], "pinned": r["pinned"], "archived": r["archived"],
         "request": r["request"],
         "server": r.get("server").or(r.get("community")),
+        // Slack: what slack_channels, slack_join_channel and slack_create_channel take.
+        "workspace": if r["network"] == "slack" { r.get("community_id").cloned().unwrap_or_default() } else { Value::Null },
     })
 }
 
@@ -235,6 +237,14 @@ mod tests {
         assert_eq!(super::time(0), "");
         assert_eq!(super::time(1_796_757_436_000), "2026-12-08 19:17 UTC");
         assert_eq!(super::time(951_782_400_000), "2000-02-29 00:00 UTC");
+    }
+
+    #[test]
+    fn slack_chats_say_their_workspace() {
+        let r = json!({ "id": "!a", "name": "general", "network": "slack", "server": "Acme", "community_id": "slack:T1" });
+        assert_eq!(super::chat(&r)["workspace"], "slack:T1");
+        let r = json!({ "id": "!b", "name": "general", "network": "discord", "server": "Guild", "community_id": "discord:9" });
+        assert!(super::chat(&r)["workspace"].is_null());
     }
 
     #[test]

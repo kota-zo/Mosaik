@@ -318,6 +318,10 @@ impl Reader<'_> {
     }
 
     fn read_value(&mut self, t: u8, depth: usize) -> Result<Value, String> {
+        // Lists and maps nest too, not only structs.
+        if depth > MAX_DEPTH {
+            return Err("nested too deep".into());
+        }
         Ok(match t {
             // A boolean element of a collection is one byte.
             T_TRUE | T_FALSE => Value::Bool(self.byte()? == T_TRUE),

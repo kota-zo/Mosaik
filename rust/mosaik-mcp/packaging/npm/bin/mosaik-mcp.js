@@ -94,7 +94,20 @@ function newer(a, b) {
   if (x[3] === y[3]) return false;
   if (!x[3]) return true;
   if (!y[3]) return false;
-  return x[3] > y[3];
+  // SemVer pre-releases: dot-separated, numbers compared as numbers (rc.10 after rc.9) and
+  // before words, more fields after fewer.
+  const ids = (p) => p.replace(/^-/, "").split("+")[0].split(".");
+  const [p, q] = [ids(x[3]), ids(y[3])];
+  for (let i = 0; i < Math.max(p.length, q.length); i++) {
+    if (p[i] === undefined) return false;
+    if (q[i] === undefined) return true;
+    if (p[i] === q[i]) continue;
+    const [n, m] = [/^\d+$/.test(p[i]), /^\d+$/.test(q[i])];
+    if (n && m) return Number(p[i]) > Number(q[i]);
+    if (n !== m) return m;
+    return p[i] > q[i];
+  }
+  return false;
 }
 
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
@@ -150,8 +163,17 @@ binary().then(
       process.stderr.write(`mosaik-mcp: couldn't start ${file}: ${e.message}\n`);
       process.exit(1);
     });
-    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => child.kill(sig));
-    child.on("exit", (code, signal) => (signal ? process.kill(process.pid, signal) : process.exit(code ?? 1)));
+    const handlers = new Map();
+    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      const forward = () => child.kill(sig);
+      handlers.set(sig, forward);
+      process.on(sig, forward);
+    }
+    child.on("exit", (code, signal) => {
+      for (const [sig, forward] of handlers) process.removeListener(sig, forward);
+      if (signal) process.kill(process.pid, signal);
+      else process.exit(code ?? 1);
+    });
   },
   (e) => {
     process.stderr.write(`mosaik-mcp: ${e.message}\n`);

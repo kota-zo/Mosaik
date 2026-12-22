@@ -6,6 +6,7 @@
 //! length-prefixed 7-part info + AES-128-GCM key unwrap and content decryption), and requests
 //! re-encryption (`AddEelReEncryptionInit`) for messages sent before registration.
 
+use super::kraken::GroupKeys;
 use super::wire::{Fields, Value, WireResult, bytes, only, packet, put_bytes, put_id, put_num};
 use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
@@ -19,7 +20,9 @@ use p256::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 /// Static 32-byte HKDF salt of Snapchat Web's `EelEncryptionStrategy`.
 const EEL_SALT: [u8; 32] = [
@@ -76,20 +79,27 @@ struct StoredIdentity {
     version: u64,
     #[serde(default)]
     registered_at_ms: i64,
+    /// Each group's current epoch: group ID (base64), number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    group_epochs: Vec<(String, u32)>,
+    /// The epochs' keys: group ID, number, key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    group_keys: Vec<(String, u32, String)>,
 }
 
 #[derive(Clone)]
 pub(crate) struct FideliusIdentity {
-    secret: SecretKey,
+    pub(super) secret: SecretKey,
     pub_uncompressed: Vec<u8>,
-    #[allow(dead_code)]
-    pub_compressed: Vec<u8>,
+    pub(super) pub_compressed: Vec<u8>,
     rwk: Vec<u8>,
     key_pair_id: Vec<u8>,
     key_id_compressed: [u8; 5],
     key_id_uncompressed: [u8; 5],
     version: u64,
     pub(crate) registered_at_ms: i64,
+    /// What this device was given to read group chats, the same for every copy of the identity.
+    pub(super) groups: Arc<Mutex<GroupKeys>>,
 }
 
 impl FideliusIdentity {
@@ -129,6 +139,7 @@ impl FideliusIdentity {
             key_id_uncompressed,
             version,
             registered_at_ms,
+            groups: Default::default(),
         })
     }
 
@@ -168,15 +179,28 @@ impl FideliusIdentity {
         let st = serde_json::from_slice::<StoredIdentity>(raw).ok()?;
         let (sec_bytes, rwk) = (B64.decode(&st.secret_b64).ok()?, B64.decode(&st.rwk_b64).ok()?);
         let secret = SecretKey::from_slice(&sec_bytes).ok()?;
-        Self::from_parts(secret, rwk, st.version.max(9), st.registered_at_ms).ok()
+        let id = Self::from_parts(secret, rwk, st.version.max(9), st.registered_at_ms).ok()?;
+        let bytes16 = |b64: &str| -> Option<[u8; 16]> { B64.decode(b64).ok()?.try_into().ok() };
+        *id.groups.lock().unwrap() = GroupKeys {
+            current: st.group_epochs.iter().filter_map(|(g, n)| Some((bytes16(g)?, *n))).collect(),
+            keys: st
+                .group_keys
+                .iter()
+                .filter_map(|(g, n, key)| Some(((bytes16(g)?, *n), bytes16(key)?)))
+                .collect(),
+        };
+        Some(id)
     }
 
     pub(crate) fn save(&self, path: &Path) -> std::io::Result<()> {
+        let groups = self.groups.lock().unwrap().clone();
         let stored = StoredIdentity {
             secret_b64: B64.encode(self.secret.to_bytes()),
             rwk_b64: B64.encode(&self.rwk),
             version: self.version,
             registered_at_ms: self.registered_at_ms,
+            group_epochs: groups.current.iter().map(|(g, n)| (B64.encode(g), *n)).collect(),
+            group_keys: groups.keys.iter().map(|((g, n), key)| (B64.encode(g), *n, B64.encode(key))).collect(),
         };
         // Sealed with the device's data key, if any (at_rest.rs).
         crate::at_rest::write_file(path, &serde_json::to_vec(&stored)?)
@@ -189,6 +213,14 @@ impl FideliusIdentity {
 
     pub(crate) fn matches_key_id(&self, kid: &[u8]) -> bool {
         kid == self.key_id_uncompressed || kid == self.key_id_compressed
+    }
+
+    /// The secret shared with another device's key, then both public keys (theirs, ours) in full.
+    pub(super) fn shared_with(&self, theirs: &[u8]) -> Option<([u8; 32], Vec<u8>, Vec<u8>)> {
+        let theirs = PublicKey::from_sec1_bytes(theirs).ok()?;
+        let shared = diffie_hellman(self.secret.to_nonzero_scalar(), theirs.as_affine());
+        let theirs = theirs.to_encoded_point(false).as_bytes().to_vec();
+        Some(((*shared.raw_secret_bytes()).into(), theirs, self.pub_uncompressed.clone()))
     }
 
     /// Builds `FideliusIdentityService/InitializeWebKey` gRPC-Web request.
@@ -219,6 +251,19 @@ impl FideliusIdentity {
         recipient_uid: &[u8],
         ciphertext: &[u8],
     ) -> Result<Vec<u8>, EelMiss> {
+        self.open_eel(eel_params, destination, sender_uid, recipient_uid, ciphertext).map(|(plain, _)| plain)
+    }
+
+    /// [Self::decrypt_eel], with the message's own key: saving the message in the chat gives it
+    /// to Snapchat (see `chat_text::save_encryption`).
+    pub(crate) fn open_eel(
+        &self,
+        eel_params: &[u8],
+        destination: &[u8],
+        sender_uid: &[u8],
+        recipient_uid: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), EelMiss> {
         use EelMiss::Malformed;
         if ciphertext.len() < 16 || recipient_uid.len() != 16 {
             return Err(Malformed);
@@ -309,7 +354,7 @@ impl FideliusIdentity {
                 continue;
             }
             matched += 1;
-            if let Some(plain) = self.unwrap_and_decrypt(
+            if let Some((plain, cek)) = self.unwrap_and_decrypt(
                 c.enc_uid,
                 c.enc_pub,
                 c.enc_ver,
@@ -329,7 +374,7 @@ impl FideliusIdentity {
                         c.is_override,
                     );
                 }
-                return Ok(plain);
+                return Ok((plain, cek));
             }
         }
 
@@ -359,7 +404,7 @@ impl FideliusIdentity {
         cek_iv: &[u8; 12],
         cek_ct: &[u8],
         ciphertext: &[u8],
-    ) -> Option<Vec<u8>> {
+    ) -> Option<(Vec<u8>, Vec<u8>)> {
         if enc_uid.len() != 16 || rec_uid.len() != 16 || enc_ver == 0 || rec_ver == 0 || cek_ct.len() < 32 {
             return None;
         }
@@ -383,7 +428,195 @@ impl FideliusIdentity {
         let wk_cipher = Aes128Gcm::new_from_slice(&wk).ok()?;
         let cek = wk_cipher.decrypt((&wk_iv).into(), cek_ct).ok()?;
         let cek_cipher = Aes128Gcm::new_from_slice(&cek).ok()?;
-        cek_cipher.decrypt(cek_iv.into(), ciphertext).ok()
+        let plain = cek_cipher.decrypt(cek_iv.into(), ciphertext).ok()?;
+        Some((plain, cek))
+    }
+}
+
+/// A device of an account that reads messages encrypted for devices: its public key (65 bytes,
+/// uncompressed), checked when it is read, and the version of its key.
+#[derive(Clone)]
+pub(crate) struct DeviceKey {
+    public: PublicKey,
+    uncompressed: Vec<u8>,
+    version: u32,
+}
+
+impl DeviceKey {
+    pub(super) fn key_id(&self) -> [u8; 5] {
+        let mut id = [0u8; 5];
+        id.copy_from_slice(&Sha256::digest(&self.uncompressed)[..5]);
+        id
+    }
+}
+
+/// The devices of each friend, and of the account itself (Snapchat lists it among them).
+/// `None`: one of the person's keys can't be used, so nothing is encrypted for them, since that
+/// device could not open it.
+pub(crate) type FriendKeys = HashMap<[u8; 16], Option<Vec<DeviceKey>>>;
+
+/// `AtlasGw/SyncFriendData` for the whole list, as Snapchat Web asks for it at each start.
+pub(crate) fn friend_keys_request() -> WireResult<Vec<u8>> {
+    let mut body = Vec::new();
+    put_bytes(&mut body, 5, &[]); // outgoingSyncRequest, without a token of an earlier answer
+    packet(body)
+}
+
+/// The friends' keys in the answer: `1: {2: [{1: user id, 15: [{1: public key, 2: version}]}]}`.
+pub(crate) fn friend_keys(grpc_web: &[u8]) -> WireResult<FriendKeys> {
+    let list = bytes(super::wire::unary(grpc_web)?, 1)?.ok_or("missing Snapchat friend list")?;
+    let mut out = FriendKeys::new();
+    for field in Fields::new(list) {
+        let (2, Value::Bytes(friend)) = field? else { continue };
+        let (mut id, mut devices) = (None, Some(Vec::new()));
+        for item in Fields::new(friend) {
+            match item? {
+                (1, Value::Bytes(halves)) => id = user_id(halves),
+                (15, Value::Bytes(device)) => {
+                    devices = match (devices, device_key(device)) {
+                        (Some(mut all), Some(key)) => {
+                            all.push(key);
+                            Some(all)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(id) = id {
+            out.insert(id, devices);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the account's devices still include this key; `None` when the list doesn't say.
+/// Several sessions keep a key each: another one's registration doesn't take ours away.
+pub(crate) fn has_key(keys: &FriendKeys, me: &[u8; 16], id: &FideliusIdentity) -> Option<bool> {
+    let devices = keys.get(me)?.as_ref().filter(|d| !d.is_empty())?;
+    Some(devices.iter().any(|d| d.uncompressed == id.pub_uncompressed))
+}
+
+/// A user ID given as its two halves, `{1: fixed64, 2: fixed64}`.
+pub(super) fn user_id(halves: &[u8]) -> Option<[u8; 16]> {
+    let half = |n| match only(halves, n) {
+        Ok(Some(Value::Fixed(b))) => <[u8; 8]>::try_from(b).ok().map(|b| u64::from_le_bytes(b).to_be_bytes()),
+        _ => None,
+    };
+    let mut id = [0u8; 16];
+    id[..8].copy_from_slice(&half(1)?);
+    id[8..].copy_from_slice(&half(2)?);
+    Some(id)
+}
+
+/// Only the keys this encryption was seen with: an uncompressed P-256 point, version 10.
+fn device_key(device: &[u8]) -> Option<DeviceKey> {
+    let uncompressed = bytes(device, 1).ok()??;
+    let Some(Value::Varint(KEY_VERSION)) = only(device, 2).ok()? else { return None };
+    if uncompressed.len() != 65 {
+        return None;
+    }
+    let public = PublicKey::from_sec1_bytes(uncompressed).ok()?;
+    Some(DeviceKey { public, uncompressed: uncompressed.to_vec(), version: KEY_VERSION as u32 })
+}
+
+/// Who a message of a one-to-one chat is encrypted for: every device of the other person, then
+/// every device of the account, this one included.
+pub(crate) struct Recipients {
+    from: FideliusIdentity,
+    me: [u8; 16],
+    devices: Vec<([u8; 16], DeviceKey)>,
+}
+
+/// What the message says once encrypted.
+pub(crate) struct Sealed {
+    /// `EnvelopeEncryption` (envelope field 3).
+    pub encryption: Vec<u8>,
+    /// The destination's field 99: the message's key, wrapped for each device.
+    pub keys: Vec<u8>,
+    pub contents: Vec<u8>,
+}
+
+/// What a message is encrypted for.
+pub(crate) trait Seal: Send + Sync {
+    fn seal(&self, contents: &[u8]) -> WireResult<Sealed>;
+}
+
+impl Sealed {
+    /// Contents sent in clear.
+    pub(crate) fn clear(contents: Vec<u8>) -> Self {
+        Self { encryption: vec![0x0a, 0], keys: vec![0x1a, 0], contents } // {1: {}} and {3: {}}
+    }
+}
+
+impl Recipients {
+    /// Fails, for a reason fit for a log, unless every device of both people can open it.
+    pub(crate) fn new(from: FideliusIdentity, me: [u8; 16], peer: [u8; 16], keys: &FriendKeys) -> Result<Self, &'static str> {
+        let of = |who: &[u8; 16], none: &'static str| match keys.get(who) {
+            Some(Some(devices)) if !devices.is_empty() => Ok(devices.clone()),
+            Some(None) => Err("a device's key can't be used"),
+            _ => Err(none),
+        };
+        if me == peer {
+            return Err("a chat with oneself");
+        }
+        if from.version != KEY_VERSION {
+            return Err("this device's key is of another version");
+        }
+        let theirs = of(&peer, "no key for the other person")?;
+        let ours = of(&me, "no key for our own devices")?;
+        if !ours.iter().any(|d| d.uncompressed == from.pub_uncompressed) {
+            return Err("this device's key isn't the one Snapchat has");
+        }
+        let devices = theirs.into_iter().map(|d| (peer, d)).chain(ours.into_iter().map(|d| (me, d))).collect();
+        Ok(Self { from, me, devices })
+    }
+}
+
+impl Seal for Recipients {
+    /// Encrypts the contents under a key of their own, wrapped for each device: what
+    /// [FideliusIdentity::open_eel] opens.
+    fn seal(&self, contents: &[u8]) -> WireResult<Sealed> {
+        const FAILED: &str = "Snapchat message encryption failed";
+        let (mut key, mut iv, mut nonce) = ([0u8; 16], [0u8; 12], [0u8; 16]);
+        for part in [&mut key[..], &mut iv[..], &mut nonce[..]] {
+            getrandom::getrandom(part).map_err(|_| FAILED)?;
+        }
+        let sealed = Aes128Gcm::new_from_slice(&key).map_err(|_| FAILED)?.encrypt((&iv).into(), contents).map_err(|_| FAILED)?;
+
+        let mut eel = Vec::new();
+        put_bytes(&mut eel, 1, &iv);
+        put_bytes(&mut eel, 2, &nonce);
+        put_bytes(&mut eel, 3, &self.from.pub_compressed);
+        put_num(&mut eel, 4, self.from.version);
+        let mut encryption = Vec::new();
+        put_bytes(&mut encryption, 5, &eel);
+
+        let mut wrapped = Vec::new();
+        for (owner, device) in &self.devices {
+            let shared = diffie_hellman(self.from.secret.to_nonzero_scalar(), device.public.as_affine());
+            let (wk, wk_iv) = eel_derive_wrapping_key_and_iv(
+                shared.raw_secret_bytes().as_slice(),
+                &self.me,
+                owner,
+                &self.from.pub_uncompressed,
+                self.from.version as u32,
+                &device.uncompressed,
+                device.version,
+                &nonce,
+            )
+            .ok_or(FAILED)?;
+            let for_device = Aes128Gcm::new_from_slice(&wk).map_err(|_| FAILED)?.encrypt((&wk_iv).into(), &key[..]).map_err(|_| FAILED)?;
+            let mut entry = Vec::new();
+            put_bytes(&mut entry, 1, &device.key_id());
+            put_num(&mut entry, 2, u64::from(device.version));
+            put_bytes(&mut entry, 3, &for_device);
+            put_bytes(&mut wrapped, 1, &entry);
+        }
+        let mut keys = Vec::new();
+        put_bytes(&mut keys, 5, &wrapped);
+        Ok(Sealed { encryption, keys, contents: sealed })
     }
 }
 
@@ -616,6 +849,16 @@ mod tests {
             .decrypt_eel(&eel, &dest, &sender_uid, &recipient_uid, &content_ct)
             .expect("must decrypt direct EEL");
         assert_eq!(dec, plaintext);
+        // Saved in the chat, it is kept under its own key: `6: {1: IV, 2: key}`.
+        let mut mode = Vec::new();
+        put_bytes(&mut mode, 5, &eel);
+        let mut envelope = Vec::new();
+        put_bytes(&mut envelope, 3, &mode);
+        put_bytes(&mut envelope, 4, &content_ct);
+        let saved = super::super::chat_text::save_encryption(&envelope, &dest, &sender_uid, &recipient_uid, Some(&recipient)).unwrap();
+        let shared_key = bytes(&saved, 6).unwrap().unwrap();
+        assert_eq!((bytes(shared_key, 1), bytes(shared_key, 2)), (Ok(Some(&cek_iv[..])), Ok(Some(&cek[..]))));
+        assert!(super::super::chat_text::save_encryption(&envelope, &dest, &sender_uid, &recipient_uid, Some(&phone)).is_err());
         // Wrong sender or recipient UID must fail authentication: a key for this device that
         // doesn't open the message, told apart from a message for another device's key.
         assert_eq!(recipient.decrypt_eel(&eel, &dest, &[0x99u8; 16], &recipient_uid, &content_ct), Err(EelMiss::OursNotOpened));
@@ -682,5 +925,141 @@ mod tests {
         assert!(matches!(only(c, 2).unwrap(), Some(Value::Varint(10880))));
         // 3930 = 0x0f5a -> varint: 0xda 0x1e
         assert_eq!(bytes(c, 3).unwrap().unwrap(), &[0xda, 0x1e]);
+    }
+
+    const ME: &str = "aabbccdd-0000-4000-8000-000000000001";
+    const ANA: &str = "aabbccdd-0000-4000-8000-000000000002";
+    const ROOM: &str = "11557799-abcd-43ff-a4ab-010203040506";
+    /// A Bolt object, as an upload answers it.
+    const FILE: &[u8] = b"\x12\x17\x12\x15abcdefghijklmnopqrstu";
+
+    fn raw(id: &str) -> [u8; 16] {
+        super::super::wire::raw_id(id).unwrap()
+    }
+
+    /// A friend as `SyncFriendData` lists them: their name (2), then their devices (15).
+    fn friend(id: &str, devices: &[(&[u8], u64)]) -> Vec<u8> {
+        let mut halves = Vec::new();
+        for (tag, half) in [(1u8, &raw(id)[..8]), (2, &raw(id)[8..])] {
+            halves.push(tag << 3 | 1); // fixed64
+            halves.extend(half.iter().rev());
+        }
+        let mut out = Vec::new();
+        put_bytes(&mut out, 1, &halves);
+        put_bytes(&mut out, 2, b"someone");
+        for (key, version) in devices {
+            let mut device = Vec::new();
+            put_bytes(&mut device, 1, key);
+            put_num(&mut device, 2, *version);
+            put_bytes(&mut out, 15, &device);
+        }
+        out
+    }
+
+    fn friends(list: &[Vec<u8>]) -> FriendKeys {
+        let mut all = Vec::new();
+        for f in list {
+            put_bytes(&mut all, 2, f);
+        }
+        let mut answer = Vec::new();
+        put_bytes(&mut answer, 1, &all);
+        let mut packet = packet(answer).unwrap();
+        packet.extend_from_slice(b"\x80\0\0\0\x10grpc-status: 0\r\n");
+        friend_keys(&packet).unwrap()
+    }
+
+    #[test]
+    fn a_sent_text_or_snap_opens_on_every_device_of_both_people() {
+        use super::super::{chat_text::decode_envelope_with_fidelius, send_ack::text_request, wire::ChatBody};
+        use super::super::upload::{MediaKind, media_message_request};
+        let [here, our_phone, ana_phone, ana_web, other] = [(); 5].map(|_| FideliusIdentity::generate().unwrap());
+        let keys = friends(&[
+            friend("aabbccdd-0000-4000-8000-000000000009", &[(&other.pub_uncompressed, 10)]),
+            friend(ME, &[(&our_phone.pub_uncompressed, 10), (&here.pub_uncompressed, 10)]),
+            friend(ANA, &[(&ana_phone.pub_uncompressed, 10), (&ana_web.pub_uncompressed, 10)]),
+        ]);
+        let to = Recipients::new(here.clone(), raw(ME), raw(ANA), &keys).ok().unwrap();
+        let photo = MediaKind::Snap { is_video: false, has_audio: false, duration_secs: 5, duration_ms: 0, width: 1, height: 1 };
+        let text = text_request(ME, ROOM, 42, "Bonjour", 7, [7; 16], Some(3), Some(&to)).unwrap();
+        let snap = media_message_request(ME, ROOM, 42, FILE, &[7; 32], &[9; 16], photo, 7, [7; 16], Some(&to)).unwrap();
+        for (request, is_text) in [(&text, true), (&snap, false)] {
+            let body = super::super::wire::frame(&mut request.as_slice()).unwrap().1;
+            let destination = bytes(body, 3).unwrap().unwrap();
+            let envelope = bytes(body, 4).unwrap().unwrap();
+            // The shape Snapchat Web sends: `5: {iv 12, nonce 16, compressed key 33, 10}`, then per
+            // device `{key id 5, 10, wrapped key 32}`, the other person's first.
+            let eel = bytes(bytes(envelope, 3).unwrap().unwrap(), 5).unwrap().unwrap();
+            assert_eq!([1, 2, 3].map(|n| bytes(eel, n).unwrap().unwrap().len()), [12, 16, 33]);
+            assert!(matches!(only(eel, 4), Ok(Some(Value::Varint(10)))));
+            let wrapped = bytes(bytes(destination, 99).unwrap().unwrap(), 5).unwrap().unwrap();
+            let entries: Vec<_> = Fields::new(wrapped)
+                .map(|f| match f.unwrap() {
+                    (1, Value::Bytes(d)) => parse_device_enc(d).unwrap(),
+                    _ => panic!("only devices"),
+                })
+                .collect();
+            let order = [&ana_phone, &ana_web, &our_phone, &here];
+            assert_eq!(entries.iter().map(|e| e.0).collect::<Vec<_>>(), order.map(|d| &d.primary_key_id()[..]));
+            assert!(entries.iter().all(|e| e.1 == 10 && e.2.len() == 32));
+            // Nothing readable is left in it, and each device opens it as it opens any other.
+            assert!(!request.windows(7).any(|w| w == b"Bonjour"));
+            for (device, owner) in order.into_iter().zip([ANA, ANA, ME, ME]) {
+                match decode_envelope_with_fidelius(envelope, destination, &raw(ME), &raw(owner), Some(device)).unwrap() {
+                    Some(ChatBody::Text(t)) => assert!(is_text && t == "Bonjour"),
+                    Some(ChatBody::Snap { viewable: true, .. }) => assert!(!is_text),
+                    _ => panic!("not opened"),
+                }
+            }
+            let contents = bytes(envelope, 4).unwrap().unwrap();
+            assert_eq!(other.decrypt_eel(eel, destination, &raw(ME), &raw(ANA), contents), Err(EelMiss::NotForUs));
+        }
+        // A key of its own for each message.
+        let again = to.seal(b"x").unwrap();
+        assert_ne!(again.encryption, to.seal(b"x").unwrap().encryption);
+        // A chat's photo stays in clear, saying nothing of encryption, and a voice note too.
+        let photo = MediaKind::ChatMedia { is_video: false, width: 1, height: 1, duration_ms: 0 };
+        for (kind, said) in [(photo, None), (MediaKind::VoiceNote { duration_ms: 1000 }, Some(&[0x1a, 0][..]))] {
+            let request = media_message_request(ME, ROOM, 42, FILE, &[7; 32], &[9; 16], kind, 7, [7; 16], Some(&to)).unwrap();
+            let body = super::super::wire::frame(&mut request.as_slice()).unwrap().1;
+            assert_eq!(bytes(bytes(body, 3).unwrap().unwrap(), 99).unwrap(), said);
+        }
+    }
+
+    #[test]
+    fn nothing_is_encrypted_unless_every_device_can_open_it() {
+        let [here, ana] = [(); 2].map(|_| FideliusIdentity::generate().unwrap());
+        let (ours, good): ((&[u8], u64), (&[u8], u64)) = ((&here.pub_uncompressed, 10), (&ana.pub_uncompressed, 10));
+        let to = |me: &[(&[u8], u64)], ana: &[(&[u8], u64)]| {
+            Recipients::new(here.clone(), raw(ME), raw(ANA), &friends(&[friend(ME, me), friend(ANA, ana)])).err()
+        };
+        assert_eq!(to(&[ours], &[good]), None);
+        // A device with a key that isn't one, is compressed, or is of another version.
+        let unusable = Some("a device's key can't be used");
+        assert_eq!(to(&[ours], &[good, (&[4; 65], 10)]), unusable);
+        assert_eq!(to(&[ours], &[good, (&ana.pub_compressed, 10)]), unusable);
+        assert_eq!(to(&[ours], &[good, (&ana.pub_uncompressed, 9)]), unusable);
+        assert_eq!(to(&[ours, (&[], 10)], &[good]), unusable);
+        // No device of theirs, someone who isn't a friend, no device of ours, another key than
+        // this device's, oneself.
+        assert_eq!(to(&[ours], &[]), Some("no key for the other person"));
+        let alone = friends(&[friend(ME, &[ours])]);
+        assert_eq!(Recipients::new(here.clone(), raw(ME), raw(ANA), &alone).err(), Some("no key for the other person"));
+        assert_eq!(to(&[], &[good]), Some("no key for our own devices"));
+        assert_eq!(to(&[good], &[good]), Some("this device's key isn't the one Snapchat has"));
+        assert_eq!(Recipients::new(here.clone(), raw(ME), raw(ME), &alone).err(), Some("a chat with oneself"));
+        assert_eq!(friend_keys_request().unwrap(), [0, 0, 0, 0, 2, 0x2a, 0]);
+    }
+
+    /// Seen in the captures: a session's key is added beside the others, which stay.
+    #[test]
+    fn our_key_counts_as_gone_only_when_the_accounts_devices_lack_it() {
+        let [here, other] = [(); 2].map(|_| FideliusIdentity::generate().unwrap());
+        let listed = |devices: &[(&[u8], u64)]| has_key(&friends(&[friend(ME, devices)]), &raw(ME), &here);
+        assert_eq!(listed(&[(&other.pub_uncompressed, 10), (&here.pub_uncompressed, 10)]), Some(true));
+        assert_eq!(listed(&[(&other.pub_uncompressed, 10)]), Some(false));
+        // No device at all, one that can't be read, or no entry for the account: not known.
+        assert_eq!(listed(&[]), None);
+        assert_eq!(listed(&[(&other.pub_uncompressed, 9)]), None);
+        assert_eq!(has_key(&friends(&[]), &raw(ME), &here), None);
     }
 }

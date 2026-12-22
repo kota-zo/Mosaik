@@ -162,12 +162,13 @@ pub(crate) fn parse_app_poll(read: &Value, poll_id: &str) -> Option<DmPoll> {
     let options: Vec<DmOption> = opts
         .iter()
         .map(|o| {
-            let voters: Vec<String> = o.get("voter_igids").and_then(Value::as_array).map(|l| l.iter().filter_map(id_str).collect()).unwrap_or_default();
+            // Left out is not "nobody": the voters stay unknown.
+            let voters = o.get("voter_igids").and_then(Value::as_array).map(|l| l.iter().filter_map(id_str).collect::<Vec<_>>());
             DmOption {
                 id: o.get("id").and_then(id_str),
                 text: o.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
-                count: Some(voters.len() as i64),
-                voters: Some(voters),
+                count: voters.as_ref().map(|v| v.len() as i64),
+                voters,
                 viewer_voted: o.get("is_voted").and_then(Value::as_bool).unwrap_or(false),
             }
         })
@@ -696,6 +697,10 @@ mod tests {
         assert_eq!(c[IG]["voters"], 6);
         assert_eq!(c[IG]["mine"], json!(["0"]));
         assert!(parse_app_poll(&json!({"options": [{"id": 1}]}), "9").is_none());
+        // An answer whose voters are left out has them unknown, not none.
+        let part = parse_app_poll(&json!({"options": [{"id": 1, "voter_igids": ["1"]}, {"id": 2}]}), "9").unwrap();
+        assert_eq!((part.options[1].count, part.options[1].voters.is_none()), (None, true));
+        assert!(dm_poll_content(&part, "1")[IG].get("voters").is_none());
         let who = option_voters(&json!({"voters": [{"pk": "7", "full_name": "", "username": "seven", "profile_pic_url": "https://x/p.jpg"}, {"username": "nopk"}]}));
         assert_eq!(who, vec![("7".to_string(), "seven".to_string(), "https://x/p.jpg".to_string())]);
     }

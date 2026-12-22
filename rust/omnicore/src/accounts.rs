@@ -193,6 +193,15 @@ impl<T: Account> Slots<T> {
         a
     }
 
+    /// Makes a slot's account again from its settings, just written from another device: what it
+    /// keeps from its making (its browser's connection, its saved session) is then the copy's.
+    pub fn remake(&self, n: u32) -> Option<T> {
+        let mut l = self.list.write().unwrap_or_else(|e| e.into_inner());
+        let a = l.iter_mut().find(|a| a.slot() == n)?;
+        *a = (self.make)(n);
+        Some(a.clone())
+    }
+
     /// Forgets a slot left without an account (slot 0 always stays).
     pub fn drop_unpaired(&self, n: u32) {
         if n == 0 {
@@ -237,6 +246,51 @@ mod tests {
         assert!(inbox.setting("msgr.cookies").is_none() && inbox.setting("msgr.peer.1").is_none());
         for k in ["msgr.calls", "msgr.older.!r:x", "msgr#12.cookies", "msgrx.cookies"] {
             assert!(inbox.setting(k).is_some(), "{k}");
+        }
+    }
+
+    #[derive(Clone)]
+    struct Fake(u32, bool);
+    impl Account for Fake {
+        fn slot(&self) -> u32 {
+            self.0
+        }
+        fn login_id(&self) -> Option<String> {
+            (self.1 && self.0 != u32::MAX).then(|| format!("acct{}", self.0))
+        }
+        fn is_paired(&self) -> bool {
+            self.1 && self.0 != u32::MAX
+        }
+    }
+
+    /// Two accounts, the second the default one: an account call naming none ("") reads and
+    /// acts as the same one, the default; only a chat of an older version (filed under none)
+    /// goes to the first.
+    #[test]
+    fn no_account_named_is_the_default_one_for_reads_and_actions() {
+        let inbox = Arc::new(Inbox::in_memory(Arc::new(Quiet)).unwrap());
+        inbox.set_setting("slots.fake", "0,1");
+        let slots = Slots::open("fake", inbox, |n| Fake(n, true));
+        slots.set_default("acct1");
+        assert_eq!(slots.of("").login_id().as_deref(), Some("acct1"));
+        assert_eq!(slots.known("").and_then(|a| a.login_id()).as_deref(), Some("acct1"));
+        assert_eq!(slots.of_room("").login_id().as_deref(), Some("acct0"));
+        // An account named but no longer here is never another one.
+        assert!(!slots.of("acct9").is_paired());
+    }
+
+    /// Instagram's account calls (likes, comments, follows, stories, notes, requests) resolve
+    /// their account as the reads beside them do: `of`, never `of_room` (which takes "" for
+    /// the first account, not the default one).
+    #[test]
+    fn instagram_account_calls_resolve_like_their_reads() {
+        for (name, src) in [
+            ("engine_ig.rs", include_str!("engine_ig.rs")),
+            ("engine_ig_social.rs", include_str!("engine_ig_social.rs")),
+            ("engine_ig_follow.rs", include_str!("engine_ig_follow.rs")),
+            ("engine_ig_unfollow.rs", include_str!("engine_ig_unfollow.rs")),
+        ] {
+            assert!(!src.contains(concat!("ig.of_", "room(")), "{name} resolves an account call as a chat's");
         }
     }
 

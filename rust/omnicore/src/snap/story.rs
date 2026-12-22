@@ -16,7 +16,7 @@ pub(super) const FEED_PATH: &str = "/df-mixer-prod/soma/batch_stories";
 pub(super) const VIEW_HISTORY_PATH: &str = "/readreceipt-server/viewhistory";
 pub(super) const READ_RECEIPTS_PATH: &str = "/readreceipt-indexer/batchuploadreadreceipts";
 
-const APP_VERSION: &str = "14.28.0";
+const APP_VERSION: &str = crate::client_id::SNAPCHAT_WEB_VERSION;
 // Request origins as the web client names them: the stories mixer wants "Snapchat Web", the
 // read-receipt services "Snapchat app".
 const ORIGIN_WEB: u64 = 19;
@@ -322,7 +322,7 @@ fn card_of(b: &[u8], mine: bool) -> Res<Option<StoryGroup>> {
         // The poster also comes inside each snap (its creator).
         owner = all(&c, 1)
             .filter_map(|s| fields(s).ok())
-            .find_map(|s| msg(&s, 8).and_then(|cr| fields(cr).ok()).map(|cr| text(&cr, 1)))
+            .find_map(|s| msg(&s, 8).and_then(|cr| fields(cr).ok()).map(|cr| text(&cr, 1)).filter(|id| is_uuid(id)))
             .unwrap_or_default();
     }
     let mut snaps = Vec::new();
@@ -358,8 +358,10 @@ pub(crate) fn decode_feed(body: &[u8]) -> Res<Vec<StoryGroup>> {
         };
         let Some(stream) = msg(&p, 3) else { continue };
         for card in all(&fields(stream)?, 3) {
-            if let Some(g) = card_of(card, mine)? {
-                out.push(g);
+            // A card that can't be read is left out alone.
+            match card_of(card, mine) {
+                Ok(g) => out.extend(g),
+                Err(e) => log::warn!("snapchat stories: a card can't be read: {e}"),
             }
         }
     }
@@ -447,7 +449,7 @@ pub(super) mod tests {
         assert_eq!(text(&client, 5), "fr-FR");
         assert_eq!(num(&client, 27), 1);
         let app = fields(msg(&client, 2).unwrap()).unwrap();
-        assert_eq!((text(&app, 1).as_str(), num(&app, 3), num(&app, 5)), ("14.28.0", 3, 1));
+        assert_eq!((text(&app, 1).as_str(), num(&app, 3), num(&app, 5)), (APP_VERSION, 3, 1));
         assert!(feed_request("not-a-uuid", "fr-FR", 0, "x").is_err());
     }
 

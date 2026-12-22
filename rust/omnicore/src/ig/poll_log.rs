@@ -64,9 +64,21 @@ const TAKEN_BACK: &[&str] = &[
     "cancelou", "desfez",
 ];
 
-/// Reads a poll line (None: not one of the three, shown as it is).
-pub(crate) fn line_of(words: &str) -> Option<Line> {
+/// Words of a poll made, in Instagram's languages: a line with one of them before its colon is
+/// a poll's question, even when the question itself has quotes.
+const MADE: &[&str] = &["créé", "created", "started", "erstellt", "gestartet", "creó", "creado", "creato", "criou", "criado"];
+
+/// Reads a poll line (None: not one of the three, shown as it is). `actor`: the name the line
+/// starts with, whose own words say nothing of what was done.
+pub(crate) fn line_by(words: &str, actor: &str) -> Option<Line> {
     let words = words.trim();
+    let words = words.strip_prefix(actor.trim()).filter(|w| !w.trim().is_empty()).unwrap_or(words).trim();
+    if let Some((before, _)) = words.split_once([':', '：'])
+        && !QUOTES.iter().any(|(open, _)| before.contains(*open))
+        && MADE.iter().any(|w| before.to_lowercase().contains(w))
+    {
+        return made(words);
+    }
     for &(open, close) in QUOTES {
         let Some(start) = words.find(open) else { continue };
         let after = start + open.len_utf8();
@@ -78,13 +90,26 @@ pub(crate) fn line_of(words: &str) -> Option<Line> {
         let before = words[..start].to_lowercase();
         return Some(if TAKEN_BACK.iter().any(|w| before.contains(w)) { Line::Unvote(answer.to_string()) } else { Line::Vote(answer.to_string()) });
     }
-    // No answer: a poll made, its question after the colon.
+    made(words)
+}
+
+/// A poll made: its question after the colon.
+fn made(words: &str) -> Option<Line> {
     let (_, question) = words.split_once(':').or_else(|| words.split_once('：'))?;
     let mut q = question.trim();
     for tail in ["+...", "+…", "+ ...", "+ …"] {
         q = q.strip_suffix(tail).unwrap_or(q).trim_end();
     }
     Some(Line::Made(q.to_string()))
+}
+
+/// The name a poll line starts with: its first words when they link to a person.
+fn actor_of(n: &Value) -> &str {
+    n.pointer("/content/text_fragments/0")
+        .filter(|f| f.pointer("/link_fragment/uri").and_then(Value::as_str).is_some_and(|u| u.starts_with("instagram://user")))
+        .and_then(|f| f["plaintext"].as_str())
+        .or_else(|| n.pointer("/sender/name").and_then(Value::as_str))
+        .unwrap_or("")
 }
 
 /// A poll line's words (its text fragments, else Instagram's short words for it).
@@ -220,7 +245,7 @@ impl Ig {
     /// Takes a poll line read for the first time; false when it isn't one (shown as it is).
     /// The page's poll lines are then given to their polls ([Ig::settle_polls]).
     pub(super) fn poll_line(&self, room: &str, id: &str, n: &Value, sender: &str, mine: bool, ts: i64) -> bool {
-        let Some(line) = line_of(&words_of(n)) else { return false };
+        let Some(line) = line_by(&words_of(n), actor_of(n)) else { return false };
         let who = if mine { ME.to_string() } else { Inbox::user_id(NET, sender) };
         // Whoever acted, named even when no longer in the group.
         if !mine && self.inbox.known_name(room, &who).is_none() {
@@ -267,7 +292,7 @@ impl Ig {
     /// covered the card's place, moved down to a vote, without its line; before
     /// [Ig::polls_made_outside]): the card is back, counted again by [Ig::settle_polls].
     pub(super) fn poll_card_again(&self, room: &str, id: &str, n: &Value, ts: i64) -> bool {
-        let Some(Line::Made(question)) = line_of(&words_of(n)) else { return false };
+        let Some(Line::Made(question)) = line_by(&words_of(n), actor_of(n)) else { return false };
         let Some(event) = self.inbox.event_of(room, id) else { return false };
         let db = self.inbox.db();
         let mut c = poll_content(&question, ts, &[], &[]);
@@ -484,6 +509,10 @@ struct VoteLine {
 mod tests {
     use super::*;
 
+    fn line_of(words: &str) -> Option<Line> {
+        line_by(words, "")
+    }
+
     #[test]
     fn poll_lines_are_read_in_any_language() {
         assert_eq!(line_of("lostinfarme a créé un sondage\u{a0}: Tu viens pour nouvelle ans? +..."), Some(Line::Made("Tu viens pour nouvelle ans?".into())));
@@ -494,6 +523,11 @@ mod tests {
         assert_eq!(line_of("bo removed their vote for \"Yes\" in the poll."), Some(Line::Unvote("Yes".into())));
         assert_eq!(line_of("bo hat für „Ja“ abgestimmt."), Some(Line::Vote("Ja".into())));
         assert_eq!(line_of("something else"), None);
+        // A question with quotes is a question, not a vote; a name's words are not the line's.
+        assert_eq!(line_of("Ana created a poll: Do we watch “Dune”?"), Some(Line::Made("Do we watch “Dune”?".into())));
+        assert_eq!(line_of("ana a créé un sondage\u{a0}: On regarde «\u{a0}Dune\u{a0}» ?"), Some(Line::Made("On regarde «\u{a0}Dune\u{a0}» ?".into())));
+        assert_eq!(line_by("Removed User voted for “Yes” in the poll.", "Removed User"), Some(Line::Vote("Yes".into())));
+        assert_eq!(line_of("bo voted for “Dune: Part Two” in the poll."), Some(Line::Vote("Dune: Part Two".into())));
     }
 
     struct Quiet;

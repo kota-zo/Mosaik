@@ -259,11 +259,13 @@ pub(crate) fn media_out(id: &str, v: &Value) -> Value {
 pub(crate) fn page_item(html: &str) -> R<Value> {
     let d = page_data(html, "__UNIVERSAL_DATA_FOR_REHYDRATION__").ok_or_else(|| EngineError::msg("TikTok's answer can't be read"))?;
     let scope = &d["__DEFAULT_SCOPE__"];
-    let detail = ["webapp.video-detail", "webapp.reflow.video.detail"].iter().map(|k| &scope[*k]).find(|v| v.is_object());
-    detail
+    // The first of the two that really holds the video (one can be there, empty).
+    ["webapp.video-detail", "webapp.reflow.video.detail"]
+        .iter()
+        .map(|k| &scope[*k])
         .filter(|d| n(d, "statusCode") == 0)
-        .and_then(|d| d.pointer("/itemInfo/itemStruct"))
-        .filter(|it| !s(it, "id").is_empty())
+        .filter_map(|d| d.pointer("/itemInfo/itemStruct"))
+        .find(|it| !s(it, "id").is_empty())
         .cloned()
         .ok_or_else(|| EngineError::msg("This video is no longer available."))
 }
@@ -439,7 +441,14 @@ impl Engine {
             };
             match listed {
                 Ok(v) if v.get("itemList").and_then(Value::as_array).is_some_and(|l| !l.is_empty()) => Ok(page_of(&v, "itemList", item_out, "cursor", "hasMore").to_string()),
-                Ok(_) if cursor != "0" => Ok(json!({ "posts": [], "next": "" }).to_string()),
+                // Further pages: an empty one keeps TikTok's cursor when it says there is more.
+                Ok(v) if cursor != "0" => {
+                    let mut p = page_of(&v, "itemList", item_out, "cursor", "hasMore");
+                    if p["next"].as_str() == Some(cursor.as_str()) {
+                        p["next"] = json!("");
+                    }
+                    Ok(p.to_string())
+                }
                 Err(e) if cursor != "0" => Err(e),
                 _ => {
                     if who.is_empty() {

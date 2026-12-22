@@ -83,9 +83,10 @@ Nothing connected yet (`get_status` says so): ask the user which network, then `
   (its result says `browser_open: true`). Tell them to sign in there as usual, then call
   `login_status`: it waits, and the window closes by itself. Ask for cookies only if no window
   could open (no browser or no display: the step then lists them).
-- **Snapchat, TikTok** (only with `--experimental`): the step lists the session cookies to copy from a browser where the user
-  is signed in to the network's web page (DevTools → Application → Cookies). Explain it simply;
-  the Mosaik app signs in to them more simply.
+- **Slack, Snapchat, TikTok, LinkedIn** are in beta: `get_status` lists them only when mosaik-mcp
+  was started with `--experimental`. A browser window opens as for Messenger. Slack also signs in by
+  e-mail (`method: "email"`: the address, the code Slack sends, then the two-factor code if asked);
+  Snapchat may ask the user to approve the sign-in in its app on their phone.
 - Accounts per network: Free 1, MCP Pro 3, MCP Agent unlimited.
 
 Ask the user for every value: never invent a phone number, code or password. Codes expire
@@ -144,15 +145,15 @@ Both paid plans: 7 days free once, Mosaik App Premium included. The 31 tools, pl
 <!-- /mcp-tools -->
 
 A result that used a trial ends with a short note of what is left. A tool outside the plan fails
-with `mcp_plan_required`, the plan it needs and, when one could be opened, a payment link
-(`checkout_url`). Then:
+with `mcp_plan_required` and tells you which plan it needs. It does not start or replace checkout.
 
-- tell the user plainly which plan it needs (MCP Pro or MCP Agent, 7 days free);
-- give them the link **for them to open** (never pay for them), or get one with the `plan` tool
-  (`{action: "buy", plan}`; `{action: "plans"}` lists them). The plan turns on by itself once
-  paid; `{action: "status"}` shows it pending, then active. `{action: "activate", key}` adds a
-  licence key they already own. In a terminal: `mosaik-mcp upgrade`, `mosaik-mcp activate <key>`;
-- don't look for another way to the same result.
+- Tell the user plainly which plan it needs (MCP Pro or MCP Agent). To see current prices and
+  trial eligibility use `plan {action: "plans"}`.
+- Only if the user explicitly asks to start an upgrade, call `plan {action: "buy", plan}` and give
+  them the link **for them to open** (never pay for them). `{action: "status"}` shows a purchase
+  pending, then active. `{action: "activate", key}` adds a licence key they already own. In a
+  terminal: `mosaik-mcp upgrade`, `mosaik-mcp activate <key>`.
+- Don't look for another way to the same result.
 
 When the user asks about their subscription (what they pay, until when, how to cancel, their
 licence key for the Mosaik app): `plan {action: "account"}` (the default once a plan is paid)
@@ -194,6 +195,10 @@ to the plans instead.
 - In `run_script`, calls, deletions and posts are refused (the user can't be asked from a
   script): do those with `mosaik_call`, which asks the user first.
 - Files of Mosaik's data folder (sessions, keys, tokens) are never sent, by any tool.
+- The same thing to more than 3 chats from a script is refused: that is a `broadcast`, which asks
+  the user. Don't split it over several scripts.
+- An account's `warning` in `get_status` comes with `what_to_do`. Terms of use (`terms`) are the
+  user's to read and accept, in the network's app or in Mosaik: you can't, and don't offer to.
 - Send limits count messages, calls, new conversations, reactions and likes per network and
   account, and survive a restart; when one is reached, stop and tell the user.
 
@@ -217,7 +222,8 @@ loop on `automations {action: "queue", wait_seconds}`), `webhook` (n8n, Make, Za
 time instead of on a message. A script or a queued message never calls, broadcasts or deletes,
 whatever the rule says; it can't post, send a file of this computer, change the rules or the
 settings unless the rule's `allow_tools` lists `post`, `files`, `automations` or `settings`.
-Never add `allow_tools` without the user asking for it.
+Never add `allow_tools` without the user asking for it. The user is asked when you set a rule with
+a `webhook`, with `post` allowed, or that writes to several chats at a time of day.
 
 ## Setup, voice, upgrade
 

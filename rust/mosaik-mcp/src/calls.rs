@@ -39,9 +39,76 @@ pub const MODELS: [(&str, &str, u64, &str); 4] = [
     ("turbo", "ggml-large-v3-turbo-q5_0.bin", 574_041_195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
 ];
 
+/// What waits to be said, each `say` its own block: one that gives up takes back its own words,
+/// never those another request queued after it.
+#[derive(Default)]
+struct SayQueue {
+    blocks: VecDeque<(u64, VecDeque<i16>)>,
+    next: u64,
+}
+
+impl SayQueue {
+    fn push(&mut self, samples: Vec<i16>) -> u64 {
+        self.next += 1;
+        if !samples.is_empty() {
+            self.blocks.push_back((self.next, samples.into()));
+        }
+        self.next
+    }
+
+    fn len(&self) -> usize {
+        self.blocks.iter().map(|(_, b)| b.len()).sum()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    /// How much of a block isn't played yet.
+    fn left(&self, id: u64) -> usize {
+        self.blocks.iter().find(|(i, _)| *i == id).map_or(0, |(_, b)| b.len())
+    }
+
+    /// Takes a block back; how much of it wasn't played.
+    fn take_back(&mut self, id: u64) -> usize {
+        let n = self.left(id);
+        self.blocks.retain(|(i, _)| *i != id);
+        n
+    }
+
+    /// The next samples (up to `max`), each with its block.
+    fn pop(&mut self, max: usize) -> Vec<(u64, i16)> {
+        let mut out = Vec::with_capacity(max);
+        while out.len() < max {
+            let Some((id, b)) = self.blocks.front_mut() else { break };
+            let id = *id;
+            let n = b.len().min(max - out.len());
+            out.extend(b.drain(..n).map(|s| (id, s)));
+            if b.is_empty() {
+                self.blocks.pop_front();
+            }
+        }
+        out
+    }
+
+    /// Samples popped that weren't played, back in front.
+    fn put_back(&mut self, samples: &[(u64, i16)]) {
+        for (id, s) in samples.iter().rev() {
+            match self.blocks.front_mut() {
+                Some((i, b)) if i == id => b.push_front(*s),
+                _ => self.blocks.push_front((*id, VecDeque::from([*s]))),
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.blocks.clear();
+    }
+}
+
 struct Line {
     name: String,
-    say: Mutex<VecDeque<i16>>,
+    say: Mutex<SayQueue>,
     heard: Mutex<VecDeque<i16>>,
     /// Samples heard since the call started, and that count when the last thing said was done:
     /// what came before is no answer to it (an echo, or words said over it).
@@ -80,38 +147,42 @@ fn say_on(line: &Line, samples: Vec<i16>, wait: bool, pickup: Duration) -> Resul
     }
     let secs = samples.len() as f64 / RATE as f64;
     let n = samples.len();
-    {
+    let block = {
         let mut q = line.say.lock().unwrap();
         if q.len() + n > RATE as usize * 300 {
             return Err("More than 5 minutes waiting to be said: wait for it to be said (say without no_wait).".into());
         }
-        q.extend(samples);
-    }
+        q.push(samples)
+    };
     if !wait {
         return Ok(Said::Queued(secs));
     }
     let start = Instant::now();
     let mut said_from: Option<Instant> = None;
     loop {
-        let left = line.say.lock().unwrap().len();
+        // Its own block played: what others queued after it isn't waited for.
+        let (left, ahead) = {
+            let q = line.say.lock().unwrap();
+            let left = q.left(block);
+            (left, q.blocks.iter().take_while(|(i, _)| *i != block).map(|(_, b)| b.len()).sum::<usize>())
+        };
         if left == 0 {
             return Ok(Said::Said(secs));
         }
         let ended = line.done.load(Ordering::Relaxed);
         let up = line.up.load(Ordering::SeqCst);
-        if up && said_from.is_none() {
+        // Its time runs from its turn: behind another sentence it waits.
+        if up && ahead == 0 && said_from.is_none() {
             said_from = Some(Instant::now());
         }
         let late = match said_from {
+            None if up => start.elapsed() > pickup + Duration::from_secs(330),
             None => start.elapsed() > pickup,
             Some(t) => t.elapsed() > Duration::from_secs_f64(secs + 30.0),
         };
         if ended || late {
             // Not played: taken back, so it doesn't come out later.
-            let mut q = line.say.lock().unwrap();
-            let dropped = q.len().min(n);
-            let keep = q.len() - dropped;
-            q.truncate(keep);
+            let dropped = line.say.lock().unwrap().take_back(block);
             let played = (n - dropped) as f64 / RATE as f64;
             return Err(if !up && ended {
                 "The call ended without being picked up (no answer, declined or failed): nothing was said.".to_string()
@@ -293,13 +364,13 @@ fn run_line(media: &dyn Media, line: &Line, mut watch: Watch, tick: Duration) {
         }
         let (mic, taken, left) = {
             let mut say = line.say.lock().unwrap();
-            let n = if ready { say.len().min(FRAME) } else { 0 };
-            let mut m: Vec<i16> = say.drain(..n).collect();
+            let taken = if ready { say.pop(FRAME) } else { vec![] };
+            let mut m: Vec<i16> = taken.iter().map(|(_, s)| *s).collect();
             m.resize(FRAME, 0);
-            (m, n, say.len())
+            (m, taken, say.len())
         };
         // Saying something keeps the call alive as much as hearing someone.
-        if taken > 0 {
+        if !taken.is_empty() {
             voice = true;
         }
         let bytes: Vec<u8> = mic.iter().flat_map(|s| s.to_le_bytes()).collect();
@@ -316,7 +387,7 @@ fn run_line(media: &dyn Media, line: &Line, mut watch: Watch, tick: Duration) {
                     let extra = heard.len().saturating_sub(HEARD_MAX);
                     heard.drain(..extra);
                     let total = line.heard_total.fetch_add(out.len() as u64, Ordering::SeqCst) + out.len() as u64;
-                    if taken > 0 {
+                    if !taken.is_empty() {
                         // Still saying something: what is heard so far came before its end.
                         line.said_at.store(total, Ordering::SeqCst);
                     }
@@ -336,11 +407,7 @@ fn run_line(media: &dyn Media, line: &Line, mut watch: Watch, tick: Duration) {
             }
             None => {
                 // Not flowing: give back what wasn't said, and end with the call.
-                let mut say = line.say.lock().unwrap();
-                for s in mic[..taken].iter().rev() {
-                    say.push_front(*s);
-                }
-                drop(say);
+                line.say.lock().unwrap().put_back(&taken);
                 if state == "ended" {
                     break;
                 }
@@ -989,7 +1056,7 @@ mod tests {
         assert!(got.len() <= RATE as usize * 3 / 2, "{} samples", got.len());
         assert!(got.len() >= RATE as usize / 2, "{} samples", got.len());
         // Something still being said: nothing heard counts yet.
-        line.say.lock().unwrap().extend([1i16; 100]);
+        line.say.lock().unwrap().push(vec![1i16; 100]);
         line.heard.lock().unwrap().extend(&loud);
         let (got, _) = calls.listen("c", Duration::from_millis(200), Duration::from_millis(100), false).unwrap();
         assert!(got.is_empty());
@@ -1105,6 +1172,29 @@ mod tests {
         }
     }
 
+    /// A made-up call, picked up and silent, for the call agent's tests: what is said on it goes
+    /// nowhere, twenty times faster than on a real one.
+    impl Calls {
+        pub(crate) fn attach_made_up(self: &Arc<Self>, id: &str) {
+            struct Quiet;
+            impl Media for Quiet {
+                fn state(&self) -> String {
+                    "connected".into()
+                }
+                fn audio(&self, _mic: Vec<u8>) -> Option<Vec<u8>> {
+                    Some(vec![0; FRAME * 2])
+                }
+                fn hang_up(&self) {}
+                fn paused(&self) -> bool {
+                    false
+                }
+            }
+            let line = Arc::new(new_line());
+            self.lines.lock().unwrap().insert(id.into(), line.clone());
+            std::thread::spawn(move || run_line(&Quiet, &line, Watch::new(0, 0), Duration::from_millis(1)));
+        }
+    }
+
     fn melody(secs: f64) -> Vec<i16> {
         (0..(RATE as f64 * secs) as usize).map(|i| 1000 + (i % 5000) as i16).collect()
     }
@@ -1114,7 +1204,7 @@ mod tests {
         // 3 s of connecting (the ~10 s of the real call, shorter), then the media is up.
         let line = new_line();
         let m = melody(1.0);
-        line.say.lock().unwrap().extend(&m);
+        line.say.lock().unwrap().push(m.clone());
         let fake = Fake::new(150, 300, (0, 0));
         run_line(&fake, &line, Watch::new(0, 0), Duration::ZERO);
         assert_eq!(fake.sent_before_up.get(), 0, "sound sent before the media was up");
@@ -1126,7 +1216,7 @@ mod tests {
     #[test]
     fn the_echo_of_what_was_said_is_dropped_when_it_ends() {
         let line = new_line();
-        line.say.lock().unwrap().extend(melody(0.5)); // 25 frames, echoed back
+        line.say.lock().unwrap().push(melody(0.5)); // 25 frames, echoed back
         // Up at frame 10; said from 10 to 35; someone answers from frame 60 to 85.
         let fake = Fake::new(10, 120, (60, 85));
         run_line(&fake, &line, Watch::new(0, 0), Duration::ZERO);
@@ -1140,7 +1230,7 @@ mod tests {
         // Silence limit 1 s; 2 s said once the media is up: not hung up while saying, hung up
         // about 1 s (50 frames) after the end, checked every 5 frames (real time here).
         let line = new_line();
-        line.say.lock().unwrap().extend(melody(2.0));
+        line.say.lock().unwrap().push(melody(2.0));
         let fake = Fake::new(5, 10_000, (0, 0));
         run_line(&fake, &line, Watch::new(0, 1), Duration::from_millis(20));
         let at = fake.hung_up_at.get().expect("hung up");
@@ -1148,6 +1238,26 @@ mod tests {
         assert!(at >= said_until + 40, "hung up at frame {at}, while or right after saying (until {said_until})");
         assert!(at <= said_until + 70, "hung up at frame {at}: the silence wasn't counted again");
         assert!(line.ended_why.lock().unwrap().as_deref().unwrap_or("").contains("spoke"));
+    }
+
+    #[test]
+    fn giving_up_takes_back_its_own_words_only() {
+        let mut q = SayQueue::default();
+        let (a, b) = (q.push(vec![1; 10]), q.push(vec![2; 10]));
+        let got = q.pop(4);
+        assert_eq!((q.left(a), q.left(b)), (6, 10));
+        q.put_back(&got);
+        assert_eq!((q.left(a), q.len()), (10, 20));
+        q.pop(4);
+        assert_eq!(q.take_back(a), 6);
+        assert_eq!(q.pop(100), vec![(b, 2); 10], "the other request's words stay whole");
+        assert!(q.is_empty());
+        // Across two blocks, given back in order.
+        q.push(vec![1; 3]);
+        q.push(vec![2; 3]);
+        let got = q.pop(5);
+        q.put_back(&got);
+        assert_eq!(q.pop(9).iter().map(|(_, s)| *s).collect::<Vec<_>>(), vec![1, 1, 1, 2, 2, 2]);
     }
 
     #[test]

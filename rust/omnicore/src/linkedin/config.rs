@@ -30,6 +30,8 @@ pub struct Config {
     pub q_reactors: String,
     /// The people search of a new message (connections, people, coworkers).
     pub q_typeahead: String,
+    /// A feed post shared in a message (its preview).
+    pub q_feed_update: String,
     /// The realtime decoration of each topic (X-LI-Query-Map).
     pub realtime_queries: BTreeMap<String, String>,
     /// X-LI-Recipe-Map.
@@ -79,6 +81,7 @@ impl Default for Config {
             q_messages_cursor: "messengerMessages.34c9888be71c8010fecfb575cb38308f".into(),
             q_reactors: "messengerMessagingParticipants.6bedbcf9406fa19045dc627ffc51f286".into(),
             q_typeahead: "voyagerMessagingDashMessagingTypeahead.7f566173ac0c94b510b3dc2b2a6763d4".into(),
+            q_feed_update: "voyagerFeedDashUpdates.c2a318e55b634e20689c80e3dd11952e".into(),
             realtime_queries: REALTIME.iter().flat_map(|(topics, q)| topics.iter().map(move |t| (t.to_string(), q.to_string()))).collect(),
             recipes: RECIPES.iter().map(|(t, r)| (t.to_string(), r.to_string())).collect(),
         }
@@ -92,11 +95,14 @@ impl Config {
         let Some(over) = raw.and_then(|r| serde_json::from_str::<Value>(r).ok()).filter(Value::is_object) else { return base };
         let mut v = serde_json::to_value(&base).unwrap_or(Value::Null);
         if let (Some(dst), Some(src)) = (v.as_object_mut(), over.as_object()) {
+            // One bad entry (wrong type, empty ID) is left out alone: the others still count.
+            let usable = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
             for (k, val) in src {
                 // Maps are merged key by key (one topic's ID can change alone).
                 match (dst.get_mut(k), val) {
-                    (Some(Value::Object(d)), Value::Object(s)) => d.extend(s.clone()),
-                    (Some(slot), _) => *slot = val.clone(),
+                    (Some(Value::Object(d)), Value::Object(s)) => d.extend(s.iter().filter(|(_, v)| usable(v)).map(|(k, v)| (k.clone(), v.clone()))),
+                    (Some(slot @ Value::String(_)), _) if usable(val) => *slot = val.clone(),
+                    (Some(_), _) => log::warn!("linkedin config: override of {k} ignored"),
                     (None, _) => {}
                 }
             }
@@ -155,6 +161,9 @@ mod tests {
         assert_eq!(c.realtime_queries["typingIndicatorsTopic"], Config::default().realtime_queries["typingIndicatorsTopic"]);
         assert_eq!(c.q_conversations, Config::default().q_conversations);
         assert_eq!(Config::with_override(Some("not json")), Config::default());
+        // A wrong type or an empty ID doesn't take the good entries with it.
+        let c = Config::with_override(Some(r#"{"mp_version":"1.13.5","q_sync":7,"q_conversations":"","recipes":[],"realtime_queries":{"messagesTopic":3}}"#));
+        assert_eq!(c, Config { mp_version: "1.13.5".into(), ..Config::default() });
     }
 
     #[test]

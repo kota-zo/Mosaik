@@ -213,6 +213,10 @@ pub struct Item {
     pub sent: u64,
     /// When it disappears (0: it doesn't).
     pub expires_at: u64,
+    /// Its own disappearing timer (ms, 0: none) and when it started (ms, 0: not yet, it starts
+    /// once read): the message's, not the chat's current timer.
+    pub expires_in_ms: u64,
+    pub expire_start: u64,
     pub incoming: bool,
     /// Incoming: read on the phone. Outgoing: always.
     pub read: bool,
@@ -321,6 +325,7 @@ fn parse_message_attachment(b: &[u8]) -> Attachment {
         3 => content::FLAG_GIF,
         _ => 0,
     };
+    a.client_uuid = m.bytes(4).to_vec();
     a
 }
 
@@ -402,6 +407,8 @@ fn parse_item(b: &[u8]) -> Item {
         author: m.num(2),
         sent: m.num(3),
         expires_at,
+        expires_in_ms: m.num(5),
+        expire_start: m.num(4),
         incoming,
         read,
         revisions: m.all(6).into_iter().map(parse_item).collect(),

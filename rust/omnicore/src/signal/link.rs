@@ -195,7 +195,7 @@ pub async fn register(store: &Store, p: &Provision) -> Res<()> {
     let aci_private = crypto::private_key(&p.aci_private)?;
     let aci_public = crypto::public_key(&p.aci_public)?;
     let has_pni = !p.pni.is_empty() && p.pni_private.len() == 32;
-    store.wipe();
+    store.wipe()?;
     let password = random_password();
     let (aci_reg, pni_reg) = (registration_id(), registration_id());
     let mut attrs = json!({

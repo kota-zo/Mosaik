@@ -18,6 +18,8 @@ use crate::engine::EngineError;
 
 /// Answering business messages (buttons, lists, quick replies).
 mod answers;
+/// Meta AI's answers (rich responses) as text.
+mod bot_replies;
 mod call;
 mod cards;
 
@@ -35,6 +37,8 @@ pub(crate) fn fuzz_vcard(text: &str) -> usize {
     c.phones.len() + c.emails.len()
 }
 mod chat_state;
+/// Reads and reactions that came before their message.
+mod early_events;
 /// Events and their answers, pinned messages, group invites sent.
 mod events;
 mod extras;
@@ -42,6 +46,8 @@ mod format;
 /// Group admin: adding people, admins, settings, invite link, join requests.
 mod group_admin;
 mod identity;
+/// Reconnects a link that stays open but carries nothing.
+mod link_watch;
 mod manage;
 pub(crate) mod media_retry;
 mod mp4;
@@ -51,9 +57,10 @@ mod phone;
 mod older;
 mod push;
 mod read_sync;
+mod sticker_pace;
 pub use call::{
-    call_audio, call_sends_video, call_video_codec, call_video_keyframe, call_video_receive,
-    call_video_rotation, call_video_send,
+    call_audio, call_sends_video, call_video_bitrate, call_video_codec, call_video_keyframe,
+    call_video_receive, call_video_rotation, call_video_send,
 };
 pub(crate) use call::{call_account, shared_call_account};
 pub(crate) use identity::jid_of_user;
@@ -93,6 +100,10 @@ struct Inner {
     subscribed: std::collections::HashMap<String, i64>,
     /// A login by pairing code in progress (see `PhonePairing`).
     pair: PhonePairing,
+    /// The phone's reads and the reactions that came before their message (early_events.rs).
+    early: early_events::EarlyEvents,
+    /// While the phone's address book is replayed whole: the contacts it named (identity.rs).
+    replayed: Option<std::collections::HashSet<String>>,
 }
 
 /// A login by phone number, step by step. WhatsApp takes the request for a code
@@ -192,8 +203,9 @@ fn err(e: impl std::fmt::Display) -> EngineError {
 impl Wa {
     pub fn new(inbox: Arc<Inbox>, dir: PathBuf, slot: u32) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let wa = Self { inbox, dir, slot, inner: Arc::new(Mutex::new(Inner { client: None, handle: None, connected: false, available_at: 0, subscribed: Default::default(), pair: PhonePairing::default() })), login_tx: tx, login_rx: Arc::new(tokio::sync::Mutex::new(rx)) };
+        let wa = Self { inbox, dir, slot, inner: Arc::new(Mutex::new(Inner { client: None, handle: None, connected: false, available_at: 0, subscribed: Default::default(), pair: PhonePairing::default(), early: Default::default(), replayed: None })), login_tx: tx, login_rx: Arc::new(tokio::sync::Mutex::new(rx)) };
         wa.init_polls();
+        wa.init_stars();
         wa.init_identity();
         wa
     }
@@ -332,6 +344,7 @@ impl Wa {
         self.lock().client = Some(client.clone());
         let handle = bot.spawn();
         self.lock().handle = Some(handle);
+        self.watch_link(&client);
         if by_phone.is_some() {
             // WhatsApp never offered the connection for linking (no QR): say so instead of
             // leaving the login screen waiting for its 3 minutes.
@@ -444,6 +457,7 @@ impl Wa {
                     }
                 }
                 self.phone_known();
+                self.scope_names();
                 self.inbox.emit("bridge_state", "", "", NET, Some(json!({ "state_event": "CONNECTED" })));
                 // Group names and members, and pictures: read again at each connection.
                 let (wa, c) = (self.clone(), client.clone());
@@ -539,6 +553,7 @@ impl Wa {
                 let name = a.full_name.as_deref().filter(|n| !n.is_empty()).or(a.first_name.as_deref()).unwrap_or_default();
                 self.contact_name(&jid, name);
             }
+            WaEvent::ContactRemoved(c) => self.contact_removed(&c.jid.to_non_ad_string()),
             WaEvent::PictureUpdate(p) => {
                 let (wa, c, jid) = (self.clone(), client.clone(), p.jid.to_non_ad_string());
                 tokio::spawn(async move { wa.picture(&c, &jid, true).await });
@@ -557,7 +572,12 @@ impl Wa {
                 let upto = u.action.message_range.as_option().and_then(|r| r.last_message_timestamp);
                 self.on_mark_read(&u.jid.to_non_ad_string(), u.action.read.unwrap_or(true), upto)
             }
-            WaEvent::StarUpdate(u) => self.on_star(&u.chat_jid.to_non_ad_string(), &u.message_id, u.action.starred.unwrap_or(false)),
+            WaEvent::StarUpdate(u) => {
+                // Without a time of its own, a replayed star is older than anything known here.
+                let ts = u.action_timestamp.map(|t| t.as_millis()).unwrap_or(if u.from_full_sync { 0 } else { now_ms() });
+                self.on_star(&u.chat_jid.to_non_ad_string(), &u.message_id, u.action.starred.unwrap_or(false), ts)
+            }
+            WaEvent::FavoritesUpdate(u) => self.on_favorites(u.action.favorites.iter().filter_map(|f| f.id.clone()).collect(), u.timestamp.as_millis()),
             WaEvent::ClearChatUpdate(u) => {
                 let upto = u.action.message_range.as_option().and_then(|r| r.last_message_timestamp);
                 self.on_clear_chat(&u.jid.to_non_ad_string(), upto)
@@ -598,15 +618,30 @@ impl Wa {
                 let chat = r.source.chat.to_non_ad_string();
                 let mut rooms: Vec<String> = std::iter::once(chat.clone()).chain(self.alias(&chat)).filter_map(|j| self.room_of(&j)).collect();
                 rooms.dedup();
+                // The phone read messages not here yet (still on their way, or to come with the
+                // history): applied when they come.
+                let own_read = r.source.is_from_me && matches!(r.r#type, ReceiptType::Read | ReceiptType::ReadSelf | ReceiptType::Played);
                 if rooms.is_empty() {
                     log::info!("whatsapp receipt {:?}: no chat here for it", r.r#type);
+                    if own_read {
+                        let now = std::time::Instant::now();
+                        let mut i = self.lock();
+                        for id in &r.message_ids {
+                            i.early.wait_read(&id.to_string(), now);
+                        }
+                    }
                     return;
                 }
                 let ts = r.timestamp.as_millis();
                 let mut matched = 0usize;
                 for id in &r.message_ids {
                     let id = id.to_string();
-                    let Some(room) = rooms.iter().find(|room| self.inbox.event_of(room, &id).is_some()) else { continue };
+                    let Some(room) = rooms.iter().find(|room| self.inbox.event_of(room, &id).is_some()) else {
+                        if own_read {
+                            self.lock().early.wait_read(&id, std::time::Instant::now());
+                        }
+                        continue;
+                    };
                     matched += 1;
                     match r.r#type {
                         ReceiptType::Delivered if !r.source.is_from_me => {
@@ -726,6 +761,12 @@ impl Wa {
             }
             return Some(room);
         }
+        if is_list(chat) {
+            // The user's own broadcast list: what was sent to it, under its name on the phone
+            // when the history gave it.
+            let name = if name.trim().is_empty() && self.room_of(chat).is_none() { "Broadcast list" } else { name };
+            return Some(self.inbox.room_for(NET, &login, chat, false, name).0).filter(|r| !r.is_empty());
+        }
         if chat.ends_with("@broadcast") {
             return None;
         }
@@ -764,6 +805,10 @@ impl Wa {
     fn history_conversation(&self, c: &wa::Conversation, on_demand: bool) {
         let chat = c.new_jid.clone().unwrap_or_else(|| c.id.clone());
         let group = chat.ends_with("@g.us");
+        // A broadcast list never written to since: no empty chat for it.
+        if is_list(&chat) && c.messages.is_empty() {
+            return;
+        }
         for other in [c.pn_jid.as_deref(), c.lid_jid.as_deref()].into_iter().flatten() {
             self.link(&chat, other);
         }
@@ -832,6 +877,8 @@ impl Wa {
             }
             return;
         }
+        let (chat, group) = chat_shown(m.chat, m.sender, m.from_me, m.group);
+        let m = Incoming { chat, group, ..m };
         // A DM is named after the person: the address book's name, else theirs.
         let name = if !m.group && !m.from_me { self.best_name(m.chat, m.push_name) } else { String::new() };
         let Some(room) = self.room(m.chat, m.group, &name) else { return };
@@ -847,7 +894,16 @@ impl Wa {
         // Reactions, edits and deletions change an earlier message.
         if let Some(r) = base.reaction_message.as_option() {
             if let Some(k) = r.key.as_option() {
-                self.inbox.react(NET, &room, k.id.as_deref().unwrap_or_default(), m.sender, m.from_me, r.text.as_deref().unwrap_or_default(), m.ts);
+                let target = k.id.as_deref().unwrap_or_default();
+                let emoji = r.text.as_deref().unwrap_or_default();
+                // Its message not here yet: the reaction waits for it (early_events.rs).
+                if !target.is_empty() && self.inbox.event_of(&room, target).is_none() {
+                    let ts = r.sender_timestamp_ms.unwrap_or(m.ts);
+                    let w = early_events::WaitingReaction { target: target.into(), sender: m.sender.into(), from_me: m.from_me, emoji: emoji.into(), ts };
+                    self.lock().early.wait_reaction(w, std::time::Instant::now());
+                } else {
+                    self.inbox.react(NET, &room, target, m.sender, m.from_me, emoji, m.ts);
+                }
             }
             return;
         }
@@ -957,6 +1013,15 @@ impl Wa {
             && let Some(ev) = self.inbox.event_of(&room, &reply) {
                 content["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": ev } });
             }
+        // Read on the phone before it came here: filed as read (never counted, nor notified).
+        let (read_before, reactions) = {
+            let now = std::time::Instant::now();
+            let mut i = self.lock();
+            if i.early.is_empty() { (false, vec![]) } else { (i.early.take_read(m.id, now), i.early.take_reactions(m.id, now)) }
+        };
+        if read_before && !m.from_me {
+            self.inbox.read_elsewhere(&room, m.ts, false);
+        }
         self.inbox.add_message(NET, NewMessage {
             room: &room,
             remote_id: m.id,
@@ -967,6 +1032,11 @@ impl Wa {
             status: "sent",
             live: m.live,
         });
+        self.star_filed(&room, m.id);
+        // Reactions that came before it.
+        for r in reactions {
+            self.inbox.react(NET, &room, &r.target, &r.sender, r.from_me, &r.emoji, r.ts);
+        }
     }
 
     /// A WhatsApp message in the app's format (None: nothing to show).
@@ -1042,6 +1112,10 @@ impl Wa {
             let (lat, lon) = (l.degrees_latitude.unwrap_or(0.0), l.degrees_longitude.unwrap_or(0.0));
             return Some(json!({ "msgtype": "m.location", "body": l.name.clone().unwrap_or_else(|| "Location".into()), "geo_uri": format!("geo:{lat},{lon}") }));
         }
+        // An admin shared the group's recent messages with people who joined: with whom.
+        if let Some(n) = base.message_history_notice.as_option() {
+            return Some(self.history_notice(n));
+        }
         // Contacts, live locations, events, group invites, business messages.
         if let Some(c) = cards::content(base, &|b| self.thumb(b)) {
             return Some(c);
@@ -1103,6 +1177,10 @@ impl Wa {
     // ---- Sending ----
 
     fn jid(portal: &str) -> Result<Jid, EngineError> {
+        // whatsapp-rust has no send to a list's people: refused before anything leaves.
+        if is_list(portal) {
+            return Err(err("Broadcast lists can only be read here: send from WhatsApp on your phone."));
+        }
         portal.parse::<Jid>().map_err(|e| err(format!("{e:?}")))
     }
 
@@ -1406,7 +1484,32 @@ impl Wa {
             _ => MediaType::Document,
         };
         let params = DownloadParams::encrypted(source["dp"].as_str().unwrap_or_default(), &b("mk"), &b("sha"), &b("esha"), source["len"].as_u64().unwrap_or(0), kind).map_err(|e| (None, err(format!("{e:?}"))))?;
-        client.download(&params, DownloadLimits::default()).await.map_err(|e| (e.http_status(), err(e)))
+        // Stickers come in bursts (a pack, a chat full of them): paced (sticker_pace.rs).
+        if !matches!(kind, MediaType::Sticker | MediaType::StickerPack) {
+            return client.download(&params, DownloadLimits::default()).await.map_err(|e| (e.http_status(), err(e)));
+        }
+        let slowed = |left: std::time::Duration| (Some(429), err(format!("WhatsApp asked to slow down: try again in {} seconds", left.as_secs().max(1))));
+        if let Some(left) = sticker_pace::wait(self.slot) {
+            return Err(slowed(left));
+        }
+        let slots = sticker_pace::slots(self.slot);
+        let _turn = slots.acquire().await.map_err(|e| (None, err(e)))?;
+        // A 429 may have come while this one waited for its turn.
+        if let Some(left) = sticker_pace::wait(self.slot) {
+            return Err(slowed(left));
+        }
+        match client.download(&params, DownloadLimits::default()).await {
+            Ok(data) => Ok(data),
+            Err(e) => {
+                let (status, text) = (e.http_status(), format!("{e:?} {e}"));
+                if sticker_pace::rate_limited(status, &text) {
+                    log::warn!("whatsapp: sticker downloads rate limited, pausing them");
+                    sticker_pace::limited(self.slot);
+                    return Err(slowed(sticker_pace::wait(self.slot).unwrap_or_default()));
+                }
+                Err((status, err(e)))
+            }
+        }
     }
 }
 
@@ -1420,6 +1523,23 @@ struct Incoming<'a> {
     ts: i64,
     message: &'a wa::Message,
     live: bool,
+}
+
+/// Whether a chat is a broadcast list (not the statuses, nor the live locations' updates).
+fn is_list(chat: &str) -> bool {
+    chat.ends_with("@broadcast") && !matches!(chat, "status@broadcast" | "location@broadcast")
+}
+
+/// Where a message shows, and whether that is a group: one sent to a broadcast list by someone
+/// else shows in the chat with them, as in WhatsApp; the user's own, in the list's chat.
+fn chat_shown<'a>(chat: &'a str, sender: &'a str, from_me: bool, group: bool) -> (&'a str, bool) {
+    if !is_list(chat) {
+        (chat, group)
+    } else if from_me {
+        (chat, false)
+    } else {
+        (sender, false)
+    }
 }
 
 fn context_of(m: &wa::Message) -> Option<&wa::ContextInfo> {

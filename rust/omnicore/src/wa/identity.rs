@@ -188,12 +188,108 @@ impl Wa {
         if let Err(e) = init_identity_tables(&mut db) {
             log::warn!("whatsapp: making the identity tables failed: {e}");
         }
-        let _ = db.execute_batch(
-            // Older versions named group members with their push name, per group: that name
-            // hid the address book's. The person's profile names them now.
+        drop(db);
+        let login = self.me().unwrap_or_default();
+        if login.is_empty() {
+            return;
+        }
+        // Older versions named group members with their push name, per group: that name hid
+        // the address book's. The person's profile names them now. Only this account's chats:
+        // another account's members may carry its own address book's names (see `force_name`).
+        let _ = self.inbox.db().execute(
             "UPDATE member SET displayname='' WHERE displayname<>'' AND user_id LIKE '@whatsapp\\_%' ESCAPE '\\'
-               AND EXISTS (SELECT 1 FROM profile p WHERE p.user_id=member.user_id AND p.displayname<>'');",
+               AND room_id IN (SELECT room_id FROM room WHERE network=?1 AND login_id=?2)
+               AND EXISTS (SELECT 1 FROM profile p WHERE p.user_id=member.user_id AND p.displayname<>'')",
+            params![NET, login],
         );
+        self.scope_names();
+    }
+
+    /// With several accounts, each one's address-book names go to its own chats' members, and
+    /// leave the profiles (shared by every account) they were on while it was the only one.
+    pub(crate) fn scope_names(&self) {
+        if self.only_account() {
+            return;
+        }
+        let mut db = self.inbox.db();
+        let done = db.transaction().and_then(|tx| {
+            // The names under both IDs of a person, with the account's number and their phone.
+            tx.execute_batch("DROP TABLE IF EXISTS temp.wa_named; CREATE TEMP TABLE wa_named (login TEXT, user_id TEXT, name TEXT, phone TEXT)")?;
+            let rows: Vec<(u32, String, String, Option<String>)> = tx
+                .prepare("SELECT c.slot, c.jid, c.name, a.other FROM wa_contact c LEFT JOIN wa_alias a ON a.slot=c.slot AND a.jid=c.jid WHERE c.name<>''")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<_, _>>()?;
+            let mut logins = std::collections::HashMap::new();
+            {
+                let mut put = tx.prepare("INSERT INTO wa_named VALUES (?,?,?,?)")?;
+                for (slot, jid, name, other) in rows {
+                    let login = logins.entry(slot).or_insert_with(|| {
+                        tx.query_row("SELECT value FROM setting WHERE key=?", [crate::accounts::slot_key("wa", slot, "me")], |r| r.get::<_, String>(0)).unwrap_or_default()
+                    });
+                    let ids: Vec<&String> = std::iter::once(&jid).chain(&other).collect();
+                    let phone = ids.iter().find_map(|j| j.strip_suffix("@s.whatsapp.net")).map(|n| format!("+{n}")).unwrap_or_default();
+                    for j in ids {
+                        put.execute(params![&*login, Inbox::user_id(NET, j), name, phone])?;
+                    }
+                }
+            }
+            tx.execute_batch("CREATE INDEX temp.wa_named_user ON wa_named (user_id, login)")?;
+            tx.execute(
+                "UPDATE member SET displayname=(SELECT n.name FROM wa_named n JOIN room r ON r.login_id=n.login WHERE n.user_id=member.user_id AND r.room_id=member.room_id LIMIT 1)
+                 WHERE EXISTS (SELECT 1 FROM wa_named n JOIN room r ON r.login_id=n.login WHERE n.user_id=member.user_id AND r.room_id=member.room_id AND r.network=?1)",
+                [NET],
+            )?;
+            tx.execute(
+                "UPDATE profile SET displayname=(SELECT n.phone FROM wa_named n WHERE n.user_id=profile.user_id AND n.name=profile.displayname LIMIT 1)
+                 WHERE EXISTS (SELECT 1 FROM wa_named n WHERE n.user_id=profile.user_id AND n.name=profile.displayname)",
+                [],
+            )?;
+            tx.execute_batch("DROP TABLE temp.wa_named")?;
+            tx.commit()
+        });
+        if let Err(e) = done {
+            log::warn!("whatsapp: keeping each account's names apart failed: {e}");
+        }
+    }
+
+    /// No other WhatsApp account is linked or has chats here: a person's shared profile row may
+    /// carry this account's address-book name. With another account, that private name would
+    /// show in the other account's groups, so it stays on this account's own chats instead.
+    fn only_account(&self) -> bool {
+        let (login, key) = (self.login(), self.skey("me"));
+        !self
+            .inbox
+            .db()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM room WHERE network=?1 AND login_id NOT IN ('', ?2))
+                     OR EXISTS (SELECT 1 FROM setting WHERE (key='wa.me' OR key GLOB 'wa#*.me') AND key<>?3 AND value<>'')",
+                params![NET, login, key],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+    }
+
+    /// Names `user` as a member of this account's chats (`room`: only that one).
+    fn name_member_here(&self, user: &str, name: &str, room: Option<&str>) {
+        let login = self.login();
+        let _ = self.inbox.db().execute(
+            "UPDATE member SET displayname=?1 WHERE user_id=?2 AND (?5 IS NULL OR room_id=?5)
+               AND room_id IN (SELECT room_id FROM room WHERE network=?3 AND login_id=?4)",
+            params![name, user, NET, login, room],
+        );
+    }
+
+    /// A person just listed as a member of one of this account's groups: with several accounts,
+    /// they take this account's address-book name there (the shared profile doesn't carry it).
+    fn member_contact_name(&self, room: &str, jid: &str) {
+        if self.only_account() {
+            return;
+        }
+        if let Some(name) = self.contact_of(jid) {
+            for j in self.with_alias(jid) {
+                self.name_member_here(&Inbox::user_id(NET, &j), &name, Some(room));
+            }
+        }
     }
 
     /// Forgets what this account knew of who is who (logged out, or another account now in its
@@ -204,8 +300,11 @@ impl Wa {
             for (table, _) in IDENTITY_TABLES {
                 let _ = db.execute(&format!("DELETE FROM {table} WHERE slot=?"), [self.slot]);
             }
-            let _ = db.execute("DELETE FROM setting WHERE key=?", [self.skey("contacts_synced")]);
+            for key in ["contacts_synced", "phone_replayed", "favorites"] {
+                let _ = db.execute("DELETE FROM setting WHERE key=?", [self.skey(key)]);
+            }
         }
+        self.forget_stars();
         asked().lock().unwrap_or_else(|e| e.into_inner()).retain(|(s, _)| *s != self.slot);
         opened().lock().unwrap_or_else(|e| e.into_inner()).retain(|(s, _)| *s != self.slot);
     }
@@ -309,10 +408,12 @@ impl Wa {
         let ((nl, al), (np, ap)) = (profile(&ul), profile(&up));
         let phone = format!("+{}", pn.split('@').next().unwrap_or_default());
         let real = |n: &str| !n.is_empty() && n != phone;
-        let name = self.contact_of(&pn).or_else(|| [np.clone(), nl.clone()].into_iter().find(|n| real(n))).unwrap_or(phone);
+        let contact = self.contact_of(&pn);
+        let private = contact.is_some();
+        let name = contact.or_else(|| [np.clone(), nl.clone()].into_iter().find(|n| real(n))).unwrap_or(phone);
         for (u, n, a) in [(&ul, &nl, &al), (&up, &np, &ap)] {
-            if *n != name {
-                self.force_name(u, &name);
+            if *n != name || private {
+                self.force_name(u, &name, private);
             }
             let other = if a.is_empty() { if u == &ul { &ap } else { &al } } else { a };
             if a.is_empty() && !other.is_empty() {
@@ -357,15 +458,26 @@ impl Wa {
         }
     }
 
-    fn force_name(&self, user: &str, name: &str) {
-        let db = self.inbox.db();
-        let _ = db.execute(
+    /// Names a person. `private`: the name comes from this account's address book, which the
+    /// profile row (shared by every account) only carries when this is the only account.
+    fn force_name(&self, user: &str, name: &str, private: bool) {
+        if private && !self.only_account() {
+            self.name_member_here(user, name, None);
+            return;
+        }
+        let _ = self.inbox.db().execute(
             "INSERT INTO profile (user_id, displayname, avatar) VALUES (?,?,'') ON CONFLICT (user_id) DO UPDATE SET displayname=excluded.displayname",
             params![user, name],
         );
         // A name kept per group (older versions stored the push name there) would hide this one:
-        // the app shows a member's own name first.
-        let _ = db.execute("UPDATE member SET displayname='' WHERE user_id=? AND displayname<>''", [user]);
+        // the app shows a member's own name first. Only in this account's chats: another
+        // account's members keep the names its own address book gives them.
+        let login = self.login();
+        let _ = self.inbox.db().execute(
+            "UPDATE member SET displayname='' WHERE user_id=?1 AND displayname<>''
+               AND room_id IN (SELECT room_id FROM room WHERE network=?2 AND login_id=?3)",
+            params![user, NET, login],
+        );
     }
 
     fn name_dm_rooms(&self, jid: &str, name: &str) {
@@ -392,13 +504,34 @@ impl Wa {
         if !real_name(name) || !is_person(&jid) {
             return;
         }
+        if let Some(seen) = self.lock().replayed.as_mut() {
+            seen.insert(jid.clone());
+        }
         let _ = self.inbox.db().execute(
             "INSERT INTO wa_contact (slot, jid, name) VALUES (?,?,?) ON CONFLICT (slot, jid) DO UPDATE SET name=excluded.name",
             params![self.slot, jid, name],
         );
         for j in self.with_alias(&jid) {
-            self.force_name(&Inbox::user_id(NET, &j), name);
+            self.force_name(&Inbox::user_id(NET, &j), name, true);
             self.name_dm_rooms(&j, name);
+        }
+    }
+
+    /// A contact deleted from the phone's address book: no longer one here (nor in the status
+    /// audience, wa/manage.rs), and no longer shown under that name.
+    pub(crate) fn contact_removed(&self, jid: &str) {
+        let ids = self.with_alias(jid);
+        let Some(name) = self.contact_of(jid) else { return };
+        let phone = ids.iter().find_map(|j| j.strip_suffix("@s.whatsapp.net")).map(|n| format!("+{n}")).unwrap_or_default();
+        for j in &ids {
+            let user = Inbox::user_id(NET, j);
+            {
+                let db = self.inbox.db();
+                let _ = db.execute("DELETE FROM wa_contact WHERE slot=? AND jid=?", params![self.slot, j]);
+                let _ = db.execute("UPDATE profile SET displayname=? WHERE user_id=? AND displayname=?", params![phone, user, name]);
+            }
+            self.name_member_here(&user, "", None);
+            self.name_dm_rooms(j, &phone);
         }
     }
 
@@ -409,7 +542,7 @@ impl Wa {
             return;
         }
         for j in self.with_alias(&jid) {
-            self.force_name(&Inbox::user_id(NET, &j), name);
+            self.force_name(&Inbox::user_id(NET, &j), name, false);
         }
     }
 
@@ -436,6 +569,7 @@ impl Wa {
         }
         if group {
             self.inbox.set_member(room, &Inbox::user_id(NET, &jid), "", "");
+            self.member_contact_name(room, &jid);
         }
         if self.alias(&jid).is_some() || !asked().lock().unwrap_or_else(|e| e.into_inner()).insert((self.slot, jid.clone())) {
             self.phone_fallback(&jid);
@@ -730,6 +864,7 @@ impl Wa {
             }
             let uid = Inbox::user_id(NET, &id);
             self.inbox.set_member(room, &uid, "", "");
+            self.member_contact_name(room, &id);
             if let Some(u) = p.username.as_deref().filter(|u| !u.is_empty()) {
                 // A username names someone without a number to show.
                 let _ = self.inbox.db().execute(
@@ -769,17 +904,19 @@ impl Wa {
                     self.link(&format!("{}@lid", e.lid), &format!("{}@s.whatsapp.net", e.phone_number));
                 }
         self.phone_fallback(&jid);
+        // This account's address book first: with several accounts the shared profile doesn't
+        // carry it.
         let name: String = self
-            .with_alias(&jid)
-            .into_iter()
-            .find_map(|j| {
-                self.inbox
-                    .db()
-                    .query_row("SELECT displayname FROM profile WHERE user_id=?", [Inbox::user_id(NET, &j)], |r| r.get::<_, String>(0))
-                    .ok()
-                    .filter(|n| !n.is_empty())
+            .contact_of(&jid)
+            .or_else(|| {
+                self.with_alias(&jid).into_iter().find_map(|j| {
+                    self.inbox
+                        .db()
+                        .query_row("SELECT displayname FROM profile WHERE user_id=?", [Inbox::user_id(NET, &j)], |r| r.get::<_, String>(0))
+                        .ok()
+                        .filter(|n| !n.is_empty())
+                })
             })
-            .or_else(|| self.contact_of(&jid))
             .unwrap_or_default();
         if !name.is_empty() {
             self.inbox.set_room_field(room, "name", &name);
@@ -825,12 +962,22 @@ impl Wa {
         self.inbox.emit("room", "", "", NET, None);
     }
 
-    /// The phone's address book: asked again once, since WhatsApp only sends it in full the
-    /// first time a device syncs.
+    /// The phone's address book, starred messages, favourite chats and status audience: asked
+    /// again once, since WhatsApp only sends them in full the first time a device syncs. An
+    /// account linked before they were followed here would never get them otherwise (and could
+    /// not post a status: its audience, kept by whatsapp-rust as the action goes by, stayed
+    /// unknown). A replay says nothing of what the phone no longer has: contacts it doesn't
+    /// name were deleted there.
     async fn resync_contacts(&self, client: &Arc<Client>) {
-        if self.inbox.setting(&self.skey("contacts_synced")).as_deref() == Some("1") {
+        if self.inbox.setting(&self.skey("phone_replayed")).as_deref() == Some("1") {
             return;
         }
+        self.lock().replayed = Some(Default::default());
+        self.replay_phone(client).await;
+        self.lock().replayed = None;
+    }
+
+    async fn replay_phone(&self, client: &Arc<Client>) {
         use whatsapp_rust::{AppStateResyncMode, WAPatchName};
         match tokio::time::timeout(
             Duration::from_secs(120),
@@ -840,12 +987,36 @@ impl Wa {
         {
             Ok(Ok(r)) if r.all_synced() => {
                 self.inbox.set_setting(&self.skey("contacts_synced"), "1");
+                self.inbox.set_setting(&self.skey("phone_replayed"), "1");
+                self.forget_unseen_contacts();
+                if client.status().audience().is_none() {
+                    log::warn!("whatsapp: the phone gave no status audience");
+                }
                 let n: i64 = self.inbox.db().query_row("SELECT COUNT(*) FROM wa_contact WHERE slot=?", [self.slot], |r| r.get(0)).unwrap_or(0);
                 log::info!("whatsapp: address book synced ({n} contacts)");
             }
             Ok(Ok(_)) => log::warn!("whatsapp: address book partly synced"),
             Ok(Err(e)) => log::warn!("whatsapp: address book sync failed: {e}"),
             Err(_) => log::warn!("whatsapp: address book sync timed out"),
+        }
+    }
+
+    /// After a whole replay of the address book: the contacts it didn't name (deleted on the
+    /// phone while this wasn't followed here).
+    fn forget_unseen_contacts(&self) {
+        let seen = self.lock().replayed.clone().unwrap_or_default();
+        if seen.is_empty() {
+            return; // nothing came: rather a replay not handled yet than an empty address book
+        }
+        let kept: Vec<String> = {
+            let db = self.inbox.db();
+            let Ok(mut st) = db.prepare("SELECT jid FROM wa_contact WHERE slot=?") else { return };
+            st.query_map([self.slot], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default()
+        };
+        for jid in kept {
+            if !self.with_alias(&jid).iter().any(|j| seen.contains(j)) {
+                self.contact_removed(&jid);
+            }
         }
     }
 
@@ -1215,9 +1386,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let inbox = Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap());
+        inbox.set_setting("wa.me", "41790000010@s.whatsapp.net");
         let wa = Wa::new(inbox.clone(), dir.clone(), 0);
+        let group = wa.room("120363000000000001@g.us", true, "Famille").unwrap();
         let uid = Inbox::user_id(NET, "41790000001@s.whatsapp.net");
-        inbox.set_member("!g:omni.local", &uid, "vieux pseudo", "");
+        inbox.set_member(&group, &uid, "vieux pseudo", "");
         wa.contact_name("41790000001@s.whatsapp.net", "Bob Durand");
         let shown: String = inbox
             .db()
@@ -1228,6 +1401,80 @@ mod tests {
             )
             .unwrap();
         assert_eq!(shown, "Bob Durand");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two accounts: the first one's address-book name for a person never shows in a group of
+    /// the second one; each account's groups show its own names.
+    #[test]
+    fn address_book_names_stay_with_their_account() {
+        let dir = std::env::temp_dir().join(format!("omni-wa-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let inbox = Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap());
+        let (a, b) = (Wa::new(inbox.clone(), dir.clone(), 0), Wa::new(inbox.clone(), dir.clone(), 1));
+        inbox.set_setting(&a.skey("me"), "41790000010@s.whatsapp.net");
+        inbox.set_setting(&b.skey("me"), "41790000020@s.whatsapp.net");
+        let ga = a.room("120363000000000001@g.us", true, "Famille").unwrap();
+        let gb = b.room("120363000000000002@g.us", true, "Travail").unwrap();
+        let bob = "41790000003@s.whatsapp.net";
+        let uid = Inbox::user_id(NET, bob);
+        a.sender_seen(&ga, bob, true);
+        b.sender_seen(&gb, bob, true);
+        a.contact_name(bob, "Mon chéri");
+        b.push_name(bob, "Bob");
+        let shown = |room: &str| -> String {
+            inbox
+                .db()
+                .query_row(
+                    "SELECT COALESCE(NULLIF(m.displayname, ''), p.displayname, '') FROM member m LEFT JOIN profile p ON p.user_id=m.user_id WHERE m.room_id=? AND m.user_id=?",
+                    params![room, uid],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(shown(&gb), "Bob");
+        assert_eq!(shown(&ga), "Mon chéri");
+        // B's own address book names Bob in B's group without touching A's.
+        b.contact_name(bob, "Bob (boulot)");
+        assert_eq!((shown(&ga), shown(&gb)), ("Mon chéri".to_string(), "Bob (boulot)".to_string()));
+        // A group A joins later shows A's name too.
+        let ga2 = a.room("120363000000000003@g.us", true, "Amis").unwrap();
+        a.sender_seen(&ga2, bob, true);
+        assert_eq!(shown(&ga2), "Mon chéri");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An only account's names are on the profiles; once a second one is linked they go back to
+    /// the first one's chats. A contact deleted on the phone is one no more.
+    #[test]
+    fn names_leave_the_profiles_and_deleted_contacts_go() {
+        let dir = std::env::temp_dir().join(format!("omni-wa-second-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let inbox = Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap());
+        let a = Wa::new(inbox.clone(), dir.clone(), 0);
+        inbox.set_setting(&a.skey("me"), "41790000010@s.whatsapp.net");
+        let (bob, eve) = ("41790000003@s.whatsapp.net", "41790000004@s.whatsapp.net");
+        let ga = a.room("120363000000000001@g.us", true, "Famille").unwrap();
+        a.sender_seen(&ga, bob, true);
+        a.contact_name(bob, "Mon chéri");
+        let profile = || -> String { inbox.db().query_row("SELECT displayname FROM profile WHERE user_id=?", [Inbox::user_id(NET, bob)], |r| r.get(0)).unwrap() };
+        let member = || -> String { inbox.db().query_row("SELECT displayname FROM member WHERE room_id=? AND user_id=?", params![ga, Inbox::user_id(NET, bob)], |r| r.get(0)).unwrap() };
+        assert_eq!((profile(), member()), ("Mon chéri".to_string(), String::new()));
+        let b = Wa::new(inbox.clone(), dir.clone(), 1);
+        inbox.set_setting(&b.skey("me"), "41790000020@s.whatsapp.net");
+        b.scope_names();
+        assert_eq!((profile(), member()), ("+41790000003".to_string(), "Mon chéri".to_string()));
+        // Restarted: the name stays.
+        a.init_identity();
+        assert_eq!(member(), "Mon chéri");
+        // A replay that names only Eve: Bob was deleted on the phone.
+        a.lock().replayed = Some(Default::default());
+        a.contact_name(eve, "Eve");
+        a.forget_unseen_contacts();
+        assert_eq!((a.contact_of(bob), a.contact_of(eve)), (None, Some("Eve".to_string())));
+        assert_eq!((profile(), member()), ("+41790000003".to_string(), String::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

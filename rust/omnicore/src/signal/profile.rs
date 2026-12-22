@@ -69,10 +69,13 @@ impl Signal {
         self.store.set_contact(aci, &c);
         let version = zk::profile_key_version(&key, &uuid_bytes(aci));
         let r = conn.request("GET", &format!("/v1/profile/{aci}/{version}"), None, &[]).await?.check("profile")?.json();
+        // Only the profile's own fields are written, over the contact as it is by then: the
+        // address book or a block may have changed it during the requests.
+        let mut got = serde_json::Map::new();
         if let Some(name) = r["name"].as_str().filter(|n| !n.is_empty()) {
             let n = zk::profile_name(&zk::decrypt_profile_field(&key, &unb64(name))?);
             if !n.is_empty() {
-                c["profile"] = json!(n);
+                got.insert("profile".into(), json!(n));
             }
         }
         if let Some(path) = r["avatar"].as_str().filter(|p| !p.is_empty())
@@ -80,13 +83,20 @@ impl Signal {
                 match self.download_avatar(&key, path).await {
                     Ok(img) => {
                         if let Ok((uri, _)) = self.inbox.save_media("", &img, "image/jpeg", "avatar.jpg") {
-                            c["avatar"] = json!(uri);
-                            c["avatar_path"] = json!(path);
+                            got.insert("avatar".into(), json!(uri));
+                            got.insert("avatar_path".into(), json!(path));
                         }
                     }
                     Err(e) => log::info!("signal avatar: {e}"),
                 }
             }
+        let mut c = self.store.contact(aci);
+        if unb64(c["pk"].as_str().unwrap_or_default()) != key {
+            return Ok(()); // another profile key since: read again with it
+        }
+        for (k, v) in got {
+            c[k] = v;
+        }
         self.store.set_contact(aci, &c);
         if self.me().as_deref() == Some(aci)
             && let Some(mut a) = self.store.account()

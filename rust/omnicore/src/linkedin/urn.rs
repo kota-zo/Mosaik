@@ -49,7 +49,6 @@ pub fn tuple(id: &str) -> Vec<&str> {
 }
 
 /// The type of a URN ("fsd_profile", "msg_conversation"): the segment before the id.
-#[cfg(test)]
 pub fn kind(urn: &str) -> Option<&str> {
     split(urn).map(|(p, _)| p.rsplit(':').next().unwrap_or(p))
 }

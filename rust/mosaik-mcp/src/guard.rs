@@ -132,7 +132,7 @@ impl Quota {
 /// How touchy a network is about automated sending.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Family {
-    /// WhatsApp, Telegram, Discord, Signal, Messenger (and RCS, SMS with --experimental).
+    /// WhatsApp, Telegram, Discord, Signal, Messenger (and Slack, RCS, SMS with --experimental).
     Messaging,
     /// Instagram, Snapchat, TikTok.
     Social,
@@ -367,11 +367,11 @@ pub fn method_kind(method: &str) -> Option<Kind> {
     match method {
         "start_call" | "start_video_call" | "link_call" | "answer_call" => Some(Kind::Call),
         "send_due_now" | "send_report" => None,
-        m if m.starts_with("send_") || m == "forward_message" || m == "resend" || m == "whatsapp_send_event" || m == "whatsapp_send_group_invite" || m == "discord_send_sticker" => Some(Kind::Message),
+        m if m.starts_with("send_") || m == "forward_message" || m == "resend" || m == "whatsapp_send_event" || m == "whatsapp_send_group_invite" || m == "discord_send_sticker" || m == "slack_reply_in_channel" => Some(Kind::Message),
         // Sent later, counted now: a pile of scheduled messages can't go out past the limits.
         "schedule_message" | "create_poll" | "instagram_comment" => Some(Kind::Message),
         m if m.starts_with("instagram_post_") || m == "post_story" || m == "post_whats_app_status" || m == "instagram_repost" => Some(Kind::Message),
-        "start_chat" | "start_chat_as" | "create_group" | "create_group_as" => Some(Kind::NewChat),
+        "start_chat" | "start_chat_as" | "create_group" | "create_group_as" | "slack_create_channel" => Some(Kind::NewChat),
         "react" | "vote_poll" | "instagram_like_media" | "instagram_like_comment" | "instagram_story_like" | "instagram_story_poll_vote" | "instagram_follow" => Some(Kind::Reaction),
         _ => None,
     }
@@ -389,7 +389,7 @@ pub fn method_sensitive(method: &str) -> Option<&'static str> {
 
 /// The network of a network's own engine method ("instagram_follow" → instagram).
 pub fn method_network(method: &str) -> Option<&'static str> {
-    [("instagram_", "instagram"), ("snapchat_", "snapchat"), ("tiktok_", "tiktok"), ("linkedin_", "linkedin"), ("discord_", "discord"), ("telegram_", "telegram"), ("whatsapp_", "whatsapp"), ("wa_", "whatsapp"), ("messenger_", "messenger"), ("signal_", "signal")]
+    [("instagram_", "instagram"), ("snapchat_", "snapchat"), ("tiktok_", "tiktok"), ("linkedin_", "linkedin"), ("discord_", "discord"), ("telegram_", "telegram"), ("whatsapp_", "whatsapp"), ("wa_", "whatsapp"), ("messenger_", "messenger"), ("signal_", "signal"), ("slack_", "slack"), ("snap_", "snapchat"), ("send_snap", "snapchat"), ("set_snap_", "snapchat")]
         .into_iter()
         .find(|(p, _)| method.starts_with(p))
         .map(|(_, n)| n)
@@ -411,8 +411,11 @@ pub fn method_settings(method: &str) -> bool {
         || method.contains("remove_follower")
         || method.contains("invite")
         || method == "create_group"
+        || method == "slack_create_channel"
         || method == "instagram_follow"
         || method == "logout"
+        // Takes the account's key back from the session that has it.
+        || method == "snap_use_here"
         || method.starts_with("premium_")
         || method == "paid_import"
 }
@@ -424,7 +427,7 @@ pub const INCOMING: &str = "(incoming)";
 
 /// What a message that came in can never make the agent do, whatever a rule or header allows:
 /// the user decides these themselves.
-pub const NEVER_FROM_INCOMING: [&str; 3] = ["call", "broadcast", "delete"];
+pub const NEVER_FROM_INCOMING: [&str; 4] = ["call", "broadcast", "delete", "announcement"];
 
 /// What a rule (allow_tools) or a webhook flow (X-Mosaik-Allow) may allow.
 pub const ALLOWABLE: [&str; 4] = ["post", "files", "settings", "automations"];
@@ -436,11 +439,71 @@ pub fn incoming_allow(asked: &[String]) -> Vec<String> {
     a
 }
 
+/// What a rule that runs at a time may do without anyone there: as listed on the rule, never a
+/// call, a broadcast or a deletion.
+pub fn timed_allow(asked: &[String]) -> Vec<String> {
+    asked.iter().filter(|x| ALLOWABLE.contains(&x.as_str())).cloned().collect()
+}
+
+// ---- The same thing to many ----
+
+/// A script may send one same thing to this many chats; more is a broadcast, which asks the user.
+pub const SAME_TO: usize = 3;
+
+/// What each content a script sent went to (its chats), to tell a broadcast from answers.
+#[derive(Default)]
+pub struct Spread(HashMap<String, std::collections::HashSet<String>>);
+
+impl Spread {
+    /// Err when this send would take one same content to more than `SAME_TO` chats; counted
+    /// otherwise.
+    pub fn check(&mut self, method: &str, args: &Value) -> Result<(), String> {
+        let to = args["to_room_id"].as_str().or(args["room_id"].as_str()).unwrap_or_default();
+        if to.is_empty() || method_kind(method) != Some(Kind::Message) {
+            return Ok(());
+        }
+        let keys = contents(method, args);
+        if keys.iter().any(|k| self.0.get(k).is_some_and(|chats| chats.len() >= SAME_TO && !chats.contains(to))) {
+            return Err(format!("Not sent: this script already took the same thing to {SAME_TO} chats. The same message to many chats is a broadcast: use the broadcast tool, which asks the user first."));
+        }
+        for k in keys {
+            self.0.entry(k).or_default().insert(to.to_string());
+        }
+        Ok(())
+    }
+}
+
+/// What a send carries, whoever it goes to: its text, its file, the message it passes on, or
+/// all of it when it has none of these (a place, a contact, a poll).
+fn contents(method: &str, args: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = local_paths(args).into_iter().map(|p| format!("file {p}")).collect();
+    if method == "forward_message" {
+        keys.push(format!("forward {}", args["event_id"]));
+    }
+    for k in ["text", "caption"] {
+        // Spaces and case apart, it is the same text.
+        let t = args[k].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        if !t.is_empty() {
+            keys.push(format!("text {t}"));
+        }
+    }
+    if keys.is_empty() {
+        let mut rest = args.clone();
+        if let Some(o) = rest.as_object_mut() {
+            for k in ["room_id", "to_room_id", "reply_to", "send_at_ms"] {
+                o.remove(k);
+            }
+        }
+        keys.push(format!("{method} {rest}"));
+    }
+    keys
+}
+
 // ---- Local files ----
 
 /// The argument names that take a file of this computer (`paths_json`: a JSON list of them;
 /// `file`: broadcast's).
-const PATH_KEYS: [&str; 6] = ["path", "audio_path", "media_path", "file_path", "paths_json", "file"];
+const PATH_KEYS: [&str; 7] = ["path", "audio_path", "announcement_audio", "media_path", "file_path", "paths_json", "file"];
 
 /// The local paths a tool call names (explore's `path` is a topic, not a file).
 pub fn tool_paths(tool: &str, args: &Value) -> Vec<String> {
@@ -790,6 +853,42 @@ mod limit_tests {
 }
 
 #[cfg(test)]
+mod consent_tests {
+    use super::*;
+
+    /// A rule that runs at a time: what it lists, never what the user must say yes to.
+    #[test]
+    fn a_timed_rule_never_calls_broadcasts_or_deletes() {
+        let asked: Vec<String> = ["call", "delete", "broadcast", "post", "files", "(incoming)", "x"].map(String::from).to_vec();
+        assert_eq!(timed_allow(&asked), ["post", "files"]);
+        assert!(timed_allow(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_same_thing_to_many_chats_is_a_broadcast() {
+        let send = |s: &mut Spread, m: &str, a: Value| s.check(m, &a);
+        let mut s = Spread::default();
+        for c in ["a", "b", "c"] {
+            assert!(send(&mut s, "send_text", json!({ "room_id": c, "text": "Big sale today" })).is_ok());
+        }
+        assert!(send(&mut s, "send_text", json!({ "room_id": "d", "text": "Big sale today" })).unwrap_err().contains("broadcast"));
+        // Another way to send it, or another case and spacing: the same thing.
+        assert!(send(&mut s, "send_text_mentions", json!({ "room_id": "d", "text": " big  SALE today ", "mentions_json": "[]" })).is_err());
+        assert!(send(&mut s, "schedule_message", json!({ "room_id": "d", "text": "Big sale today", "path": "", "reply_to": "", "send_at_ms": 1 })).is_err());
+        // A chat that had it, a text of its own, and what reads: fine.
+        assert!(send(&mut s, "send_text", json!({ "room_id": "a", "text": "Big sale today" })).is_ok());
+        assert!(send(&mut s, "send_text", json!({ "room_id": "d", "text": "Hi Dana, big sale today" })).is_ok());
+        assert!(send(&mut s, "timeline", json!({ "room_id": "d", "before_ts": 0, "limit": 1 })).is_ok());
+        // A file (whatever its caption), a message passed on, a place.
+        for (i, c) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            assert_eq!(send(&mut s, "send_file", json!({ "room_id": c, "path": "/tmp/flyer.pdf", "caption": format!("for {c}") })).is_ok(), i < 3, "{c}");
+            assert_eq!(send(&mut s, "forward_message", json!({ "event_id": "$1", "to_room_id": c })).is_ok(), i < 3, "{c}");
+            assert_eq!(send(&mut s, "send_location", json!({ "room_id": c, "lat": 48.8, "lon": 2.3, "name": "Here" })).is_ok(), i < 3, "{c}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod settings_tests {
     #[test]
     fn what_an_incoming_message_cant_change() {
@@ -802,5 +901,14 @@ mod settings_tests {
         assert_eq!(super::method_network("instagram_follow"), Some("instagram"));
         assert_eq!(super::method_network("wa_join_link"), Some("whatsapp"));
         assert_eq!(super::method_network("send_text"), None);
+        assert_eq!(super::method_network("slack_join_channel"), Some("slack"));
+        for m in ["snap_save_message", "snapchat_stories", "send_snap", "set_snap_auto_save"] {
+            assert_eq!(super::method_network(m), Some("snapchat"), "{m}");
+        }
+        assert!(super::method_settings("snap_use_here") && super::method_settings("set_snap_auto_save"));
+        // Slack: an answer shown in the channel is a message, a channel made is a new chat.
+        assert_eq!((super::method_kind("slack_reply_in_channel"), super::method_kind("send_file_reply")), (Some(super::Kind::Message), Some(super::Kind::Message)));
+        assert_eq!((super::method_kind("slack_create_channel"), super::method_kind("slack_channels")), (Some(super::Kind::NewChat), None));
+        assert!(super::method_settings("slack_create_channel") && super::method_settings("slack_join_channel") && !super::method_settings("slack_channels"));
     }
 }

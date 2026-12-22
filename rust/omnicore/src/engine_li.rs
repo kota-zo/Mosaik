@@ -105,6 +105,8 @@ impl Engine {
         let mut seen = std::collections::HashSet::new();
         rows.map(|rows| {
             rows.flatten()
+                // The private space's people are not suggested (whatever the session).
+                .filter(|(_, _, _, room)| !self.inbox.private.has(room))
                 .filter_map(|(user, name, avatar, room)| {
                     let id = li_person(&user)?;
                     seen.insert(id.clone()).then(|| json!({ "id": id, "name": name, "avatar_url": avatar, "identifiers": [format!("{NET}:{id}")], "mxid": user, "dm_room_mxid": room }))

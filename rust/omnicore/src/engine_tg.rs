@@ -82,6 +82,7 @@ impl Engine {
                         }
                 });
             }
+            crate::slack::NET => self.sk_push_state(room, s),
             crate::dc::NET => {
                 let Some((_, _, portal)) = self.inbox.portal(room) else { return };
                 let dc = self.dc_of(room);

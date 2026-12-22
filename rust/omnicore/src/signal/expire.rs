@@ -49,30 +49,53 @@ impl Signal {
         self.store.start_expiring(room, upto, now() as i64);
     }
 
-    /// The messages whose time is up, gone.
+    /// The messages whose time is up, gone. One that couldn't be removed keeps its timer, and
+    /// is tried again on the next sweep.
     pub(super) fn sweep_expired(&self) {
         for (room, remote) in self.store.due_expiring(now() as i64) {
-            self.remove_message(&room, &remote);
-            self.store.remove_expiring(&room, &remote);
+            if self.remove_message(&room, &remote) {
+                self.store.remove_expiring(&room, &remote);
+            }
         }
     }
 
-    /// Looks for messages whose time is up while this connection's generation runs.
-    pub(super) fn run_expiry(&self, generation: u64) {
-        let me = self.clone();
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
-                while me.lock().generation == generation && me.paired() {
-                    me.sweep_expired();
-                    let wait = me
-                        .store
-                        .next_expiry()
-                        .map(|t| Duration::from_millis((t - now() as i64).clamp(200, SWEEP_EVERY.as_millis() as i64) as u64))
-                        .unwrap_or(SWEEP_EVERY);
-                    tokio::time::sleep(wait).await;
-                }
-            });
+    /// Looks for messages whose time is up as long as the account is linked: connected or not
+    /// (a paused network still shows its chats here, so their messages must still go). One loop
+    /// per account, whatever the reconnections.
+    pub(super) fn run_expiry(&self) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        {
+            let mut s = self.lock();
+            if s.expiring {
+                return;
+            }
+            s.expiring = true;
         }
+        let me = self.clone();
+        rt.spawn(async move {
+            loop {
+                {
+                    let mut s = me.lock();
+                    if !me.paired() {
+                        s.expiring = false;
+                        return;
+                    }
+                }
+                me.sweep_expired();
+                let wait = me
+                    .store
+                    .next_expiry()
+                    .map(|t| Duration::from_millis((t - now() as i64).clamp(200, SWEEP_EVERY.as_millis() as i64) as u64))
+                    .unwrap_or(SWEEP_EVERY);
+                tokio::time::sleep(wait).await;
+            }
+        });
+    }
+
+    /// Disappearing messages kept going while the network is paused (no connection).
+    pub fn keep_expiring(&self, rt: &tokio::runtime::Handle) {
+        let _rt = rt.enter();
+        self.run_expiry();
     }
 
     /// The timer of a chat changed by a message: shown in it as Signal's apps do.

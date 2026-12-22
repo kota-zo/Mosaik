@@ -370,6 +370,8 @@ impl Signal {
         // reactions and later edits point at. It shows its latest text.
         let ts = item.revisions.first().map_or(item.sent, |r| r.sent);
         let id = msg_id(&author, ts);
+        // Already imported (a backup read again) or received live: its unread was counted then.
+        let known = chat.room.as_deref().is_some_and(|r| self.inbox.event_of(r, &id).is_some());
         let to = (mine && !chat.peer.is_empty()).then_some(chat.peer.as_str());
         let mut d = Data { timestamp: ts, ..Default::default() };
         if let Some(g) = &chat.group {
@@ -377,6 +379,8 @@ impl Signal {
             d.group_revision = g.revision;
         }
         (d.expire_timer, d.expire_timer_version) = ((chat.info.expire_timer_ms / 1000) as u32, chat.info.expire_timer_version);
+        // The message's own timer (a permanent message stays when the chat's timer is on now).
+        d.history_expiry = Some(((item.expires_in_ms / 1000) as u32, item.expire_start));
         let Some(room) = chat.room.clone() else { return false };
         let mut missing = false;
         let keep = |a: &Attachment, missing: &mut bool| {
@@ -429,6 +433,9 @@ impl Signal {
             let content = json!({ "msgtype": "m.notice", "body": "Media not transferred (older than 45 days)", "com.omnichat.unsupported": true });
             let remote_sender = if mine { "" } else { author.as_str() };
             self.inbox.add_message(NET, NewMessage { room: &room, remote_id: &id, remote_sender, mine, ts: ts as i64, content, status: "sent", live: false });
+            if let Some((secs, started)) = d.history_expiry {
+                self.note_expiring(&room, &id, secs, mine, ts, if started == 0 && mine { ts } else { started });
+            }
         } else {
             self.apply_data(&author, &d, ts, to, false).await;
         }
@@ -442,7 +449,9 @@ impl Signal {
             self.inbox.react_from_history(NET, &room, &id, if by_me { "" } else { by }, by_me, &r.emoji, r.ts as i64);
         }
         if item.incoming && !item.read {
-            chat.unread.push(ts as i64);
+            if !known {
+                chat.unread.push(ts as i64);
+            }
         } else {
             chat.read_upto = chat.read_upto.max(ts as i64);
         }
@@ -454,7 +463,21 @@ impl Signal {
         let content = json!({ "msgtype": "m.notice", "body": "" });
         let remote_sender = if mine { "" } else { author };
         let Some(event) = self.inbox.add_message(NET, NewMessage { room, remote_id: id, remote_sender, mine, ts: ts as i64, content, status: "sent", live: false }) else {
-            return false;
+            // Already here (a live copy, or an earlier import): deleted since on the phone, so
+            // deleted here too, every part of it, as the chat's "keep deleted" choice says.
+            let parts: Vec<String> = {
+                let db = self.inbox.db();
+                let Ok(mut st) = db.prepare("SELECT remote_id FROM rs_message WHERE room_id=?1 AND (remote_id=?2 OR remote_id LIKE ?2 || '/%')") else { return false };
+                st.query_map(rusqlite::params![room, id], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default()
+            };
+            if parts.is_empty() {
+                return false;
+            }
+            for p in &parts {
+                self.inbox.redact(room, p);
+            }
+            chat.read_upto = chat.read_upto.max(ts as i64);
+            return true;
         };
         self.inbox.redact(room, id);
         // Nothing of it was kept: there was nothing to keep.
@@ -670,5 +693,8 @@ mod tests {
         let before = count();
         sg.import_history(&gz, None).await.unwrap();
         assert_eq!(count(), before);
+        // Read again, the backup doesn't count its unread messages twice.
+        let unread: i64 = sg.inbox.db().query_row("SELECT unread FROM room WHERE room_id=?", [&dm], |r| r.get(0)).unwrap();
+        assert_eq!(unread, 2);
     }
 }

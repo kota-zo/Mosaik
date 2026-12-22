@@ -333,13 +333,11 @@ impl Ig {
             if status.is_none() && last == 0 {
                 continue;
             }
-            // 1 is active now; anything else is away, with the last time seen when given.
-            let online = status == Some(1);
             for room in self.dm_rooms_of(&id) {
                 let was = self.inbox.presence(&room);
                 let was_online = was.get("online").and_then(Value::as_bool);
                 let was_last = was.get("last_seen").and_then(Value::as_i64).unwrap_or(0);
-                if was_online != Some(online) || (!online && last > was_last + 60_000) {
+                if let Some((online, last)) = presence_now(was_online, was_last, status, last) {
                     self.inbox.set_presence(&room, online, last);
                 }
             }
@@ -373,7 +371,7 @@ impl Ig {
             if !sender.is_empty() && Some(&sender) == self.me().as_ref() {
                 continue;
             }
-            let user = self.dm_user(&room, &sender);
+            let Some(user) = self.typing_user(&room, &sender) else { continue };
             let timeout = if status > 0 { ttl } else { 0 };
             log::info!("instagram realtime: typing status {status}, ttl {ttl} ms, sent {} ms after its own time", now_ms() - value.get("timestamp").and_then(|t| t.as_i64().or_else(|| t.as_str().and_then(|x| x.parse().ok()))).map(|t| if t > 10_000_000_000_000 { t / 1000 } else { t }).unwrap_or(now_ms()));
             self.inbox.emit("typing", &room, "", NET, Some(json!({ "user_id": user, "timeout_ms": timeout, "type": "text" })));
@@ -404,8 +402,9 @@ impl Ig {
         })
     }
 
-    /// The member typing: found by Instagram ID, else the chat's other person.
-    fn dm_user(&self, room: &str, sender: &str) -> String {
+    /// The member typing: found by Instagram ID, else a 1:1 chat's other person (in a group,
+    /// someone not known here is never taken for another member).
+    fn typing_user(&self, room: &str, sender: &str) -> Option<String> {
         let db = self.inbox.db();
         if !sender.is_empty()
             && let Ok(u) = db.query_row(
@@ -413,12 +412,25 @@ impl Ig {
                 rusqlite::params![room, Inbox::user_id(NET, sender), sender],
                 |r| r.get::<_, String>(0),
             ) {
-                return u;
+                return Some(u);
             }
+        let dm = db.query_row("SELECT is_dm FROM room WHERE room_id=?", [room], |r| r.get::<_, bool>(0)).unwrap_or(false);
+        if !dm {
+            return (!sender.is_empty()).then(|| Inbox::user_id(NET, sender));
+        }
         let me = self.lock().session.as_ref().map(|s| Inbox::user_id(NET, &s.me)).unwrap_or_default();
         db.query_row("SELECT user_id FROM member WHERE room_id=?1 AND user_id<>?2 LIMIT 1", rusqlite::params![room, me], |r| r.get(0))
-            .unwrap_or_else(|_| Inbox::user_id(NET, sender))
+            .ok()
+            .or_else(|| (!sender.is_empty()).then(|| Inbox::user_id(NET, sender)))
     }
+}
+
+/// Someone's presence after an update, (online, last seen), None when nothing changed. 1 is
+/// active now, another status is away; an update with only a last activity leaves whether they
+/// are active as it was, and the last time seen never goes back.
+fn presence_now(was_online: Option<bool>, was_last: i64, status: Option<i64>, last: i64) -> Option<(bool, i64)> {
+    let online = status.map(|s| s == 1).unwrap_or(was_online.unwrap_or(false));
+    (was_online != Some(online) || (!online && last > was_last + 60_000)).then_some((online, last.max(was_last)))
 }
 
 /// A JSON value's outline for the log: keys, numbers' kinds, no values (no IDs, no names).
@@ -466,6 +478,15 @@ mod tests {
         assert_eq!(&f[6..13], &[0x02, 0x80, 0x3c, 0x16, 0x02, 0x18, 0x4f]);
         let body = [0x5c, 0x29, 0x1c, 0x4c, 0x7b, b'{', b'"', b'a', b'"', b':', b'1', b'}', 0, 0];
         assert_eq!(json_in(&body).unwrap()["a"], 1);
+    }
+
+    #[test]
+    fn a_last_activity_alone_does_not_put_someone_away() {
+        assert_eq!(presence_now(Some(true), 5, None, 900_000), None);
+        assert_eq!(presence_now(Some(true), 5, Some(0), 900_000), Some((false, 900_000)));
+        assert_eq!(presence_now(Some(false), 900_000, Some(1), 0), Some((true, 900_000)));
+        assert_eq!(presence_now(None, 0, None, 900_000), Some((false, 900_000)));
+        assert_eq!(presence_now(Some(false), 900_000, Some(0), 100), None);
     }
 
     #[test]

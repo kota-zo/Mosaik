@@ -206,7 +206,7 @@ pub(crate) fn chats_of(updates: &tl::enums::Updates) -> Vec<String> {
         .iter()
         .filter_map(|c| match c {
             tl::enums::Chat::Chat(c) => Some(format!("-{}", c.id)),
-            tl::enums::Chat::Channel(c) => Some(format!("-100{}", c.id)),
+            tl::enums::Chat::Channel(c) => Some(groups::channel_remote(c.id)),
             _ => None,
         })
         .collect()
@@ -705,6 +705,11 @@ impl Tg {
         }
     }
 
+    /// Whether a login here waits for the account's password (kept in memory only).
+    pub(crate) fn asks_password(&self) -> bool {
+        self.lock().password.is_some()
+    }
+
     // ---- QR login with the paired phone (link/) ----
     //
     // Telegram's own "log in by QR code": this device asks for a login token
@@ -1173,14 +1178,14 @@ impl Tg {
                     // Channels and supergroups number their messages on their own: a deletion
                     // there names its channel. Other deletions are of private chats and small
                     // groups, which share one numbering (never a channel's message).
-                    let channel = d.channel_id().map(|c| format!("-100{c}"));
+                    let channel = d.channel_id().map(groups::channel_remote);
                     let me = self.me().unwrap_or_default();
                     for id in d.messages() {
                         let rooms: Vec<String> = {
                             let db = self.inbox.db();
                             let Ok(mut st) = db.prepare(
                                 "SELECT m.room_id FROM rs_message m JOIN room r ON r.room_id=m.room_id WHERE r.network=?1 AND m.remote_id=?2
-                                   AND (CASE WHEN ?3 = '' THEN r.portal_id NOT LIKE '-100%' ELSE (r.portal_id = ?3 OR r.portal_id LIKE ?3 || '/%') END) AND r.login_id=?4",
+                                   AND (CASE WHEN ?3 = '' THEN CAST(r.portal_id AS INTEGER) >= -1000000000000 ELSE (r.portal_id = ?3 OR r.portal_id LIKE ?3 || '/%') END) AND r.login_id=?4",
                             ) else { continue };
                             st.query_map(rusqlite::params![NET, id.to_string(), channel.clone().unwrap_or_default(), me], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
                         };
@@ -1244,7 +1249,7 @@ impl Tg {
             // Supergroups and channels: read up to there by someone (Telegram doesn't say who).
             // The message may be in one of the forum's topics.
             U::ReadChannelOutbox(r) => {
-                let remote = format!("-100{}", r.channel_id);
+                let remote = groups::channel_remote(r.channel_id);
                 if let Some(room) = self.room_with_message(&remote, r.max_id).or_else(|| self.room_of_remote(&remote)) {
                     self.inbox.receipt(NET, &room, &remote, &r.max_id.to_string(), now_ms());
                 }
@@ -1263,7 +1268,7 @@ impl Tg {
             U::ChatUserTyping(_) | U::ChannelUserTyping(_) => {
                 let (chat, topic, from, action) = match u {
                     U::ChatUserTyping(t) => (format!("-{}", t.chat_id), None, &t.from_id, &t.action),
-                    U::ChannelUserTyping(t) => (format!("-100{}", t.channel_id), t.top_msg_id, &t.from_id, &t.action),
+                    U::ChannelUserTyping(t) => (groups::channel_remote(t.channel_id), t.top_msg_id, &t.from_id, &t.action),
                     _ => return,
                 };
                 let Some(room) = self.room_of_remote(&topic_portal(&chat, topic.unwrap_or(1))) else { return };

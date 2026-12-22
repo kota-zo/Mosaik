@@ -133,16 +133,10 @@ pub(super) fn subscribe_payload(device: &str, seq: i64, snapshot_ms: i64, failur
 
 /// Each delta of a delta operation: (type name, thread_fbid, uq_seq_id).
 pub(super) fn deltas(text: &str) -> Vec<(String, String, i64)> {
-    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-    let wrappers: Vec<Value> = match v {
-        Value::Array(a) => a,
-        o @ Value::Object(_) => vec![o],
-        _ => Vec::new(),
-    };
     let s = |d: &Value, k: &str| d.get(k).map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).unwrap_or_default();
-    wrappers
+    // The same envelope as the read and state deltas (read_sync.rs), a delta alone included.
+    super::read_sync::delta_items(text)
         .iter()
-        .flat_map(|w| w.pointer("/data/slide_delta_processor").and_then(Value::as_array).cloned().unwrap_or_default())
         .map(|d| (s(&d, "__typename"), s(&d, "thread_fbid").trim_matches('"').to_string(), s(&d, "uq_seq_id").parse().unwrap_or(0)))
         .collect()
 }
@@ -315,12 +309,16 @@ impl Ig {
                     for (kind, thread, uq) in deltas(&text) {
                         *seq = (*seq).max(uq);
                         log::info!("instagram sync socket: {kind}");
-                        // A read alone changes no message: the thread isn't read again for it.
-                        if thread.is_empty() || (reads.contains(&thread) && matches!(kind.as_str(), "SlideUQPPMarkRead" | "SlideUQPPReadReceipt" | "SlideUQPPIGMarkThreadUnread"))
-                            || matches!(kind.as_str(), "SlideUQPPChangeMuteSettings" | "SlideUQPPPinnedThread") {
+                        if thread.is_empty() || thread == "null" {
                             continue;
                         }
+                        // A read, a mute or a pin alone changes no message: a known thread isn't
+                        // read again for it (it was applied above). One of a thread not known
+                        // here could not be applied: the inbox is read again for it.
+                        let state_only = (reads.contains(&thread) && matches!(kind.as_str(), "SlideUQPPMarkRead" | "SlideUQPPReadReceipt" | "SlideUQPPIGMarkThreadUnread"))
+                            || matches!(kind.as_str(), "SlideUQPPChangeMuteSettings" | "SlideUQPPPinnedThread");
                         match self.room_of_thread_id(&thread) {
+                            Some(_) if state_only => {}
                             Some(room) => {
                                 threads.insert(room);
                             }

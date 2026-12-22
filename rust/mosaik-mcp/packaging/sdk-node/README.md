@@ -19,8 +19,9 @@ for await (const chat of mosaik.chats.all({ network: "whatsapp", unread_only: tr
 }
 await mosaik.messages.send(chatId, "On my way", { idempotencyKey: true });
 
-// Events as they happen (long poll), from now on:
-for await (const ev of mosaik.events.stream({ types: ["message.received", "account.status"] })) {
+// Events as they happen (long poll), from now on. Pass an AbortSignal to stop a pending poll:
+const controller = new AbortController();
+for await (const ev of mosaik.events.stream({ types: ["message.received", "account.status"], signal: controller.signal })) {
   console.log(ev.seq, ev.type, ev.data);
 }
 ```
@@ -48,9 +49,12 @@ Each failure throws a `MosaikError` with `status`, `code` and `message`:
 | `forbidden` | 403 | the user said no, the token can't do it, or sending is stopped |
 | `not_found` | 404 | no such chat, message or route |
 | `in_progress` | 409 | the same Idempotency-Key is still running |
+| `outcome_unknown` | 409 | check what happened before trying again; do not generate a new key automatically |
+| `invalid_response` | 2xx | the server returned an invalid response or a cursor that did not advance |
 | `idempotency_mismatch` | 422 | that key was used for another request |
 | `rate_limited` | 429 | a send limit was reached: wait |
 | `failed` | 422 | the network refused it: see `message` |
 
-The client retries GET requests on 409, 429, 5xx and network failures. It also retries requests
-that carry an idempotency key. A POST without a key is never sent twice.
+GET requests and requests with an idempotency key are eligible for retries on network errors,
+including interrupted response bodies, on 429 and 5xx, and on 409 only when the code is
+`in_progress`. A POST without a key is never sent twice. Aborted requests are not retried.

@@ -149,10 +149,11 @@ pub fn parse_login_page(html: &str) -> Option<LoginPage> {
 pub fn login_error(html: &str) -> Option<String> {
     let i = html.find("class=\"_3403")?;
     let box_ = &html[i..];
-    let end = box_.find("</div></div>").map(|e| e + 6).unwrap_or(box_.len().min(2000));
+    // Cut on a character (the answer is in the user's language).
+    let box_ = box_.find("</div></div>").map_or_else(|| crate::client_id::head(box_, 2000), |e| &box_[..e + 6]);
     let mut text = String::new();
     let mut in_tag = false;
-    for c in box_[box_.find('>')? + 1..end].chars() {
+    for c in box_[box_.find('>')? + 1..].chars() {
         match c {
             '<' => {
                 in_tag = true;
@@ -408,6 +409,16 @@ mod tests {
         let Page::Refused(t) = classify(&html) else { panic!() };
         assert_eq!(refusal(&t), "The email, phone number or password is incorrect.");
         assert_eq!(refusal("You're Temporarily Blocked"), "You're Temporarily Blocked");
+    }
+
+    /// A long refusal without its usual end, in another language: cut between two characters.
+    #[test]
+    fn a_refusal_is_never_cut_inside_a_character() {
+        for pad in 0..3 {
+            let html = format!("<div class=\"_3403\">{}{}", "x".repeat(pad), "é€".repeat(900));
+            assert!(login_error(&html).unwrap().contains("é€"));
+        }
+        assert_eq!(login_error("<div class=\"_3403"), None);
     }
 
     #[test]

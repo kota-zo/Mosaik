@@ -3,7 +3,8 @@
 
 use serde_json::{Value, json};
 
-use super::types::{Message, RenderContent};
+use super::types::{Message, RenderContent, VectorImage};
+use crate::richtext::{Rich, Span};
 
 /// A photo, file, voice note or video of a message, downloaded when first shown.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +35,12 @@ pub struct Shown {
     /// The text is all the engine's words (a heading, a call): their template, parts and the
     /// person's own words after them, for the apps to write in their language (crate::said).
     pub said: Option<(&'static str, Vec<String>, String)>,
+    /// The formatting of the text (places in `text`).
+    pub spans: Vec<Span>,
+    /// The people the text names: (name, profile ID).
+    pub mentions: Vec<(String, String)>,
+    /// The feed post shared in it (its update URN), whose preview is read later.
+    pub shared: Option<String>,
 }
 
 /// The kind name LinkedIn's `mediaType` maps to.
@@ -74,7 +81,25 @@ pub fn shown(m: &Message) -> Option<Shown> {
     if let Some(subject) = m.subject.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
         s.text = subject.to_string();
     }
-    add_line(&mut s.text, &m.text());
+    // The body always shows, even when its words are also in the subject (only the very same
+    // text isn't said twice).
+    let (rich, mentions) = m.body.as_ref().map(super::rich::read).unwrap_or_default();
+    let body = rich.text.trim();
+    let lead = rich.text.len() - rich.text.trim_start().len();
+    if !body.is_empty() && body != s.text {
+        if !s.text.is_empty() {
+            s.text.push_str("\n\n");
+        }
+        let at = s.text.len();
+        s.text.push_str(body);
+        s.spans = rich
+            .spans
+            .iter()
+            .map(|p| Span { start: at + p.start.clamp(lead, lead + body.len()) - lead, end: at + p.end.clamp(lead, lead + body.len()) - lead, style: p.style.clone() })
+            .filter(|p| p.end > p.start)
+            .collect();
+        s.mentions = mentions;
+    }
     if m.format() == "SYSTEM" {
         s.notice = true;
     }
@@ -123,7 +148,7 @@ fn part(s: &mut Shown, rc: &RenderContent, index: usize, conv: &str) -> bool {
         return true;
     }
     if let Some(x) = &rc.external_media {
-        if let Some(media) = x.media.as_ref().or(x.preview_media.as_ref()).filter(|m| !m.url.is_empty()) {
+        if let Some(media) = [&x.media, &x.preview_media].into_iter().flatten().find(|m| !m.url.is_empty()) {
             s.media.push(MediaPart {
                 msgtype: "m.image", index, url: media.url.clone(), mime: "image/gif".into(), name: String::new(), size: 0,
                 w: media.original_width, h: media.original_height, duration: 0, voice: false,
@@ -149,6 +174,9 @@ fn part(s: &mut Shown, rc: &RenderContent, index: usize, conv: &str) -> bool {
     if let Some(h) = &rc.host_urn_data {
         if let Some(link) = super::urn::feed_link(&h.host_urn) {
             add_line(&mut s.text, &link);
+            if h.kind == "FEED_UPDATE" {
+                s.shared = Some(h.host_urn.clone());
+            }
         }
         return true;
     }
@@ -192,7 +220,39 @@ pub fn text_content(s: &Shown) -> Value {
             crate::said::mark_then(&mut c, template, &args, rest);
         }
     }
+    if !s.spans.is_empty() {
+        Rich { text: s.text.clone(), spans: s.spans.clone() }.content_fields(&mut c);
+    }
+    if !s.mentions.is_empty() {
+        c["com.omnichat.mentions"] =
+            s.mentions.iter().map(|(name, id)| (name.clone(), json!(crate::inbox::Inbox::user_id(super::NET, id)))).collect::<serde_json::Map<_, _>>().into();
+    }
     c
+}
+
+/// The preview of a shared feed post, from LinkedIn's answer about it (normalized: every
+/// object in `included`): who posted, what they wrote, its picture. None when it says nothing.
+pub fn feed_preview(answer: &Value, update: &str, link: &str) -> Option<Value> {
+    let included = answer["included"].as_array()?;
+    let post = included.iter().find(|i| i["entityUrn"] == update && !i["commentary"].is_null()).or_else(|| included.iter().find(|i| i["entityUrn"] == update))?;
+    let picture = |v: &Value| serde_json::from_value::<VectorImage>(v.clone()).ok().and_then(|i| i.best_url());
+    let mut p = json!({ "matched_url": link, "og:url": link });
+    let mut set = |key: &str, v: Option<String>| {
+        if let Some(v) = v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+            p[key] = json!(v);
+        }
+    };
+    set("og:title", post.pointer("/actor/name/text").and_then(Value::as_str).map(str::to_string));
+    // Its text as it is, or inside a text object.
+    let words = &post["commentary"]["text"];
+    set("og:description", words.as_str().or_else(|| words["text"].as_str()).map(str::to_string));
+    let image = included.iter().find(|i| !i["thumbnail"].is_null()).and_then(|i| picture(&i["thumbnail"])).or_else(|| {
+        ["/content/articleComponent/largeImage", "/content/imageComponent/images/0"]
+            .iter()
+            .find_map(|at| post.pointer(at)?.pointer("/attributes/0/detailData/vectorImage").and_then(picture))
+    });
+    set("og:image", image.filter(|u| u.starts_with("https://")));
+    p.as_object().is_some_and(|o| o.len() > 2).then_some(p)
 }
 
 #[cfg(test)]
@@ -222,8 +282,8 @@ mod tests {
         assert_eq!(s.text, "Opportunity\n\nHello @Ada Lovelace");
         assert!(!s.notice);
         assert_eq!(m.body.as_ref().unwrap().mentions(), vec![(6, 13, "urn:li:fsd_profile:ACoAAada".to_string())], "the span out of the text is dropped");
-        assert_eq!(m.reaction_summaries[0].count, 2);
-        assert!(m.reaction_summaries[0].viewer_reacted);
+        assert_eq!(m.reaction_summaries.as_ref().unwrap()[0].count, 2);
+        assert!(m.reaction_summaries.as_ref().unwrap()[0].viewer_reacted);
     }
 
     #[test]
@@ -271,6 +331,39 @@ mod tests {
         assert!(s.notice && s.text == "Missed call");
     }
 
+    /// Formatting after the subject and before what follows the text; mentions as the app
+    /// keeps them.
+    #[test]
+    fn formatted_text_keeps_its_place() {
+        let m = msg(json!({
+            "entityUrn": "x", "subject": "Job", "body": { "text": " Hi @Ada, now", "attributes": [
+                { "start": 4, "length": 4, "attributeKind": { "entity": { "urn": "urn:li:fsd_profile:ACoAAada" } } },
+                { "start": 10, "length": 3, "attributeKind": { "bold": {}, "entity": null } } ] },
+            "renderContent": [ { "awayMessage": { "text": { "text": "Away <today>" } } } ]
+        }));
+        let c = text_content(&shown(&m).unwrap());
+        assert_eq!(c["body"], "Job\n\nHi @Ada, now\n\nAway <today>");
+        assert_eq!(c["formatted_body"], "Job<br><br>Hi @Ada, <b>now</b><br><br>Away &lt;today&gt;");
+        assert_eq!(c["com.omnichat.mentions"], json!({ "Ada": crate::inbox::Inbox::user_id("linkedin", "ACoAAada") }));
+    }
+
+    #[test]
+    fn a_shared_posts_preview() {
+        let update = "urn:li:fsd_update:(urn:li:activity:71,MESSAGING_RESHARE,EMPTY,DEFAULT,false)";
+        let link = "https://www.linkedin.com/feed/update/urn:li:activity:71";
+        let image = |root: &str| json!({ "rootUrl": root, "artifacts": [{ "width": 80, "height": 40, "fileIdentifyingUrlPathSegment": "s" }, { "width": 800, "height": 400, "fileIdentifyingUrlPathSegment": "l" }] });
+        let post = |commentary: Value| json!({ "entityUrn": update, "actor": { "name": { "text": "Ada Lovelace" } }, "commentary": commentary,
+            "content": { "imageComponent": { "images": [{ "attributes": [{ "detailData": { "vectorImage": image("https://media.licdn.com/p/") } }] }] } } });
+        let other = json!({ "entityUrn": "urn:li:x:1", "actor": { "name": { "text": "Someone" } }, "thumbnail": null });
+        let p = feed_preview(&json!({ "included": [other, post(json!({ "text": { "text": "Engines\n" } }))] }), update, link).unwrap();
+        assert_eq!(p, json!({ "matched_url": link, "og:url": link, "og:title": "Ada Lovelace", "og:description": "Engines", "og:image": "https://media.licdn.com/p/l" }));
+        // The text as a plain string; a thumbnail comes first.
+        let p = feed_preview(&json!({ "included": [post(json!({ "text": "Words" })), { "thumbnail": image("https://media.licdn.com/t/") }] }), update, link).unwrap();
+        assert_eq!((p["og:description"].as_str(), p["og:image"].as_str()), (Some("Words"), Some("https://media.licdn.com/t/l")));
+        assert_eq!(feed_preview(&json!({ "included": [other] }), update, link), None);
+        assert_eq!(feed_preview(&json!({ "included": [{ "entityUrn": update }] }), update, link), None, "nothing to show");
+    }
+
     #[test]
     fn fallbacks_and_tombstones() {
         let unknown = msg(json!({ "entityUrn": "x", "renderContent": [ { "brandNew": {} } ], "renderContentFallbackText": "Sent an attachment" }));
@@ -293,5 +386,19 @@ mod tests {
         let m = msg(json!({ "entityUrn": "x", "deliveredAt": null, "body": null, "renderContent": null, "reactionSummaries": null, "sender": null }));
         assert_eq!(m.delivered_at, 0);
         assert_eq!(shown(&m), None);
+    }
+
+    /// A body whose words are in the subject still shows; the first empty link doesn't hide the
+    /// next one.
+    #[test]
+    fn nothing_usable_is_hidden() {
+        let read = |v: serde_json::Value| shown(&serde_json::from_value::<Message>(v).unwrap()).unwrap();
+        assert_eq!(read(serde_json::json!({ "subject": "Job offer for you", "body": { "text": "offer" } })).text, "Job offer for you\n\noffer");
+        assert_eq!(read(serde_json::json!({ "subject": "Hello", "body": { "text": "Hello" } })).text, "Hello");
+        let gif = read(serde_json::json!({ "renderContent": [{ "externalMedia": { "media": { "url": "" }, "previewMedia": { "url": "https://x/y.gif" } } }] }));
+        assert_eq!(gif.media[0].url, "https://x/y.gif");
+        let video = read(serde_json::json!({ "renderContent": [{ "video": { "progressiveStreams": [
+            { "streamingLocations": [{ "url": "" }] }, { "width": 9, "streamingLocations": [{ "url": "" }, { "url": "https://x/v.mp4" }] }] } }] }));
+        assert_eq!((video.media[0].url.as_str(), video.media[0].w), ("https://x/v.mp4", 9));
     }
 }

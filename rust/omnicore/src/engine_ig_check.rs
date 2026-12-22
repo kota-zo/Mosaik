@@ -44,6 +44,8 @@ pub(crate) enum Public {
 pub(crate) enum Logged {
     Visible { id: String, username: String, blocking: bool, blocked_by: bool },
     NotVisible,
+    /// An answer that names no account: says nothing.
+    Unclear,
 }
 
 struct Memory {
@@ -131,6 +133,9 @@ pub(crate) fn logged_of(user: Option<&Value>) -> Logged {
     let s = |k: &str| u.get(k).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
     let flag = |p: &str| u.pointer(p).and_then(Value::as_bool).unwrap_or(false);
     let id = [s("id"), s("pk")].into_iter().find(|i| !i.is_empty() && i != "null").unwrap_or_default();
+    if id.is_empty() && s("username").is_empty() {
+        return Logged::Unclear;
+    }
     Logged::Visible {
         id,
         username: s("username"),
@@ -140,7 +145,8 @@ pub(crate) fn logged_of(user: Option<&Value>) -> Logged {
 }
 
 /// The answer: `{verdict, username, public}`. verdict: "ok" (nothing wrong), "you_blocked"
-/// (the user blocked it), "blocked_you", "renamed" (username: its name now), "gone" (deleted,
+/// (the user blocked it), "blocked_you" (Instagram says so), "maybe_blocked" (a visitor sees
+/// it, the user doesn't: most likely it blocked them, but Instagram doesn't say), "renamed" (username: its name now), "gone" (deleted,
 /// deactivated or renamed; `name_taken`: another account has the name now) or "unknown"
 /// (`limited`: Instagram limits the lookups now).
 pub(crate) fn verdict(asked: &str, known_id: &str, logged: &Logged, public: &Public) -> Value {
@@ -165,13 +171,14 @@ pub(crate) fn verdict(asked: &str, known_id: &str, logged: &Logged, public: &Pub
             o["username"] = json!(username);
             o
         }
+        Logged::Unclear => out("unknown"),
         Logged::NotVisible => match public {
             Public::Found(pid) if !known_id.is_empty() && !pid.is_empty() && pid != known_id => {
                 let mut o = out("gone");
                 o["name_taken"] = json!(true);
                 o
             }
-            Public::Found(_) => out("blocked_you"),
+            Public::Found(_) => out("maybe_blocked"),
             Public::Missing => out("gone"),
             Public::Limited => {
                 let mut o = out("unknown");
@@ -339,8 +346,10 @@ mod tests {
         let r = verdict("anna", "1", &visible("anna_new", false), &Public::Unknown);
         assert_eq!((r["verdict"].as_str(), r["username"].as_str()), (Some("renamed"), Some("anna_new")));
         // Not visible logged in, there for a visitor: it blocked the user.
-        assert_eq!(v("anna", "1", &Logged::NotVisible, &Public::Found("1".into())), "blocked_you");
-        assert_eq!(v("anna", "", &Logged::NotVisible, &Public::Found(String::new())), "blocked_you");
+        assert_eq!(v("anna", "1", &Logged::NotVisible, &Public::Found("1".into())), "maybe_blocked");
+        assert_eq!(v("anna", "", &Logged::NotVisible, &Public::Found(String::new())), "maybe_blocked");
+        // An answer without an account concludes nothing.
+        assert_eq!(v("anna", "1", &logged_of(Some(&json!({}))), &Public::Found("1".into())), "unknown");
         // The name is someone else's now: the account the user knew is gone (or renamed).
         let r = verdict("anna", "1", &Logged::NotVisible, &Public::Found("2".into()));
         assert_eq!((r["verdict"].as_str(), r["name_taken"].as_bool()), (Some("gone"), Some(true)));

@@ -32,9 +32,14 @@ impl Client {
 
     /// In a language: what the user is asked comes in it (the system's, here MOSAIK_MCP_LANG).
     fn start_in(dir: &PathBuf, capabilities: Value, lang: &str) -> Client {
+        Client::start_args(dir, capabilities, lang, &[])
+    }
+
+    fn start_args(dir: &PathBuf, capabilities: Value, lang: &str, args: &[&str]) -> Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_mosaik-mcp"))
             .arg("--data-dir")
             .arg(dir)
+            .args(args)
             .env("MOSAIK_MCP_NO_KEYRING", "1")
             .env("MOSAIK_MCP_LANG", lang)
             .stdin(Stdio::piped())
@@ -130,7 +135,7 @@ fn tools_skill_catalog_scripts_and_plans() {
     assert!(s["mosaik_plan"]["discovery_pack"]["trial_runs_left"].as_str().unwrap().starts_with("10/10"));
     // The 6 networks of this version, not the experimental ones.
     let offered: Vec<&str> = s["not_connected"].as_array().unwrap().iter().map(|n| n["network"].as_str().unwrap()).collect();
-    for n in ["snapchat", "tiktok", "linkedin", "rcs", "sms"] {
+    for n in ["snapchat", "tiktok", "linkedin", "slack", "rcs", "sms"] {
         assert!(!offered.contains(&n), "{n} is experimental: {offered:?}");
     }
     assert!(s["pace"].as_str().unwrap().contains("per minute"));
@@ -167,7 +172,9 @@ fn tools_skill_catalog_scripts_and_plans() {
     assert!(!t.contains("Plus") && !t.contains("Premium"), "{t}");
     assert_eq!(r["result"]["structuredContent"]["error"], "mcp_plan_required");
     assert_eq!(r["result"]["structuredContent"]["required_plan"], "MCP Pro");
-    assert_eq!(r["result"]["structuredContent"]["free_trial_days"], 7);
+    // Whether a trial is left is said by the plan list, never promised by a refusal.
+    assert!(r["result"]["structuredContent"]["free_trial_days"].is_null());
+    assert!(r["result"]["structuredContent"]["checkout_url"].is_null(), "a refusal opens no payment page");
     assert_eq!(r["result"]["structuredContent"]["upgrade"]["command"], "mosaik-mcp upgrade");
     let (t, _) = c.tool("mosaik_call", json!({ "method": "premium_status" }));
     assert!(!t.contains("\"key\""), "the licence key never reaches the agent");
@@ -325,6 +332,34 @@ fn the_user_says_yes_first() {
     let q = asked.unwrap();
     assert!(q.contains("2 chats") && q.contains("Hello all"), "{q}");
 
+    // A rule acts later without the user: what it sends away, posts or sends to several chats is
+    // asked when it is set.
+    let set = |rule: Value| json!({ "action": "set", "name": "x", "rule": rule });
+    let (asked, r) = call_answering(&mut c, "automations", set(json!({ "webhook": "https://example.com/in" })), json!({ "action": "decline" }));
+    assert!(asked.unwrap().contains("https://example.com/in"));
+    assert!(text(&r).contains("said no"), "{r}");
+    let (asked, _) = call_answering(&mut c, "automations", set(json!({ "words": ["a"], "script": "1", "allow_tools": ["post"] })), json!({ "action": "decline" }));
+    assert!(asked.unwrap().contains("post publicly"));
+    let (asked, _) = call_answering(&mut c, "automations", set(json!({ "at": { "time": "09:00" }, "chats": ["!a", "!b"], "reply": "Hello team" })), json!({ "action": "decline" }));
+    let q = asked.unwrap();
+    assert!(q.contains("2 chats") && q.contains("09:00") && q.contains("Hello team"), "{q}");
+    let (asked, _) = call_answering(&mut c, "automations", set(json!({ "queue": true })), json!({ "action": "decline" }));
+    assert!(asked.is_none());
+
+    // Their own message in place of the sentence that announces an AI: shown, with what it must say.
+    let own = json!({ "action": "configure", "settings": { "defaults": { "announcement": "Garage Martin" } } });
+    let (asked, r) = call_answering(&mut c, "call", own.clone(), json!({ "action": "decline" }));
+    let q = asked.unwrap();
+    assert!(q.contains("Garage Martin") && q.contains("must know that they are speaking to an AI"), "{q}");
+    assert!(text(&r).contains("said no") && !dir.join("call_agent.json").exists(), "{r}");
+    let (_, r) = call_answering(&mut c, "call", own, json!({ "action": "accept", "content": { "confirm": true } }));
+    assert!(text(&r).contains("Your message must say so"), "{r}");
+    let (asked, r) = call_answering(&mut c, "call", json!({ "action": "configure", "settings": { "defaults": { "announcement": "" } } }), json!({ "action": "decline" }));
+    assert!(asked.is_none() && !text(&r).contains("Your message must say so"), "{r}");
+    // Never on a call already on.
+    let (_, r) = call_answering(&mut c, "call", json!({ "action": "agent", "call_id": "1", "goal": "x", "announcement": "Hi" }), json!({}));
+    assert!(r["isError"] == true && text(&r).contains("during a call"), "{r}");
+
     // Reading or replying is never asked.
     let (asked, _) = call_answering(&mut c, "send_message", json!({ "chat_id": "!a", "text": "hi" }), json!({ "action": "decline" }));
     assert!(asked.is_none());
@@ -343,6 +378,73 @@ fn the_user_says_yes_first() {
     let mut c = Client::start(&dir);
     let (asked, r) = call_answering(&mut c, "call", start, json!({}));
     assert!(asked.is_none() && r["isError"] == true && text(&r).contains("can't ask"), "{r}");
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The first question on a new install, before any account: told what is missing.
+#[test]
+fn without_an_account_it_says_so() {
+    let dir = data_dir("no-account");
+    let mut c = Client::start(&dir);
+    for (tool, args) in [("list_chats", json!({})), ("search_messages", json!({ "query": "a" })), ("send_message", json!({ "chat_id": "!a", "text": "hi" }))] {
+        let (r, _) = c.tool(tool, args);
+        assert!(r.contains("No account is connected") && r.contains("mosaik-mcp login"), "{tool}: {r}");
+    }
+    let (r, refused) = c.tool("login_start", json!({ "network": "slack" }));
+    assert!(refused && r.contains("--experimental"), "{r}");
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What an assistant never reaches, even with every network on: accepting a network's terms, and
+/// the private space.
+#[test]
+fn terms_and_the_private_space_are_the_users_only() {
+    let dir = data_dir("reserved");
+    let mut c = Client::start_args(&dir, json!({}), "en", &["--experimental"]);
+    let (s, _) = c.tool("get_status", json!({}));
+    let s: Value = serde_json::from_str(&s).unwrap();
+    let methods = |net: &str| -> Vec<String> {
+        let n = s["not_connected"].as_array().unwrap().iter().find(|n| n["network"] == net).unwrap_or_else(|| panic!("{net}: {s}"));
+        n["methods"].as_array().unwrap().iter().map(|m| m["method"].as_str().unwrap().to_string()).collect()
+    };
+    assert!(methods("slack").contains(&"email".to_string()));
+    assert!(!methods("snapchat").is_empty());
+
+    for (method, args) in [
+        ("snap_accept_terms", json!({ "login_id": "", "version": 1 })),
+        (" snap_accept_terms ", json!({ "login_id": "", "version": 1 })),
+        ("private_setup", json!({ "gesture": "title" })),
+        ("private_knock", json!({ "gesture": "title" })),
+        ("private_open", json!({ "gesture": "title" })),
+        ("private_rooms", json!({})),
+        ("private_settings", json!({})),
+        ("private_move", json!({ "room_id": "!a", "private": false })),
+        ("private_remove", json!({})),
+        ("set_private_settings", json!({ "settings_json": "{}" })),
+    ] {
+        let (t, err) = c.tool("mosaik_call", json!({ "method": method, "args": args }));
+        assert!(err && (t.contains("isn't available in mosaik-mcp") || t.contains("not a method agents can call")), "{method}: {t}");
+        let (t, _) = c.tool("explore", json!({ "path": method.trim() }));
+        assert!(t.contains("no topic or method"), "{method}: {t}");
+    }
+    let (t, _) = c.tool("explore", json!({ "path": "snapchat" }));
+    assert!(t.contains("snap_terms") && !t.contains("accept_terms"), "{t}");
+    let (t, _) = c.tool("explore", json!({ "path": "groups" }));
+    assert!(t.contains("slack_channels"), "{t}");
+    drop(c);
+
+    // Without --experimental, nothing of Slack or Snapchat shows.
+    let mut c = Client::start(&dir);
+    for q in ["slack", "snap"] {
+        let (t, _) = c.tool("explore", json!({ "query": q }));
+        assert!(!t.contains("\"method\":\"slack_") && !t.contains("\"method\":\"snap") && !t.contains("send_snap("), "{t}");
+    }
+    let (t, _) = c.tool("explore", json!({}));
+    assert!(!t.contains("\"topic\":\"snapchat\""), "{t}");
+    let (t, err) = c.tool("login_start", json!({ "network": "slack" }));
+    assert!(err && t.contains("experimental"), "{t}");
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }

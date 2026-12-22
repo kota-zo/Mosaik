@@ -16,7 +16,10 @@ fn main() {
             println!("qr: {}", data.starts_with("https://discord.com/ra/") && data.len() > 30);
             e.cancel_login(v["session_id"].as_str().unwrap_or_default().into());
         }
-        Err(err) => println!("qr error: {err}"),
+        Err(err) => {
+            println!("qr error: {err}");
+            std::process::exit(1);
+        }
     }
     if std::env::var("DC_FAKE_LOGIN").is_ok() {
         let s = e.start_login("discord".into(), "password".into()).unwrap();

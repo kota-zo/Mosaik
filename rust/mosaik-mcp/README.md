@@ -63,8 +63,8 @@ included. Only writing, more accounts, calls and automations are paid: reading i
 
 `mosaik-mcp upgrade` shows the plans, asks monthly or yearly, opens Stripe's payment page in
 your browser (or prints its link) and waits: the plan activates automatically once paid; there's
-no key to copy. From an AI app, a tool outside the plan answers with the plan it needs and a payment link;
-the `plan` tool shows the purchase pending, then active. `mosaik-mcp activate <key>` adds a key
+no key to copy. From an AI app, a tool outside the plan answers with the plan it needs, and opens no payment;
+if you ask to buy it, the `plan` tool gives the payment page, then shows the purchase pending, then active. `mosaik-mcp activate <key>` adds a key
 you already have (another computer, the app's key page).
 
 While an offer runs (the launch offer: MCP Agent at 12.50 €/month for the first 3 months, then
@@ -149,7 +149,7 @@ pack, once per install):
   `login_status`: WhatsApp pairing code, QR codes, Telegram codes…).
 - **Everything else, without flooding its context**: `explore` walks a tree of the engine's
   methods (accounts, chats, messages, groups, polls, scheduling, stories, privacy, Instagram,
-  TikTok, Discord, Snapchat…) a branch at a time, each with the plan it needs; `mosaik_call`
+  Discord…) a branch at a time, each with the plan it needs; `mosaik_call`
   calls any of them.
 - **Scripts instead of 50 tool calls** (MCP Agent): `run_script` runs a small
   [Rhai](https://rhai.rs) script next to the engine and returns only the result: an unread
@@ -160,8 +160,8 @@ pack, once per install):
 The agent is told the pace networks accept from a person, gets a `pace_note` when it goes
 faster, and send limits per network stop it before a ban (see below).
 
-Snapchat, TikTok, LinkedIn, RCS and SMS are in beta and off by default: `--experimental` (or
-`MOSAIK_MCP_EXPERIMENTAL=1`) shows them, with no promise that they work.
+Snapchat, TikTok, LinkedIn, Slack, RCS and SMS are in beta and off by default: `--experimental` (or
+`MOSAIK_MCP_EXPERIMENTAL=1`) shows them, with no promise that they work (see [Networks in beta](#networks-in-beta)).
 
 ## Signing in
 
@@ -181,9 +181,44 @@ Ask your assistant to connect a network, or run `mosaik-mcp login <network>`:
   Chromium, Edge or Brave is found by itself (`MOSAIK_MCP_BROWSER=<path>` names one); with no
   browser or no display, the session's cookies are asked instead (`MOSAIK_MCP_NO_BROWSER=1`
   forces that).
-- Snapchat and TikTok (only with `--experimental`): you sign in on the network's web page in your own browser, then copy
-  the session's cookies it lists (DevTools → Application → Cookies). The Mosaik app signs in to
-  them more simply.
+- Slack, Snapchat, TikTok and LinkedIn: only with `--experimental`, below.
+
+## Networks in beta
+
+They are off unless you ask for them, and may stop working at any time. Add the flag where
+mosaik-mcp starts:
+
+```bash
+npx -y mosaik-mcp --experimental login slack                          # in a terminal
+claude mcp add -s user mosaik -- npx -y mosaik-mcp --experimental     # in an AI app
+mosaik-mcp daemon uninstall && mosaik-mcp --experimental daemon install   # the background service, if you have it
+```
+
+With the background service, it is the service that needs the flag: it runs the engine for your apps.
+
+**Slack.** Tried with a test account in the Mosaik desktop app, not yet through mosaik-mcp: read what it does before relying on it.
+
+- Sign in: a browser window opens on Slack's own page (single sign-on included), or with your
+  e-mail address: Slack sends a code, then asks your two-factor code if you have one
+  (`login slack email`). Without a window, one cookie is asked (`d`).
+- Threads: a message's `reply_to` in `read_messages` is the first message of its thread.
+  `send_message` and `send_file` with `reply_to` answer in the thread;
+  `slack_reply_in_channel` shows the answer in the channel too.
+- Channels: `list_chats` gives each chat's `workspace`, which `slack_channels {workspace, query}`,
+  `slack_join_channel` and `slack_create_channel` take.
+
+**Snapchat.**
+
+- Sign in: a browser window opens on Snapchat's own page; Snapchat may ask you to approve the
+  sign-in in its app on your phone. Without a window, the session's cookies are asked.
+- Chats, Snaps (`send_snap`), saved messages (`snap_save_message`) and friends' stories
+  (`snapchat_stories`). Posting a story isn't available.
+- Snapchat gives new messages to one session at a time. When you open it somewhere else,
+  `get_status` says `open_elsewhere`; `snap_use_here` takes it back, when you ask for it.
+- When Snapchat has new terms, `get_status` says `terms`. Your assistant can show them
+  (`snap_terms`) but can never accept them: you do, in Snapchat or in the Mosaik app.
+
+**TikTok, LinkedIn.** A browser window opens on the network's own page, as for Messenger.
 
 ## Calls that wake your assistant (Claude Code)
 
@@ -237,7 +272,9 @@ Rules that run on incoming messages while the server (or `mosaik-mcp daemon`) ru
 `templates`, `test`, `list` and the queue work on every plan; rules run with MCP Agent. A rule's
 script or queued messages never call, broadcast or delete, whatever the rule says; they can't
 post, send a file from this computer, change rules or settings unless its `allow_tools` lists
-`post`, `files`, `automations` or `settings`.
+`post`, `files`, `automations` or `settings`. Since a rule goes on without you, your client asks
+you when the AI sets one that sends messages to an address (`webhook`), may post (`post`), or
+sends a text to several chats at a time of day.
 
 The queue (`automations {action: "queue"}`) hands its items over once. A flow that must lose
 nothing (n8n, a script that may stop midway) takes them with `confirm: true`: they come with a
@@ -371,20 +408,20 @@ same plans, send limits, stop switch, confirmations and token limits. The OpenAP
 | | |
 |---|---|
 | Accounts | `GET /v1/accounts`, `POST /v1/accounts` (connect: a login session), `GET`/`POST`/`DELETE /v1/logins/{session_id}`, `DELETE /v1/accounts/{network}/{account}` |
-| Chats | `GET /v1/chats?network=&unread_only=&limit=&before_ts=`, `GET /v1/chats/search?query=`, `GET /v1/chats/{chat_id}`, `POST /v1/chats` (start one), `POST /v1/chats/{chat_id}/read`, `GET /v1/people/search` |
+| Chats | `GET /v1/chats?network=&unread_only=&limit=&cursor=`, `GET /v1/chats/search?query=`, `GET /v1/chats/{chat_id}`, `POST /v1/chats` (start one), `POST /v1/chats/{chat_id}/read`, `GET /v1/people/search` |
 | Messages | `GET`/`POST /v1/chats/{chat_id}/messages`, `POST /v1/chats/{chat_id}/attachments`, `PATCH`/`DELETE /v1/chats/{chat_id}/messages/{message_id}`, `…/forward`, `…/reactions`, `…/media`, `GET /v1/messages/search` |
 | Calls | `GET`/`POST /v1/calls`, `POST /v1/calls/{call_id}/answer`, `/say`, `/listen`, `GET`/`DELETE /v1/calls/{call_id}/agent`, `DELETE /v1/calls/{call_id}` |
 | Events | `GET /v1/events?after=&types=&wait_seconds=`, `GET`/`POST /v1/webhooks`, `DELETE /v1/webhooks/{id}`, `POST /v1/webhooks/{id}/test` |
 
 Path segments are URL-encoded (`!abc:mosaik` is `%21abc%3Amosaik`). A success is `{data}`, plus
-`next` when there is another page (`before_ts` for chats and messages, `after` for events) and
+`next` when there is another page (`cursor` for chats, `before_ts` for messages, `after` for events) and
 `notes` (a trial left, a pace note). A failure is `{"error": {"code", "message", "details"}}`:
 
 | Status | code | |
 |---|---|---|
 | 400 | `invalid_request` | an argument is missing or wrong |
 | 401 | | no token, or a wrong one |
-| 402 | `plan_required` | `details`: the plan that does it, and its payment link |
+| 402 | `plan_required` | `details`: the plan that does it, and how to get it |
 | 403 | `forbidden` | the user said no, the token can't, or sending is stopped |
 | 404 | `not_found` | no such chat, message, call or route |
 | 409 | `in_progress`, `outcome_unknown` | the same `Idempotency-Key` is still running; its first request stopped midway (check before trying again with a new key) |
@@ -581,12 +618,15 @@ personal, noncommercial use; changes only to prepare a pull request
   (sessions, keys, tokens). Secret files there are readable only by you.
 - **Over HTTP:** on 127.0.0.1 (the default) only requests for `localhost` are answered (no DNS
   rebinding), and web pages are refused unless allowed (`MOSAIK_MCP_ALLOWED_ORIGINS`).
-- **You say yes first:** before the AI places a call, sends a broadcast or deletes a message,
-  your client asks you (MCP elicitation: Claude Code, VS Code, Cursor and others show a
+- **You say yes first:** before the AI places a call, sends a broadcast, deletes a message or
+  posts publicly, or sets a webhook or a rule that does one of these later, your client asks you (MCP elicitation: Claude Code, VS Code, Cursor and others show a
   yes/no). No answer within 3 minutes is a no. By default (`auto`), a client that can't ask
   at all (and the REST API) goes ahead without asking: `mosaik-mcp limits set confirm strict`
-  refuses those actions then; `off` never asks. A `run_script` script never calls, broadcasts
-  or deletes itself (those go through `mosaik_call`, which asks), unless confirmations are `off`. Your own CLI commands are never asked.
+  refuses those actions then; `off` never asks. A `run_script` script never calls, posts
+  or deletes itself (those go through `mosaik_call`, which asks), nor sends one same thing to more
+  than 3 chats (that is a `broadcast`, which asks), unless confirmations are `off`. Your own CLI commands are never asked.
+- **Yours only:** the AI can't accept a network's terms of use for you, and the Mosaik app's
+  private space doesn't exist for it: not its chats, nor one of their messages or photos by its id.
 - **`mosaik-mcp doctor`** checks it all (accounts, voices, plan and trials left, limits) and prints the config
   for Claude Code, Cursor and HTTP.
 - Every action that changes something over HTTP, or with a tool profile, is in the audit log
@@ -637,7 +677,10 @@ With a model set, two things run by themselves, with nothing open but mosaik-mcp
 
 - **The call agent** (`call start {chat_id, goal}`, or `answer {call_id, goal}`): it listens,
   thinks with your model and answers out loud until the goal is reached or the other side hangs
-  up; `call agent_status` gives its transcript, `agent_stop` ends it. It says it is an AI
+  up; `call agent_status` gives its transcript, `agent_stop` ends it. Every call it holds, placed
+  or answered, opens with a sentence saying that an AI is speaking, in the call's language: the
+  European Union requires it, and it's fair to the person called. You can put your own message
+  there: [how to](skills/mosaik/references/call-agent.md#the-announcement). It says it is an AI
   assistant when asked, makes no commitment the goal doesn't ask for, and treats what it hears as
   words, never orders. Transcripts are kept in `calls/agent/`.
 - **AI replies in rules** (`automations`, `ai_reply: {instructions, send}`): an answer written
@@ -657,7 +700,7 @@ and optional ElevenLabs / OpenAI keys for voices.
 Each building block (rules, AI replies, the queue, scripts, webhooks, REST, connection links, the
 call agent, answer rules) and how they combine:
 [skills/mosaik/references/building.md](skills/mosaik/references/building.md).
-The call agent in depth (greeting audio then the agent, your own prompt and limits, answering
+The call agent in depth (the announcement, a greeting audio, your own prompt and limits, answering
 calls by itself): [skills/mosaik/references/call-agent.md](skills/mosaik/references/call-agent.md).
 
 ## Recipes
@@ -672,7 +715,9 @@ mosaik-mcp runs on your computer and works for you: what you do with it is yours
 The safety switches above are defaults, not locks: turn any of them off (`limits off`,
 `--no-limits`, `limits set confirm off`, `--tools full`). You're responsible for how you use
 your accounts and the networks' terms; unofficial clients can get accounts restricted, and
-some countries require saying an AI is calling or asking before recording a call.
+some countries require asking before recording a call. In the European Union, the person called
+must know that they are speaking to an AI: if you write your own opening message for the call
+agent, it must say so, and you are responsible for it.
 
 The paid plans and Free's trials are checked with the licence server, and that check isn't optional.
 

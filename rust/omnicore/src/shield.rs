@@ -244,6 +244,42 @@ pub fn clean_jpeg(b: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// How the camera was held (EXIF's Orientation, 1 to 8): 1 when the photo doesn't say.
+fn jpeg_orientation(b: &[u8]) -> u8 {
+    let mut i = 2;
+    while i + 4 <= b.len() && b[i] == 0xFF && b[i + 1] != 0xDA {
+        let end = i + 2 + (((b[i + 2] as usize) << 8) | b[i + 3] as usize);
+        if b[i + 1] == 0xE1
+            && let Some(tiff) = b.get(i + 4..end).and_then(|s| s.strip_prefix(b"Exif\0\0"))
+        {
+            return tiff_orientation(tiff).unwrap_or(1);
+        }
+        i = end.max(i + 2);
+    }
+    1
+}
+
+fn tiff_orientation(t: &[u8]) -> Option<u8> {
+    let little = t.starts_with(b"II");
+    let u16_at = |i: usize| t.get(i..i + 2).map(|x| if little { u16::from_le_bytes([x[0], x[1]]) } else { u16::from_be_bytes([x[0], x[1]]) });
+    let hi_lo = (u16_at(4)? as usize, u16_at(6)? as usize);
+    let ifd = if little { hi_lo.0 | hi_lo.1 << 16 } else { hi_lo.0 << 16 | hi_lo.1 };
+    let entries = u16_at(ifd)? as usize;
+    (0..entries).map(|n| ifd + 2 + n * 12).find(|e| u16_at(*e) == Some(0x0112)).and_then(|e| u16_at(e + 8)).filter(|o| (1..=8).contains(o)).map(|o| o as u8)
+}
+
+/// A cleaned JPEG with an EXIF block holding its rotation and nothing else, so it isn't shown
+/// lying on its side.
+fn with_orientation(mut jpg: Vec<u8>, orientation: u8) -> Vec<u8> {
+    if orientation > 1 {
+        let mut app1 = vec![0xFF, 0xE1, 0, 34];
+        app1.extend_from_slice(b"Exif\0\0MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0");
+        app1.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0]);
+        jpg.splice(2..2, app1);
+    }
+    jpg
+}
+
 /// A PNG without its text, EXIF and date blocks.
 pub fn clean_png(b: &[u8]) -> Option<Vec<u8>> {
     if b.len() < 16 || &b[1..4] != b"PNG" {
@@ -306,10 +342,10 @@ pub fn clean_webp(b: &[u8]) -> Option<Vec<u8>> {
 pub fn clean_file(from: &str, to: &str) -> bool {
     let Ok(b) = std::fs::read(from) else { return false };
     let ext = std::path::Path::new(from).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    // The extension says it is a picture, its bytes say which: a WebP saved as .jpg is common,
+    // and a file that isn't cleaned isn't sent.
     let out = match ext.as_str() {
-        "jpg" | "jpeg" => clean_jpeg(&b),
-        "png" => clean_png(&b),
-        "webp" => clean_webp(&b),
+        "jpg" | "jpeg" | "png" | "webp" => clean_jpeg(&b).map(|o| with_orientation(o, jpeg_orientation(&b))).or_else(|| clean_png(&b)).or_else(|| clean_webp(&b)),
         _ => None,
     };
     match out {
@@ -333,6 +369,49 @@ mod tests {
         assert_eq!(clean_link("https://example.com/a?utm_source=x)."), "https://example.com/a).");
         assert_eq!(clean_text("sans lien, http seulement").0, "sans lien, http seulement");
         assert_eq!(clean_text("Ünïcode https://x.com/a?s=20 et https://ex.com/?fbclid=2 fin").0, "Ünïcode https://x.com/a et https://ex.com/ fin");
+    }
+
+    #[test]
+    fn a_picture_with_another_ones_extension_is_cleaned() {
+        let dir = std::env::temp_dir().join(format!("omnicore-shield-{}", crate::engine::session_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, data) in [(b"IHDR", &[0u8; 13][..]), (b"tEXt", b"where it was taken"), (b"IEND", b"")] {
+            png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            png.extend_from_slice(kind);
+            png.extend_from_slice(data);
+            png.extend_from_slice(&[0; 4]);
+        }
+        let (from, to) = (dir.join("a.jpg"), dir.join("b.jpg"));
+        std::fs::write(&from, &png).unwrap();
+        assert!(clean_file(from.to_str().unwrap(), to.to_str().unwrap()));
+        let out = std::fs::read(&to).unwrap();
+        assert!(!out.windows(4).any(|w| w == b"tEXt") && out.windows(4).any(|w| w == b"IHDR"));
+        std::fs::write(&from, b"not a picture at all").unwrap();
+        assert!(!clean_file(from.to_str().unwrap(), to.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_turned_photo_keeps_its_rotation_only() {
+        // Little-endian EXIF: Make (0x010F), then Orientation 6.
+        let mut tiff = b"II\x2A\0\x08\0\0\0\x02\0".to_vec();
+        tiff.extend_from_slice(b"\x0F\x01\x02\0\x04\0\0\0CAM\0");
+        tiff.extend_from_slice(b"\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, (8 + tiff.len()) as u8];
+        jpg.extend_from_slice(b"Exif\0\0");
+        jpg.extend_from_slice(&tiff);
+        let rest = [0xFF, 0xDA, 0, 2, 1, 2, 0xFF, 0xD9];
+        jpg.extend_from_slice(&rest);
+        assert_eq!(jpeg_orientation(&jpg), 6);
+        let out = with_orientation(clean_jpeg(&jpg).unwrap(), 6);
+        assert_eq!(jpeg_orientation(&out), 6);
+        assert!(!out.windows(3).any(|w| w == b"CAM"));
+        assert!(out.ends_with(&rest));
+        assert_eq!(out.len(), 2 + 36 + rest.len());
+        // A photo that isn't turned gets nothing back; a cut EXIF block says nothing.
+        assert_eq!(with_orientation(vec![0xFF, 0xD8], 1), [0xFF, 0xD8]);
+        assert_eq!(jpeg_orientation(&jpg[..20]), 1);
     }
 
     #[test]

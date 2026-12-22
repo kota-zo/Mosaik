@@ -65,9 +65,16 @@ fn main() {
         }
     }
     if std::env::var("IG_WRITE").is_ok() {
-        println!("set note: {:?}", e.instagram_set_note(String::new(), "test".into()).map_err(|x| x.to_string()));
-        let notes: serde_json::Value = serde_json::from_str(&e.instagram_notes(String::new()).unwrap_or_default()).unwrap_or_default();
-        let mine = notes.as_array().and_then(|a| a.iter().find(|n| n["mine"] == true)).cloned();
+        // Only the note this run made is deleted: a new one of ours with this run's words.
+        let words = format!("test {}", std::process::id());
+        let mut mine = None;
+        match e.instagram_set_note(String::new(), words.clone()) {
+            Ok(()) => {
+                let notes: serde_json::Value = serde_json::from_str(&e.instagram_notes(String::new()).unwrap_or_default()).unwrap_or_default();
+                mine = notes.as_array().and_then(|a| a.iter().find(|n| n["mine"] == true && n["text"] == words.as_str())).cloned();
+            }
+            Err(x) => println!("set note: {x}"),
+        }
         println!("own note listed: {}", mine.is_some());
         if let Some(n) = mine {
             println!("delete note: {:?}", e.instagram_delete_note(String::new(), n["id"].as_str().unwrap_or_default().into()).map_err(|x| x.to_string()));

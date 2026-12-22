@@ -75,8 +75,10 @@ fn load(dir: &Path) -> Vec<Link> {
     std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-fn save(dir: &Path, links: &[Link]) {
-    let _ = crate::fsx::write_private(&dir.join(FILE), &serde_json::to_vec_pretty(links).unwrap_or_default());
+/// Writes the links; an error is returned, never taken for a link that works (or one revoked).
+fn save(dir: &Path, links: &[Link]) -> Result<(), String> {
+    crate::fsx::write_private(&dir.join(FILE), &serde_json::to_vec_pretty(links).unwrap_or_default())
+        .map_err(|e| format!("the connection links couldn't be saved ({e})"))
 }
 
 /// A new link: its token (shown once) and the link as kept. Links spent or expired for a day are dropped.
@@ -97,7 +99,8 @@ pub fn create(dir: &Path, network: Option<&str>, minutes: u64, label: &str) -> R
         return Err("50 connection links are open already: let some expire, or revoke them (mosaik-mcp connect revoke <id>).".into());
     }
     links.push(link.clone());
-    save(dir, &links);
+    // A link that isn't on disk can't be checked when it is opened: not announced.
+    save(dir, &links)?;
     Ok((token, link))
 }
 
@@ -143,8 +146,8 @@ pub fn revoke(dir: &Path, id: &str) -> bool {
     let before = links.len();
     // The pages opened from it (the phone's) end with it.
     links.retain(|l| l.id != id && l.parent.as_deref() != Some(id));
-    save(dir, &links);
-    links.len() != before
+    // Not saved: the link still works, so it isn't said revoked.
+    links.len() != before && save(dir, &links).is_ok()
 }
 
 /// Records the page a phone's page was opened from.
@@ -171,7 +174,9 @@ fn update(dir: &Path, id: &str, f: impl FnOnce(&mut Link)) {
     if let Some(l) = links.iter_mut().find(|l| l.id == id) {
         f(l);
     }
-    save(dir, &links);
+    if let Err(e) = save(dir, &links) {
+        log::warn!("{e}");
+    }
 }
 
 /// The sign-ins started through each link (in this process): a page follows only its own.

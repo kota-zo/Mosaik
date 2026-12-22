@@ -14,7 +14,7 @@ eng = "".join(p.read_text() for p in (root / "rust/omnicore/src").rglob("*.rs"))
 literals = set(re.findall(r'"(?:instructions|name|description|title)":\s*(?:if [^{]*\{\s*)?"((?:[^"\\]|\\.)*)"', eng))
 literals |= set(re.findall(r'else\s*\{?\s*"((?:[^"\\]|\\.)*)"', eng))
 literals |= set(re.findall(r'else if [^{]*\{\s*"((?:[^"\\]|\\.)*)"', eng))
-literals |= set(re.findall(r'pin_step\([^,]+,\s*"((?:[^"\\]|\\.)*)"', eng))
+literals |= set(re.findall(r'(?:pin|code|captcha)_step\([^,]+,\s*"((?:[^"\\]|\\.)*)"', eng))
 literals |= {"Session cookies", "Phone number", "Code", "Password", "Username, email or phone number"}
 out = {lang: {k: v for k, v in sorted(t.items()) if k in literals} for lang, t in table.items() if lang in ("fr", "de", "es", "it", "pt")}
 (root / "rust/mosaik-mcp/src/engine_i18n.json").write_text(json.dumps(out, ensure_ascii=False, indent=0, sort_keys=True) + "\n")

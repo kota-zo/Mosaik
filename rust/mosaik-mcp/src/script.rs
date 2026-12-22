@@ -121,14 +121,22 @@ pub fn run_with(core: Arc<Core>, pace: Arc<Pace>, code: &str, timeout: Duration,
         e.on_debug(move |s, _, _| keep(&p, s));
     }
 
+    // The same thing to many chats is a broadcast, which asks the user: not by a script they
+    // weren't asked about.
+    let spread = Rc::new(RefCell::new(crate::guard::Spread::default()));
+    let asked = allow.is_none();
+
     // api(method, #{args}) / api(method): any engine method agents may use.
     let call = {
-        let (core, pace, notes, allow) = (core.clone(), pace.clone(), notes.clone(), allow.clone());
+        let (core, pace, notes, allow, spread) = (core.clone(), pace.clone(), notes.clone(), allow.clone(), spread.clone());
         move |method: &str, args: Map| -> R<Dynamic> {
             if !catalog::allowed(method) {
                 return err(format!("unknown or reserved method {method:?}: explore() lists them"));
             }
             let args = to_json(&Dynamic::from_map(args));
+            if core.engine.names_private(&args) {
+                return err(format!("{method}: no such chat"));
+            }
             let room = args["room_id"].as_str().unwrap_or_default().to_string();
             let incoming = allow.as_ref().is_some_and(|a| a.iter().any(|x| x == crate::guard::INCOMING));
             if let Some(what) = crate::guard::method_sensitive(method)
@@ -153,6 +161,9 @@ pub fn run_with(core: Arc<Core>, pace: Arc<Pace>, code: &str, timeout: Duration,
                 if let Some(why) = crate::guard::paused(&core.dir) {
                     return err(crate::guard::paused_note(&why));
                 }
+            }
+            if !asked && let Err(e) = spread.borrow_mut().check(method, &args) {
+                return err(e);
             }
             if let Some(kind) = crate::guard::method_kind(method) {
                 match crate::guard::may_send(&core, kind, &room) {
@@ -182,7 +193,9 @@ pub fn run_with(core: Arc<Core>, pace: Arc<Pace>, code: &str, timeout: Duration,
                     if method.starts_with("send_") && let Some(n) = pace.sent(&room, text.as_deref()) {
                         notes.borrow_mut().push(n);
                     }
-                    Ok(to_dyn(v.as_str().map(|s| parse(s.to_string())).unwrap_or(v)))
+                    let mut v = v.as_str().map(|s| parse(s.to_string())).unwrap_or(v);
+                    core.engine.leave_private_out(&mut v);
+                    Ok(to_dyn(v))
                 }
                 Err(e) => err(format!("{method}: {e}")),
             }
@@ -211,6 +224,9 @@ pub fn run_with(core: Arc<Core>, pace: Arc<Pace>, code: &str, timeout: Duration,
     });
     let c = core.clone();
     e.register_fn("messages", move |chat: &str, limit: i64| -> R<Dynamic> {
+        if c.engine.names_private(&json!(chat)) {
+            return err("no such chat");
+        }
         match c.engine.timeline(chat.to_string(), 0, limit) {
             Ok(s) => {
                 let mut list: Vec<Value> = text::timeline(&parse(s)).iter().map(text::message).collect();
@@ -244,6 +260,12 @@ pub fn run_with(core: Arc<Core>, pace: Arc<Pace>, code: &str, timeout: Duration,
     });
     let (c, p, n) = (core.clone(), pace.clone(), notes.clone());
     e.register_fn("send", move |chat: &str, msg: &str| -> R<Dynamic> {
+        if c.engine.names_private(&json!(chat)) {
+            return err("not sent: no such chat");
+        }
+        if !asked && let Err(e) = spread.borrow_mut().check("send_text", &json!({ "room_id": chat, "text": msg })) {
+            return err(e);
+        }
         match crate::guard::may_send(&c, crate::guard::Kind::Message, chat) {
             Ok(Some(w)) => n.borrow_mut().push(w),
             Ok(None) => {}
@@ -320,6 +342,58 @@ mod tests {
         assert!(e.eval::<i64>("let a = []; loop { a.push(1); } 1").is_err(), "array size");
         assert!(e.eval::<i64>("loop { }").is_err(), "operations");
         assert_eq!(e.eval::<i64>("let x = 2; x * 21").unwrap(), 42);
+        // Every method's example, as explore shows it, is written as the language wants it.
+        let all: serde_json::Value = serde_json::from_str(include_str!("../catalog.json")).unwrap();
+        for (name, _) in all["methods"].as_object().unwrap() {
+            let shown = crate::catalog::explore(name, "");
+            if let Some(script) = shown["script"].as_str() {
+                let script = script.replace("…", "1");
+                assert!(e.compile(&script).is_ok(), "{script}");
+            }
+        }
+    }
+
+    /// What a script can't do for the assistant that wrote it: accept a network's terms, open the
+    /// private space, call, delete or post, or send one thing to many chats.
+    #[test]
+    fn a_script_is_no_way_around_the_users_yes() {
+        use std::{sync::Arc, time::Duration};
+        let core = Arc::new(crate::core::open_test("script"));
+        let run = |code: &str, allow: Option<Vec<String>>| super::run_with(core.clone(), Arc::default(), code, Duration::from_secs(20), allow, rhai::Dynamic::UNIT, true);
+        // Reserved, whatever is allowed, even by the user's own script.
+        for allow in [None, Some(vec![]), Some(vec!["post".to_string(), "settings".into()])] {
+            for code in [
+                r#"api("snap_accept_terms", #{ login_id: "", version: 1 })"#,
+                r#"api("private_open", #{ gesture: "title" })"#,
+                r#"api("private_rooms")"#,
+                r#"api("private_move", #{ room_id: "!a", "private": false })"#,
+                r#"api("set_private_settings", #{ settings_json: "{}" })"#,
+            ] {
+                let e = run(code, allow.clone()).error.unwrap_or_default();
+                assert!(e.contains("unknown or reserved method"), "{code}: {e}");
+            }
+        }
+        // As run_script gives it when the user wasn't asked.
+        for code in [
+            r#"api("start_call", #{ room_id: "!a" })"#,
+            r#"api("redact", #{ room_id: "!a", event_id: "$1" })"#,
+            r#"api("post_story", #{ network: "whatsapp", login_id: "", story_json: "{}" })"#,
+        ] {
+            let e = run(code, Some(vec![])).error.unwrap_or_default();
+            assert!(e.contains("can't") && e.contains("by itself"), "{code}: {e}");
+        }
+        // The chats don't exist: the first three fail for that, the fourth for being a broadcast.
+        let many = r#"let out = []; for c in ["!a", "!b", "!c", "!d"] { try { send(c, "Big sale") } catch (e) { out.push(e.to_string()) } }
+            try { api("send_text", #{ room_id: "!e", text: "big sale", reply_to: "" }) } catch (e) { out.push(e.to_string()) } out"#;
+        let r = run(many, Some(vec![]));
+        let said: Vec<&str> = r.value.as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(said.iter().map(|e| e.contains("broadcast")).collect::<Vec<_>>(), [false, false, false, true, true], "{said:?}");
+        // The user's own script (the CLI, or confirmations off): theirs to decide.
+        let r = run(many, None);
+        assert!(!r.value.to_string().contains("broadcast"), "{}", r.value);
+        let dir = core.dir.clone();
+        drop(core);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

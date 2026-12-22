@@ -211,6 +211,7 @@ impl Settings {
 
     /// `by_user`: the user at the terminal (the CLI, setup), who may name any variable for the
     /// address set; an agent may name only the well-known ones.
+    #[cfg(test)]
     pub fn update(dir: &Path, stt: Option<Provider>, tts: Option<Provider>, by_user: bool) -> Result<Settings, String> {
         Self::update_all(dir, stt, tts, None, by_user)
     }
@@ -401,9 +402,13 @@ fn used_up(c: &crate::providers::Call<'static>, e: &str) -> bool {
     quota
 }
 
+/// Why the computer's voice last spoke instead of the service chosen (`test` reads it).
+static LAST_FALLBACK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// The computer's own voice when the service chosen refuses (a quota, a rate limit, a network
 /// error): in a call, a voice that changes is better than a person hung up on mid-sentence.
 fn fallback(dir: &Path, words: &str, lang: &str, why: &str) -> Result<Vec<i16>, String> {
+    *LAST_FALLBACK.lock().unwrap() = Some(why.to_string());
     log::warn!("text to speech: {why}; the computer's voice instead");
     calls::system_speak(dir, words, lang).map_err(|e| format!("{why} (and the computer's voice: {e})"))
 }
@@ -472,14 +477,29 @@ pub fn warm(dir: &Path) {
     }
 }
 
+/// The test sentence heard back: words, or it didn't work.
+fn heard_result(text: &Value) -> Value {
+    if text.as_str().is_some_and(|t| t.chars().any(char::is_alphanumeric)) {
+        json!({ "ok": true, "heard": text })
+    } else {
+        json!({ "ok": false, "heard": text, "error": "no words were recognised in the test sentence" })
+    }
+}
+
 /// One short request to each service set (and this computer's voice and model), to check keys
 /// and addresses: what works, what doesn't and why.
 pub fn test(core: &Core, calls: &Calls) -> Value {
     let s = Settings::load(&core.dir);
+    LAST_FALLBACK.lock().unwrap().take();
     let tts = speak(&core.dir, "Test.", "en").map(|v| json!({ "ok": true, "seconds": v.len() as f64 / RATE as f64 }));
+    // The service chosen refused and the computer's voice spoke instead: not a success.
+    let tts = match (tts, LAST_FALLBACK.lock().unwrap().take()) {
+        (Ok(v), Some(why)) => Ok(json!({ "ok": false, "used": "system", "seconds": v["seconds"], "error": format!("{} didn't work ({why}); in calls the computer's voice speaks instead", s.text_to_speech.provider) })),
+        (r, _) => r,
+    };
     let stt = match &tts {
         // The voice just made, heard back: one request that checks both.
-        Ok(_) => speak(&core.dir, "Hello, this is a test.", "en").and_then(|v| transcribe(core, calls, Audio::Pcm(&v), "en")).map(|t| json!({ "ok": true, "heard": t["text"] })),
+        Ok(_) => speak(&core.dir, "Hello, this is a test.", "en").and_then(|v| transcribe(core, calls, Audio::Pcm(&v), "en")).map(|t| heard_result(&t["text"])),
         Err(_) => transcribe(core, calls, Audio::Pcm(&vec![0i16; RATE as usize]), "en").map(|_| json!({ "ok": true })),
     };
     let ai = if s.ai.provider.is_empty() || s.ai.provider == "off" {

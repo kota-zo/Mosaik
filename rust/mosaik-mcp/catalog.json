@@ -30,7 +30,7 @@
   },
   "stories": {
    "title": "Statuses and stories",
-   "summary": "WhatsApp statuses, posting stories on several networks. Network stories also in instagram/stories and snapchat."
+   "summary": "WhatsApp statuses, posting stories on several networks. Instagram's own stories are in instagram/stories."
   },
   "privacy": {
    "title": "Privacy",
@@ -66,7 +66,7 @@
   },
   "snapchat": {
    "title": "Snapchat",
-   "summary": "Snaps, saving messages, auto-save, stories."
+   "summary": "Snaps, saving messages, auto-save, friends' stories, the network's terms (read only)."
   },
   "whatsapp": {
    "title": "WhatsApp extras",
@@ -160,6 +160,17 @@
    ],
    "returns": "boolean",
    "doc": ""
+  },
+  "call_video_bitrate": {
+   "topic": "calls",
+   "args": [
+    [
+     "id",
+     "string"
+    ]
+   ],
+   "returns": "integer",
+   "doc": "The bitrate the app's camera encoder should run at for this call, in bits a second, following the peer's reports of loss and the call's send queue (WhatsApp). 0: no advice, the app keeps its own fixed rate (Instagram, Signal)."
   },
   "call_video_codec": {
    "topic": "calls",
@@ -1763,6 +1774,12 @@
    "returns": "JSON text",
    "doc": "Computer: calls a method of the paired phone's engine by name (arguments as JSON), waiting up to `timeout_ms`. Fails at once when the phone is offline."
   },
+  "link_code": {
+   "topic": "app",
+   "args": [],
+   "returns": "text",
+   "doc": "Phone: what to do now for a computer becoming independent: `{network, login_id, code (WhatsApp's; \"\" for Signal), device (the computer's name), until_ms}`, or \"\" for nothing."
+  },
   "link_devices": {
    "topic": "app",
    "args": [],
@@ -1782,7 +1799,22 @@
     ]
    ],
    "returns": "JSON text",
-   "doc": "Phone: a login to copy to the paired computer (`{settings, files}`), for the networks whose login is shared (\"clone\")."
+   "doc": "A login to copy to the paired device (`{settings, files}`), for the networks whose login is shared (\"clone\"): the phone's for its computer, or one the computer offered the phone."
+  },
+  "link_go_independent": {
+   "topic": "app",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Computer: makes this computer independent of the phone for a WhatsApp or Signal account the phone runs for it: a new linked device of its own. Returns the login's first step as `start_login` does (WhatsApp's code, Signal's QR code to scan), to go on with `wait_login`; the phone shows what to do at the same time (`link_code`), when `phone_shows` says so (an older Mosaik there can't)."
   },
   "link_hosted_rooms": {
    "topic": "app",
@@ -1806,6 +1838,27 @@
    ],
    "returns": "JSON text",
    "doc": "Phone: a picture, video or voice note of a hosted chat for the computer: `{data (base64), mime, name}`."
+  },
+  "link_offer_accounts": {
+   "topic": "app",
+   "args": [
+    [
+     "accounts_json",
+     "string"
+    ],
+    [
+     "device_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Phone: a paired computer says which accounts of its own the phone could have (`[{network, login_id, name, mode}]`, no session). They are only shown (`link_offers`): one comes when the user takes it (`link_take_account`)."
+  },
+  "link_offers": {
+   "topic": "app",
+   "args": [],
+   "returns": "text",
+   "doc": "Phone: the accounts of its computers it doesn't have: `[{device_id, device, online, network, login_id, name, mode}]`."
   },
   "link_pair_confirm": {
    "topic": "app",
@@ -1856,6 +1909,21 @@
    "args": [],
    "returns": "boolean",
    "doc": "Whether link previews are made for what the user sends (privacy setting)."
+  },
+  "link_retry": {
+   "topic": "app",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Computer: tries one of the phone's accounts again (see `link_transfer_state`)."
   },
   "link_room_rows": {
    "topic": "app",
@@ -1931,6 +1999,29 @@
    "returns": "JSON text",
    "doc": "Phone: the settings the paired computer takes (`link_import_settings`): the app's (`set_shared_prefs`), ghost mode, Snapchat's automatic saving and Labs."
   },
+  "link_show_code": {
+   "topic": "app",
+   "args": [
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "code",
+     "string"
+    ],
+    [
+     "device_id",
+     "string"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Phone: a paired computer is becoming independent of this phone: what the user has to do is shown here (`link_code`; \"link\" change `{state: \"code\"}`). `network` \"\": it is over."
+  },
   "link_snap_here": {
    "topic": "app",
    "args": [
@@ -1941,6 +2032,25 @@
    ],
    "returns": "JSON text",
    "doc": "Computer: Snapchat here without the phone, with the phone's own login and key (copied), never a login of its own: Snapchat keeps one key for reading the chats outside the phone app, and two would take it from each other. Returns the account's ID."
+  },
+  "link_take_account": {
+   "topic": "app",
+   "args": [
+    [
+     "device_id",
+     "string"
+    ],
+    [
+     "network",
+     "string"
+    ],
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Phone: takes an account a computer offered (`link_offers`); the computer keeps it too. Telegram may ask for the account's password: \"link\" change `{state: \"telegram_password\", slot, hint}`, then `link_telegram_password`. Returns its ID."
   },
   "link_telegram_password": {
    "topic": "app",
@@ -1961,7 +2071,13 @@
    "topic": "app",
    "args": [],
    "returns": "nothing",
-   "doc": "Computer: gets the phone's accounts again (those already here are kept)."
+   "doc": "Computer: gets the phone's accounts again: those already here are kept, those that failed or were logged out here are taken again. Returns at once: what follows comes as \"link\" changes (`{state: \"transfer\", network, login_id, status, detail}`, then `{state: \"transfer_done\"}`), and `link_transfer_state` says where each account is."
+  },
+  "link_transfer_state": {
+   "topic": "app",
+   "args": [],
+   "returns": "text",
+   "doc": "Computer: where each of the phone's accounts is: `[{network, login_id, name, mode, status, detail}]`. `mode`: \"clone\" (the phone's login copied), \"new\" (a login of this computer's own) or \"hosted\" (through the phone). `status`: \"done\", \"working\", \"pending\" (cut short: goes on by itself once the phone is back), \"password\" (Telegram waits for `link_telegram_password`, with the entry's `slot`), \"error\" (`detail`; `link_retry` tries again) or \"declined\" (logged out here on purpose)."
   },
   "link_unpair": {
    "topic": "app",
@@ -2123,6 +2239,21 @@
    ],
    "returns": "JSON text",
    "doc": "A sent message's info: when each person received and read it (WhatsApp), as `{sent, receipts: [{user_id, name, kind, ts}]}`."
+  },
+  "messages_of": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "event_ids_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "These messages of a chat (`event_ids_json`: a list of event IDs), as `timeline` gives them and whatever came after them, oldest first; those unknown or hidden here are left out. Asks nothing of the network."
   },
   "move_live_location": {
    "topic": "messages",
@@ -2673,7 +2804,7 @@
     ]
    ],
    "returns": "text",
-   "doc": "A reminder that is due: taken out of the list and given back to be shown (\"\" when it is gone, or without Plus).",
+   "doc": "A reminder that is due: taken out of the list and given back to be shown (\"\" when it is gone, or without Plus). Taken once, even when asked twice at the same time.",
    "plan": "Plus"
   },
   "reminders": {
@@ -2770,6 +2901,33 @@
    ],
    "returns": "JSON text",
    "doc": "The media of a chat: `kind` media | files | audio | links; a page before `before_ts`."
+  },
+  "room_media_from": {
+   "topic": "media",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "kind",
+     "string"
+    ],
+    [
+     "before_ts",
+     "integer"
+    ],
+    [
+     "before_id",
+     "string"
+    ],
+    [
+     "limit",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "[`Engine::room_media`] from the last item shown (`before_ts`, `before_id`: its `ts` and `id`), newest first: items sharing a time are neither skipped nor repeated from page to page. What the user deleted here is left out."
   },
   "schedule_message": {
    "topic": "schedule",
@@ -2875,6 +3033,33 @@
    "returns": "JSON text",
    "doc": "Messages of one chat (`room_id`, \"\" for all) holding the words of `query`, newest first, older than `before_ts` (0: from the newest): `[{room_id, room_name, network, event_id, ts, sender_name, body, snippet, in_transcript}]`. In `snippet`, the words found are between U+0002 and U+0003."
   },
+  "search_messages_from": {
+   "topic": "search",
+   "args": [
+    [
+     "query",
+     "string"
+    ],
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "before_ts",
+     "integer"
+    ],
+    [
+     "before_event_id",
+     "string"
+    ],
+    [
+     "limit",
+     "integer"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "[`Engine::search_messages`] from the last result shown (`before_ts`, `before_event_id`: its `ts` and `event_id`): messages sharing that time are neither skipped nor repeated. An empty `before_event_id` is the older cursor (older than `before_ts` only)."
+  },
   "search_users": {
    "topic": "search",
    "args": [
@@ -2971,6 +3156,37 @@
    ],
    "returns": "JSON text",
    "doc": "Sends a file (photo, video, document) with an optional caption."
+  },
+  "send_file_reply": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "caption",
+     "string"
+    ],
+    [
+     "reply_to",
+     "string"
+    ],
+    [
+     "mentions_json",
+     "string"
+    ],
+    [
+     "in_channel",
+     "boolean"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a file as the answer to a message (`reply_to`: its event ID, \"\" for none), in the chats whose caps say `reply_media` (Slack: the file goes to the message's thread). `mentions_json`: the members named \"@Name\" in the caption, `[{user_id, name}]`. `in_channel`: also shown in the channel itself (caps `reply_in_channel`)."
   },
   "send_gif": {
    "topic": "messages",
@@ -3230,6 +3446,37 @@
    ],
    "returns": "JSON text",
    "doc": "Sends a voice note (Ogg/Opus file; `waveform_json` may be \"[]\")."
+  },
+  "send_voice_reply": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "path",
+     "string"
+    ],
+    [
+     "duration_ms",
+     "integer"
+    ],
+    [
+     "waveform_json",
+     "string"
+    ],
+    [
+     "reply_to",
+     "string"
+    ],
+    [
+     "in_channel",
+     "boolean"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Sends a voice note as the answer to a message, in the chats whose caps say `reply_media` (see `send_file_reply`)."
   },
   "server_popups": {
    "topic": "app",
@@ -3834,6 +4081,78 @@
    "returns": "boolean",
    "doc": "Whether a sign-in page's request only tracks the visitor (false without Extra Privacy)."
   },
+  "slack_channels": {
+   "topic": "groups",
+   "args": [
+    [
+     "workspace",
+     "string"
+    ],
+    [
+     "query",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "The public channels of a Slack workspace (`workspace`: its ID, or a chat's `community_id`) whose name holds `query`, 200 at most: `[{id, name, topic, members, joined, room}]` (`room`: the channel's chat once joined)."
+  },
+  "slack_create_channel": {
+   "topic": "groups",
+   "args": [
+    [
+     "workspace",
+     "string"
+    ],
+    [
+     "name",
+     "string"
+    ],
+    [
+     "private",
+     "boolean"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Makes a channel in a Slack workspace, public or private, the user alone in it; returns its chat. Slack writes the name its own way (lower case, no spaces)."
+  },
+  "slack_join_channel": {
+   "topic": "groups",
+   "args": [
+    [
+     "workspace",
+     "string"
+    ],
+    [
+     "channel",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Joins a public channel of a Slack workspace (`channel`: its ID, from `slack_channels`); returns its chat."
+  },
+  "slack_reply_in_channel": {
+   "topic": "messages",
+   "args": [
+    [
+     "room_id",
+     "string"
+    ],
+    [
+     "text",
+     "string"
+    ],
+    [
+     "reply_to",
+     "string"
+    ],
+    [
+     "mentions_json",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Answers a message in its Slack thread, the answer also shown in the channel itself (\"Also send to channel\"), where the chat's caps say `reply_in_channel`. `mentions_json`: the members named \"@Name\" in the text, `[{user_id, name}]` (\"\" for none)."
+  },
   "sms_enable": {
    "topic": "sms",
    "args": [
@@ -3900,6 +4219,22 @@
    "returns": "nothing",
    "doc": "The phone's answer to a send: its ID for the message (\"sms:…\"), or why it failed."
   },
+  "snap_accept_terms": {
+   "topic": "snapchat",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "version",
+     "integer"
+    ]
+   ],
+   "returns": "nothing",
+   "doc": "Accepts those terms with Snapchat for this account: only once the user has read them and pressed the button that says so. [version] is the one they were shown.",
+   "blocked": true
+  },
   "snap_auto_save": {
    "topic": "snapchat",
    "args": [],
@@ -3925,6 +4260,21 @@
    ],
    "returns": "nothing",
    "doc": "Snapchat: saves or unsaves a chat message or Snap in the conversation (`UpdateKind::Save` / `Unsave`)."
+  },
+  "snap_terms": {
+   "topic": "snapchat",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ],
+    [
+     "language",
+     "string"
+    ]
+   ],
+   "returns": "JSON text",
+   "doc": "Snapchat's new terms of service that this account has to accept (its login's warning is \"terms\"), in Snapchat's own words: `{version, text, link}`, or `{}` when there are none."
   },
   "snap_use_here": {
    "topic": "snapchat",
@@ -4118,7 +4468,7 @@
    "topic": "stories",
    "args": [],
    "returns": "JSON text",
-   "doc": "Every account that is logged in, as a target of a story: `[{network, network_name, login_id, name, default, supported, photo, video, text, music, mentions, close_friends, reason}]`. `text`: a story of text alone (the others take a picture of the text)."
+   "doc": "Every account that is logged in, as a target of a story: `[{network, network_name, login_id, name, default, supported, photo, video, text, music, mentions, close_friends, reason, audience}]`. `text`: a story of text alone (the others take a picture of the text). `audience`: who sees it, `{known, mode, count, reason}`: on WhatsApp the status audience set on the phone (`known` false: it can't be told, and nothing is posted there); elsewhere mode \"everyone\" (Telegram) or \"network\" (the account's own setting), or close friends when chosen."
   },
   "submit_login": {
    "topic": "accounts",
@@ -4310,8 +4660,8 @@
      "string"
     ]
    ],
-   "returns": "nothing",
-   "doc": "Sends a batch of anonymous product-analytics events to Mosaik's Cloudflare Worker (`/events`). Fire-and-forget: never blocks the UI and silently drops on network failure."
+   "returns": "boolean",
+   "doc": "Sends a batch of anonymous product-analytics events to Mosaik's Cloudflare Worker (`/events`). Call it off the UI thread. Waits for the server's answer: true once it took the batch (or when nothing is to be sent: private statistics, a batch that isn't JSON), false when it could not be reached or refused it, so the app keeps the counts and sends them again later."
   },
   "transcribe": {
    "topic": "search",
@@ -4506,6 +4856,17 @@
    ],
    "returns": "JSON text",
    "doc": "Which phone numbers (with their country code, any spelling) have WhatsApp, 50 at most at a time: [{phone, on_whatsapp, jid}]. [phones_json] a JSON list. Nothing is sent to them."
+  },
+  "whatsapp_favorites": {
+   "topic": "whatsapp",
+   "args": [
+    [
+     "login_id",
+     "string"
+    ]
+   ],
+   "returns": "text",
+   "doc": "The favourite chats of a WhatsApp account's phone (its \"Favourites\" filter, which is not its pinned chats), in its order: {known, rooms}. Not known until the phone sent its list."
   },
   "whatsapp_send_event": {
    "topic": "polls",

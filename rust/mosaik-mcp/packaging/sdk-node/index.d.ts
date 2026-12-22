@@ -1,7 +1,7 @@
 export interface Answer<T = any> {
   data: T;
   /** The next page's parameters, when there are more. */
-  next?: { before_ts?: number; after?: number };
+  next?: { cursor?: string; before_ts?: number; after?: number };
   /** A trial left, a pace note. */
   notes?: string[];
   images?: { mime: string; base64: string }[];
@@ -21,7 +21,7 @@ export interface MosaikEvent {
 
 export type ErrorCode =
   | "invalid_request" | "unauthorized" | "plan_required" | "forbidden" | "not_found" | "method_not_allowed"
-  | "in_progress" | "idempotency_mismatch" | "failed" | "rate_limited" | "too_large";
+  | "in_progress" | "outcome_unknown" | "idempotency_mismatch" | "invalid_response" | "failed" | "rate_limited" | "too_large";
 
 export class MosaikError extends Error {
   status: number;
@@ -55,7 +55,7 @@ export class Mosaik {
     revokeConnectLink(id: string): Promise<Answer>;
   };
   chats: {
-    list(query?: { network?: string; unread_only?: boolean; archived?: boolean; limit?: number; before_ts?: number }): Promise<Answer>;
+    list(query?: { network?: string; unread_only?: boolean; archived?: boolean; limit?: number; cursor?: string; before_ts?: number }): Promise<Answer>;
     all(query?: { network?: string; unread_only?: boolean; archived?: boolean; limit?: number }): AsyncGenerator<any>;
     get(chatId: string): Promise<Answer>;
     find(query: string): Promise<Answer>;
@@ -87,7 +87,7 @@ export class Mosaik {
   };
   events: {
     list(query?: { after?: number; types?: string[]; limit?: number; wait_seconds?: number }): Promise<Answer<{ events: MosaikEvent[]; next_after: number; latest_seq: number }>>;
-    stream(opts?: { after?: number; types?: string[]; wait?: number }): AsyncGenerator<MosaikEvent>;
+    stream(opts?: { after?: number; types?: string[]; wait?: number; signal?: AbortSignal }): AsyncGenerator<MosaikEvent>;
   };
   webhooks: {
     list(): Promise<Answer>;
@@ -100,7 +100,7 @@ export class Mosaik {
     call(name: string, args?: Record<string, any>): Promise<any>;
   };
   openapi(): Promise<any>;
-  request(method: string, path: string, opts?: { query?: Record<string, any>; body?: any; idempotencyKey?: string | true; raw?: boolean }): Promise<Answer>;
+  request(method: string, path: string, opts?: { query?: Record<string, any>; body?: any; idempotencyKey?: string | true; raw?: boolean; signal?: AbortSignal }): Promise<Answer>;
 }
 
 /** Checks X-Mosaik-Signature against the raw body. */

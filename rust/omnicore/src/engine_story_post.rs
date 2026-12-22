@@ -6,8 +6,9 @@
 // Per network, the way Mosaik already talks to it:
 // - Instagram: rupload + media/configure_to_story/ (photo or video), with the mention and music
 //   stickers and the close friends audience in the configure fields (ig/story.rs).
-// - WhatsApp: a status (text on a colour, or a photo or video with a caption) to the people of
-//   the one-to-one chats, as the phone's own status does.
+// - WhatsApp: a status (text on a colour, or a photo or video with a caption) to the audience
+//   set on the phone (its status privacy: contacts, all but some, only some, close friends or a
+//   list, wa/manage.rs), as the phone's own status does; none while that can't be told.
 // - Telegram: stories.sendStory on the user's profile, everyone or close friends.
 // - Snapchat, Messenger, Signal, TikTok, Discord: no way to post a story in the engine (see
 //   `UNSUPPORTED`); listed so the app can say so.
@@ -26,6 +27,7 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("signal", "Signal stories can't be posted from Mosaik yet"),
     ("tiktok", "TikTok stories can't be posted from Mosaik yet"),
     ("discord", "Discord has no stories"),
+    ("slack", "Slack has no stories"),
 ];
 
 /// What a network's story can carry: (photo, video, text only, music, mentions, close friends).
@@ -90,10 +92,26 @@ fn num(v: &Value, k: &str) -> u64 {
 impl Engine {
     /// Every account that is logged in, as a target of a story: `[{network, network_name,
     /// login_id, name, default, supported, photo, video, text, music, mentions, close_friends,
-    /// reason}]`. `text`: a story of text alone (the others take a picture of the text).
+    /// reason, audience}]`. `text`: a story of text alone (the others take a picture of the
+    /// text). `audience`: who sees it, `{known, mode, count, reason}`: on WhatsApp the status
+    /// audience set on the phone (`known` false: it can't be told, and nothing is posted
+    /// there); elsewhere mode "everyone" (Telegram) or "network" (the account's own setting), or close
+    /// friends when chosen.
     pub fn story_targets(&self) -> R<String> {
         let nets: Value = serde_json::from_str(&self.networks()?).unwrap_or(Value::Null);
-        Ok(Value::Array(targets_of(&nets)).to_string())
+        let mut out = targets_of(&nets);
+        for t in out.iter_mut().filter(|t| t["supported"] == json!(true)) {
+            t["audience"] = if t["network"] == "whatsapp" {
+                let wa = self.wa.of(t["login_id"].as_str().unwrap_or(""));
+                self.rt.block_on(async move { wa.status_audience_info().await })
+            } else if t["network"] == "telegram" {
+                // tg/story.rs: everyone, unless close friends only is asked.
+                json!({ "known": true, "mode": "everyone" })
+            } else {
+                json!({ "known": true, "mode": "network" })
+            };
+        }
+        Ok(Value::Array(out).to_string())
     }
 
     /// Posts one story with one account. [story_json]: `{path, video, cover, w, h,

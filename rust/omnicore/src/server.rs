@@ -184,6 +184,9 @@ async fn look_up(dir: PathBuf) {
             offer(&dir, &doc);
         }
     }
+    // Under the state's lock, as `offer` writes: this read-change-write never puts back a
+    // document older than one another look-up kept meanwhile.
+    let _held = state();
     let mut h = read_held(&dir);
     h.checked = now();
     write_held(&dir, &h);

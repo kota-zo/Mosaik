@@ -7,6 +7,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -80,9 +81,9 @@ impl Ask {
     pub fn from_step(step: &Value) -> Option<Ask> {
         let c = &step["cookies"];
         let url = c["url"].as_str()?.to_string();
-        let cookies = c["fields"]
-            .as_array()?
-            .iter()
+        c["fields"].as_array()?;
+        let cookies = crate::login::cookie_fields(step)
+            .into_iter()
             .map(|f| {
                 let s = &f["sources"][0];
                 let name = s["name"].as_str().or(f["id"].as_str()).unwrap_or_default().to_string();
@@ -176,17 +177,23 @@ fn on_interrupt() {
 }
 
 /// Profiles left behind by a sign-in that was cut short (killed outright): older than `age`, or
-/// of a process that is gone (the folder is named after the process id).
+/// of a process that is gone (the folder's name starts with the process id).
 pub fn sweep(data: &Path, age: Duration) {
     let Ok(old) = std::fs::read_dir(data.join("browser-login")) else { return };
     for d in old.flatten() {
-        let mine = d.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) == Some(std::process::id());
-        let gone = d.file_name().to_str().and_then(|n| n.parse::<u32>().ok()).is_some_and(|pid| !alive(pid));
+        let pid = d.file_name().to_str().and_then(pid_of);
+        let mine = pid == Some(std::process::id());
+        let gone = pid.is_some_and(|pid| !alive(pid));
         let stale = d.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > age);
         if !mine && (gone || stale) {
             let _ = std::fs::remove_dir_all(d.path());
         }
     }
+}
+
+/// The process a profile's folder belongs to ("<pid>-<attempt>"; "<pid>" before).
+fn pid_of(name: &str) -> Option<u32> {
+    name.split('-').next()?.parse().ok()
 }
 
 /// Whether a process runs (on Linux, by /proc; elsewhere unknown: treated as running).
@@ -195,10 +202,12 @@ fn alive(pid: u32) -> bool {
 }
 
 /// Opens the login page and waits (up to `timeout`) until the user has signed in. Returns the
-/// values for the engine's cookie step. Blocking.
-pub fn sign_in(data: &Path, ask: &Ask, timeout: Duration) -> Result<Map<String, Value>, String> {
+/// values for the engine's cookie step. Blocking; `cancelled` closes the window.
+pub fn sign_in(data: &Path, ask: &Ask, timeout: Duration, cancelled: &AtomicBool) -> Result<Map<String, Value>, String> {
     let exe = find().ok_or("no Chrome, Chromium, Edge or Brave on this computer (or set MOSAIK_MCP_BROWSER)")?;
-    let profile = data.join("browser-login").join(format!("{}", std::process::id()));
+    // Each attempt has its own profile: two at once (two networks) never share or delete one.
+    static ATTEMPT: AtomicU32 = AtomicU32::new(0);
+    let profile = data.join("browser-login").join(format!("{}-{}", std::process::id(), ATTEMPT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&profile);
     // Profiles left by a sign-in that was cut short (the program killed): their cookies go.
     sweep(data, Duration::from_secs(3600));
@@ -239,6 +248,9 @@ pub fn sign_in(data: &Path, ask: &Ask, timeout: Duration) -> Result<Map<String, 
         if let Some(p) = std::fs::read_to_string(&port_file).ok().and_then(|s| s.lines().next().and_then(|l| l.trim().parse().ok())) {
             break p;
         }
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
         if started.elapsed() > Duration::from_secs(30) {
             return Err("the browser opened no debugging port".into());
         }
@@ -254,6 +266,9 @@ pub fn sign_in(data: &Path, ask: &Ask, timeout: Duration) -> Result<Map<String, 
     // doesn't know), they're taken after a while anyway.
     let mut cookies_since: Option<Instant> = None;
     loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
         if let Ok(Some(_)) = win.child.try_wait() {
             return Err("the window was closed before signing in".into());
         }
@@ -295,6 +310,8 @@ fn regex_lite(p: &str) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
         Lit(char),
         End,
         Group(Vec<Vec<Tok>>),
+        /// One of these ranges of characters; once, or (`+`) once or more.
+        Set(Vec<(char, char)>, bool),
     }
     fn seq(c: &mut std::str::Chars, inner: bool) -> Option<Vec<Vec<Tok>>> {
         let mut alts = vec![vec![]];
@@ -308,7 +325,32 @@ fn regex_lite(p: &str) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
                     alts.last_mut()?.push(Tok::Group(g));
                 }
                 ')' if inner => return Some(alts),
-                '.' | '*' | '+' | '?' | '[' | ']' | '{' | '}' | '^' | ')' => return None,
+                '[' => {
+                    let mut set: Vec<char> = vec![];
+                    loop {
+                        match c.next()? {
+                            ']' => break,
+                            '\\' | '^' => return None,
+                            ch => set.push(ch),
+                        }
+                    }
+                    let (mut ranges, mut i) = (vec![], 0);
+                    while i < set.len() {
+                        if i + 2 < set.len() && set[i + 1] == '-' {
+                            ranges.push((set[i], set[i + 2]));
+                            i += 3;
+                        } else {
+                            ranges.push((set[i], set[i]));
+                            i += 1;
+                        }
+                    }
+                    let more = c.as_str().starts_with('+');
+                    if more {
+                        c.next();
+                    }
+                    alts.last_mut()?.push(Tok::Set(ranges, more));
+                }
+                '.' | '*' | '+' | '?' | ']' | '{' | '}' | '^' | ')' => return None,
                 ch => alts.last_mut()?.push(Tok::Lit(ch)),
             }
         }
@@ -324,6 +366,11 @@ fn regex_lite(p: &str) -> Option<Box<dyn Fn(&str) -> bool + Send>> {
         };
         match t {
             Tok::Lit(c) => s.strip_prefix(*c).is_some_and(|s| m(more, rest, s)),
+            Tok::Set(ranges, plus) => {
+                let ok = |c: char| ranges.iter().any(|(a, b)| (*a..=*b).contains(&c));
+                let most = if *plus { usize::MAX } else { 1 };
+                s.char_indices().take_while(|(_, c)| ok(*c)).take(most).any(|(i, c)| m(more, rest, &s[i + c.len_utf8()..]))
+            }
             Tok::End => s.is_empty() && m(more, rest, s),
             Tok::Group(alts) => alts.iter().any(|a| {
                 let mut r: Vec<&[Tok]> = vec![more];
@@ -468,13 +515,17 @@ mod tests {
         assert!(!m("https://www.facebook.com/t/1"));
         let m = regex_lite(r"^https://(www|web)\.snapchat\.com/").unwrap();
         assert!(m("https://web.snapchat.com/x"));
+        let s = regex_lite(r"^https://(app\.slack\.com/client/[TE]|[a-z0-9.-]+\.slack\.com/ssb/redirect)").unwrap();
+        assert!(s("https://app.slack.com/client/T012/C3") && s("https://my-team.enterprise.slack.com/ssb/redirect?x=1"));
+        assert!(!s("https://app.slack.com/client/") && !s("https://slack.com/ssb/redirect") && !s("https://evil.example/a.slack.com/ssb/redirect"));
         assert!(m("https://www.snapchat.com/"));
         assert!(!m("https://accounts.snapchat.com/"));
         let m = regex_lite(r"^https://www\.tiktok\.com/(foryou|messages|@|\?|$)").unwrap();
         assert!(m("https://www.tiktok.com/@me"));
         assert!(m("https://www.tiktok.com/"));
         assert!(!m("https://www.tiktok.com/login"));
-        assert!(regex_lite(r"^https://x\.com/[a-z]+").is_none());
+        // What it doesn't read is refused whole, never matched halfway.
+        assert!(regex_lite(r"^https://x\.com/.*").is_none() && regex_lite(r"^https://x\.com/[^a]").is_none());
     }
 
     #[test]

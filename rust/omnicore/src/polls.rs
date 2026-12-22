@@ -428,9 +428,15 @@ pub fn dc_vote_request(channel: &str, message: &str, answers: &[String]) -> (Str
     (format!("/channels/{channel}/polls/{message}/answers/@me"), json!({ "answer_ids": ids }))
 }
 
-/// Who chose an answer: `GET /channels/{channel}/polls/{message}/answers/{answer}?limit=100`.
-pub fn dc_voters_path(channel: &str, message: &str, answer: &str) -> String {
-    format!("/channels/{channel}/polls/{message}/answers/{answer}?limit=100")
+/// The most voters of one answer read from a network that gives them page by page (Discord,
+/// Telegram: 100 a page). The list used to stop at the first page.
+pub const MAX_VOTERS: usize = 1000;
+
+/// Who chose an answer: `GET /channels/{channel}/polls/{message}/answers/{answer}?limit=100`,
+/// from after the user `after` (the last of the page before; empty for the first page).
+pub fn dc_voters_path(channel: &str, message: &str, answer: &str, after: &str) -> String {
+    let after = if after.is_empty() { String::new() } else { format!("&after={after}") };
+    format!("/channels/{channel}/polls/{message}/answers/{answer}?limit=100{after}")
 }
 
 /// Ends a poll early (its author only): `POST /channels/{channel}/polls/{message}/expire`.
@@ -658,7 +664,8 @@ mod tests {
         assert_eq!(path, "/channels/10/polls/20/answers/@me");
         assert_eq!(body, json!({ "answer_ids": [1, 3] }));
         assert_eq!(dc_vote_request("10", "20", &[]).1, json!({ "answer_ids": [] }), "no answer: the votes taken back");
-        assert_eq!(dc_voters_path("10", "20", "2"), "/channels/10/polls/20/answers/2?limit=100");
+        assert_eq!(dc_voters_path("10", "20", "2", ""), "/channels/10/polls/20/answers/2?limit=100");
+        assert_eq!(dc_voters_path("10", "20", "2", "99"), "/channels/10/polls/20/answers/2?limit=100&after=99");
         assert_eq!(dc_expire_path("10", "20"), "/channels/10/polls/20/expire");
         let p = NewPoll { question: "Q".into(), answers: vec!["a".into(), "b".into()], multiple: true, hours: 4, emojis: vec!["🍕".into(), "sushi:111".into()], ..Default::default() };
         let b = dc_create_body(&p, "42");

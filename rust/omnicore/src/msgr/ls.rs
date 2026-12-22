@@ -335,7 +335,8 @@ pub struct Thread {
     pub snippet: Option<String>,
     pub snippet_sender: Option<i64>,
     pub folder: Option<String>,
-    pub mute_until_ms: i64,
+    /// None: not in this row (a partial update).
+    pub mute_until_ms: Option<i64>,
     pub parent_thread_key: Option<i64>,
     pub capabilities: i64,
     pub sync_group: Option<i64>,
@@ -651,7 +652,7 @@ pub fn typed(c: &Call) -> Option<Proc> {
             thread_key: c.i64(7)?,
             thread_type: c.i64_or0(9),
             folder: c.string(10),
-            mute_until_ms: c.i64_or0(14),
+            mute_until_ms: c.i64(14),
             snippet_sender: c.i64(21).filter(|v| *v != 0),
             parent_thread_key: c.i64(39).filter(|v| *v != 0),
             capabilities: c.i64_or0(53),
@@ -667,7 +668,8 @@ pub fn typed(c: &Call) -> Option<Proc> {
             thread_key: c.i64(7)?,
             thread_type: c.i64_or0(9),
             folder: c.string(10),
-            mute_until_ms: c.i64_or0(14),
+            // The whole row: not said is not muted.
+            mute_until_ms: Some(c.i64_or0(14)),
             snippet_sender: c.i64(18).filter(|v| *v != 0),
             parent_thread_key: c.i64(35).filter(|v| *v != 0),
             capabilities: c.i64_or0(49),

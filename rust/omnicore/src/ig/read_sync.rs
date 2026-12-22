@@ -31,17 +31,36 @@ fn ms(v: Option<&Value>) -> Option<i64> {
     }
 }
 
-/// The read deltas of a delta operation, as (thread_fbid, what).
-pub(super) fn read_deltas(text: &str) -> Vec<(String, ReadDelta)> {
+/// The deltas of a delta operation, whichever way the sync socket wraps them: a list of
+/// payloads or a single one, each with `data.slide_delta_processor` as a list or a single
+/// delta (one mute, pin or read of one thread comes alone).
+pub(super) fn delta_items(text: &str) -> Vec<Value> {
     let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     let wrappers: Vec<Value> = match v {
         Value::Array(a) => a,
         o @ Value::Object(_) => vec![o],
         _ => Vec::new(),
     };
-    let id = |x: Option<&Value>| x.map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).filter(|s| !s.is_empty() && s != "null");
+    wrappers
+        .iter()
+        .flat_map(|w| match w.pointer("/data/slide_delta_processor") {
+            Some(Value::Array(a)) => a.clone(),
+            Some(o @ Value::Object(_)) => vec![o.clone()],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// A thread's or a person's ID as a delta writes it (a string or a number), None if absent.
+pub(super) fn delta_id(x: Option<&Value>) -> Option<String> {
+    x.map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).filter(|s| !s.is_empty() && s != "null")
+}
+
+/// The read deltas of a delta operation, as (thread_fbid, what).
+pub(super) fn read_deltas(text: &str) -> Vec<(String, ReadDelta)> {
+    let id = delta_id;
     let mut out = vec![];
-    for d in wrappers.iter().flat_map(|w| w.pointer("/data/slide_delta_processor").and_then(Value::as_array).cloned().unwrap_or_default()) {
+    for d in delta_items(text) {
         let Some(thread) = id(d.get("thread_fbid")) else { continue };
         let what = match d.get("__typename").and_then(Value::as_str).unwrap_or("") {
             "SlideUQPPMarkRead" => ms(d.get("read_timestamp_ms")).filter(|t| *t > 0).map(ReadDelta::Read),
@@ -158,6 +177,9 @@ mod tests {
             ]
         );
         assert!(read_deltas("not json").is_empty());
+        // One delta alone, not in a list.
+        let one = json!({ "data": { "slide_delta_processor": { "__typename": "SlideUQPPIGMarkThreadUnread", "thread_fbid": "5", "marked_as_unread": false } } }).to_string();
+        assert_eq!(read_deltas(&one), vec![("5".into(), ReadDelta::Unread(false))]);
     }
 
     #[test]

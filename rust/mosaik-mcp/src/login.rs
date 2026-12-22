@@ -4,6 +4,7 @@
 //! login the phone confirms is seen whenever the agent or the terminal looks again.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,13 +26,20 @@ pub struct State {
 
 impl State {
     pub fn done(&self) -> bool {
-        self.error.is_some() || self.step["type"] == "complete"
+        self.step["type"] == "complete" || (self.error.is_some() && !self.can_retry())
+    }
+
+    /// A refused value (a wrong code) leaves its step there: it can be given again.
+    pub fn can_retry(&self) -> bool {
+        self.error.is_some() && matches!(self.step["type"].as_str(), Some("user_input" | "cookies"))
     }
 }
 
 struct Session {
     state: Mutex<State>,
     changed: Condvar,
+    /// Cancelled: its browser window closes, and nothing more is given to the engine.
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -84,6 +92,7 @@ impl Logins {
         let session = Arc::new(Session {
             state: Mutex::new(State { version: 1, network: if net.is_empty() { network.to_string() } else { net }, step, error: None, browser: false }),
             changed: Condvar::new(),
+            cancelled: Arc::default(),
         });
         self.sessions.lock().unwrap().insert(id.clone(), session.clone());
         follow(engine, &id, &session);
@@ -121,7 +130,10 @@ impl Logins {
         session.state.lock().unwrap().browser = true;
         let (engine, id, dir) = (engine.clone(), id.to_string(), dir.to_path_buf());
         std::thread::spawn(move || {
-            let r = crate::browser::sign_in(&dir, &ask, Duration::from_secs(600));
+            let r = crate::browser::sign_in(&dir, &ask, Duration::from_secs(600), &session.cancelled);
+            if session.cancelled.load(Ordering::SeqCst) {
+                return;
+            }
             match r {
                 Ok(values) => {
                     session.state.lock().unwrap().browser = false;
@@ -167,7 +179,16 @@ impl Logins {
     }
 
     pub fn cancel(&self, engine: &Arc<Engine>, id: &str) {
-        self.sessions.lock().unwrap().remove(id);
+        if let Some(s) = self.sessions.lock().unwrap().remove(id) {
+            s.cancelled.store(true, Ordering::SeqCst);
+            // Whoever waits for its next step stops waiting.
+            let mut st = s.state.lock().unwrap();
+            st.version += 1;
+            st.browser = false;
+            st.error = Some("cancelled".into());
+            st.step = Value::Null;
+            s.changed.notify_all();
+        }
         engine.cancel_login(id.to_string());
     }
 
@@ -243,6 +264,13 @@ pub fn qr_text(data: &str, invert: bool) -> Option<String> {
     Some(out)
 }
 
+/// The cookies a web sign-in asks for. Slack also lists what its page keeps (its settings, the
+/// page itself), for the app's own window: nobody can copy those by hand, and its engine does
+/// without them.
+pub fn cookie_fields(step: &Value) -> Vec<&Value> {
+    step["cookies"]["fields"].as_array().into_iter().flatten().filter(|f| matches!(f["sources"][0]["type"].as_str(), None | Some("cookie"))).collect()
+}
+
 /// A step, said for the agent (or the person at the terminal): what to do next.
 pub fn describe(id: &str, s: &State, for_agent: bool) -> String {
     let step = &s.step;
@@ -262,6 +290,11 @@ pub fn describe(id: &str, s: &State, for_agent: bool) -> String {
         "user_input" => {
             if !instructions.is_empty() {
                 out.push_str(&format!("{instructions}\n"));
+            }
+            // Only the person can solve it, and only on a page that shows it.
+            if step["step_id"] == "captcha" && s.network == "slack" {
+                out.push_str("Slack asks for a CAPTCHA, which can't be shown here and which only the user can solve: cancel this login and try again later, or connect this account in the Mosaik app, where the user can solve it.\n");
+                return out;
             }
             out.push_str("Fields to fill:\n");
             for f in step["user_input"]["fields"].as_array().into_iter().flatten() {
@@ -319,7 +352,7 @@ pub fn describe(id: &str, s: &State, for_agent: bool) -> String {
             let c = &step["cookies"];
             out.push_str(&format!("{instructions}\nThis network signs in through its web page. Sign in at {} in a browser, then copy these cookies (DevTools → Application → Cookies):\n",
                 c["url"].as_str().unwrap_or_default()));
-            for f in c["fields"].as_array().into_iter().flatten() {
+            for f in cookie_fields(step) {
                 let name = f["sources"][0]["name"].as_str().or(f["id"].as_str()).unwrap_or_default();
                 out.push_str(&format!("- `{}`{}\n", f["id"].as_str().unwrap_or(name), if f["required"] == false { " (optional)" } else { "" }));
             }
@@ -364,11 +397,9 @@ pub fn qr_png_of(data: &str) -> Option<Vec<u8>> {
 pub fn summary(id: &str, s: &State) -> Value {
     let step = &s.step;
     // The values the step asks for: form fields, or a web session's cookies.
-    let fields: Vec<Value> = step["user_input"]["fields"]
-        .as_array()
-        .or(step["cookies"]["fields"].as_array())
+    let asked = if step["type"] == "cookies" { cookie_fields(step) } else { step["user_input"]["fields"].as_array().into_iter().flatten().collect() };
+    let fields: Vec<Value> = asked
         .into_iter()
-        .flatten()
         .map(|f| {
             let mut o = json!({ "id": f["id"], "name": f["name"].as_str().or(f["sources"][0]["name"].as_str()).or(f["id"].as_str()), "type": f["type"].as_str().or(f["sources"][0]["type"].as_str()) });
             // A web session's values are secrets, whatever their type says.
@@ -387,7 +418,7 @@ pub fn summary(id: &str, s: &State) -> Value {
         .collect();
     let mut out = json!({
         "session_id": id, "network": s.network, "step": step["type"], "step_id": step["step_id"], "version": s.version,
-        "done": s.done(), "error": s.error, "instructions": step["instructions"], "browser_open": s.browser,
+        "done": s.done(), "error": s.error, "retry": s.can_retry(), "instructions": step["instructions"], "browser_open": s.browser,
     });
     if !fields.is_empty() {
         out["fields"] = json!(fields);
@@ -398,7 +429,7 @@ pub fn summary(id: &str, s: &State) -> Value {
         out["web"] = json!({
             "url": c["url"], "user_agent": c["user_agent"],
             "domain": f0["cookie_domain"].as_str().or(f0["domain"].as_str()).map(str::to_string).or_else(|| c["url"].as_str().and_then(host)),
-            "fields": c["fields"].as_array().into_iter().flatten().map(|f| json!([f["sources"][0]["name"].as_str().or(f["id"].as_str()), f["required"] != false])).collect::<Vec<_>>(),
+            "fields": cookie_fields(step).into_iter().map(|f| json!([f["sources"][0]["name"].as_str().or(f["id"].as_str()), f["required"] != false])).collect::<Vec<_>>(),
         });
     }
     if step["type"] == "display_and_wait" {
@@ -414,4 +445,27 @@ pub fn summary(id: &str, s: &State) -> Value {
 fn host(url: &str) -> Option<String> {
     let h = url.split("://").nth(1)?.split(['/', '?', '#']).next()?;
     Some(h.trim_start_matches("www.").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Slack without a browser window: the one cookie its engine needs, not what only the app's
+    /// own window can read.
+    #[test]
+    fn only_cookies_are_asked_by_hand() {
+        let step = json!({ "type": "cookies", "step_id": "cookies", "cookies": { "url": "https://slack.com/signin", "fields": [
+            { "id": "d", "required": true, "sources": [{ "type": "cookie", "name": "d", "cookie_domain": "slack.com" }] },
+            { "id": "config", "required": false, "sources": [{ "type": "local_storage", "name": "localConfig_v2" }] },
+            { "id": "page", "required": false, "sources": [{ "type": "page_url", "name": "page" }] },
+        ] } });
+        let s = State { version: 1, network: "slack".into(), step, error: None, browser: false };
+        let said = describe("s1", &s, true);
+        assert!(said.contains("- `d`\n") && !said.contains("config") && !said.contains("`page`"), "{said}");
+        let v = summary("s1", &s);
+        assert_eq!(v["fields"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!((&v["fields"][0]["id"], &v["fields"][0]["secret"], &v["web"]["domain"]), (&json!("d"), &json!(true), &json!("slack.com")));
+        assert_eq!(v["web"]["fields"], json!([["d", true]]));
+    }
 }

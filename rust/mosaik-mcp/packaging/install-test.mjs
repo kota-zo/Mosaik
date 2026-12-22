@@ -13,10 +13,16 @@ const win = process.platform === "win32"
 const own = process.env.MOSAIK_BIN
 const base = own ? [own] : ["npx", "-y", version === "installed" ? "mosaik-mcp" : `mosaik-mcp@${version}`]
 const q = s => (win && /[\s"]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s)
+// Every program started here: stopped at the end, whatever failed on the way.
+const children = new Set()
 const start = (cmd, args, env = {}) => {
   // npm's programs are .cmd files on Windows: through the shell there.
   const shell = win && !/\.exe$/i.test(cmd)
-  return spawn(shell ? q(cmd) : cmd, shell ? args.map(q) : args, { shell, env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] })
+  const p = spawn(shell ? q(cmd) : cmd, shell ? args.map(q) : args, { shell, env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] })
+  children.add(p)
+  p.once("exit", () => children.delete(p))
+  p.once("error", () => children.delete(p))
+  return p
 }
 const run = (args, { secs = 180, env } = {}) => new Promise(done => {
   const p = start(base[0], [...base.slice(1), ...args], env)
@@ -51,12 +57,14 @@ const session = async (cmd, args, env) => {
     waiting.set(n, m => { clearTimeout(t); m.error ? no(new Error(JSON.stringify(m.error))) : ok(m.result) })
     p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: n, method, params }) + "\n")
   })
+  const close = () => new Promise(ok => { const t = setTimeout(() => { p.kill(); ok("killed") }, 20_000); p.once("exit", c => { clearTimeout(t); ok(c) }); p.stdin.end() })
+  try {
   const info = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "install-test", version: "1" } })
   p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
   const tools = (await rpc("tools/list", {})).tools.map(t => t.name)
   const status = await rpc("tools/call", { name: "get_status", arguments: {} })
-  const close = () => new Promise(ok => { const t = setTimeout(() => { p.kill(); ok("killed") }, 20_000); p.once("exit", c => { clearTimeout(t); ok(c) }); p.stdin.end() })
   return { info, tools, status: status.content?.[0]?.text ?? "", error: status.isError, close }
+  } catch (e) { p.kill(); throw e }
 }
 
 let bad = 0
@@ -87,7 +95,8 @@ const cursor = join(homedir(), ".cursor", "mcp.json")
 const desktop = win ? join(process.env.APPDATA, "Claude", "claude_desktop_config.json") : join(homedir(), "Library/Application Support/Claude/claude_desktop_config.json")
 write(cursor, { mcpServers: { other: { command: "x", env: { KEY: "not-a-real-key" } }, mosaik: { command: "npx", args: ["-y", "mosaik-mcp", "--tools", "read"] } } })
 mkdirSync(dirname(desktop), { recursive: true })
-await check("setup --yes", async () => {
+// Twice: the second one finds what the first wrote, and must leave it working.
+for (const again of ["", " again"]) await check(`setup --yes${again}`, async () => {
   const r = await run(["setup", "--yes"], { secs: 300 })
   console.log(r.out.split("\n").map(l => "      | " + l).join("\n"))
   assert(r.code === 0, `exit ${r.code}`)
@@ -151,5 +160,6 @@ if (process.env.MOSAIK_BUNDLE) {
     return `${s.tools.length} tools`
   })
 }
+for (const p of children) p.kill()
 console.log(bad ? `\n${bad} failed` : "\nall ok")
 process.exit(bad ? 1 : 0)

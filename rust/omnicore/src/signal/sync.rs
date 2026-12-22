@@ -4,7 +4,7 @@
 //! only, and the sticker packs installed. Applied here as the phone did it.
 
 use rusqlite::params;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::content::{self, ConversationId, Sync};
 use super::recv::{group_portal, msg_id};
@@ -224,27 +224,42 @@ impl Signal {
     }
 
     /// One message gone from here (all its parts: an album's photos too), with its files.
-    pub(super) fn remove_message(&self, room: &str, id: &str) {
+    /// False when it couldn't be removed (its disappearing timer then stays, to try again).
+    pub(super) fn remove_message(&self, room: &str, id: &str) -> bool {
         let events: Vec<(String, String)> = {
             let db = self.inbox.db();
             let Ok(mut st) = db.prepare(
                 "SELECT m.event_id, COALESCE(json_extract(e.content, '$.url'), '') FROM rs_message m JOIN event e ON e.event_id=m.event_id
                  WHERE m.room_id=?1 AND (m.remote_id=?2 OR m.remote_id LIKE ?2 || '/%')",
-            ) else { return };
-            st.query_map(params![room, id], |r| Ok((r.get(0)?, r.get(1)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+            ) else { return false };
+            let Ok(rows) = st.query_map(params![room, id], |r| Ok((r.get(0)?, r.get(1)?))) else { return false };
+            rows.flatten().collect()
         };
         if events.is_empty() {
-            return;
+            return true;
         }
+        let mut gone = true;
         for (ev, url) in &events {
-            if !url.is_empty()
-                && let Some(path) = self.inbox.media_file(url) {
-                    let _ = std::fs::remove_file(path);
-                }
             let db = self.inbox.db();
-            let _ = db.execute("DELETE FROM reaction WHERE target=?", [ev]);
-            let _ = db.execute("DELETE FROM rs_message WHERE event_id=?", [ev]);
-            let _ = db.execute("DELETE FROM event WHERE event_id=?", [ev]);
+            let removed = db.unchecked_transaction().and_then(|tx| {
+                tx.execute("DELETE FROM reaction WHERE target=?", [ev])?;
+                tx.execute("DELETE FROM rs_message WHERE event_id=?", [ev])?;
+                tx.execute("DELETE FROM event WHERE event_id=?", [ev])?;
+                tx.commit()
+            });
+            drop(db);
+            match removed {
+                Ok(()) => {
+                    if !url.is_empty()
+                        && let Some(path) = self.inbox.media_file(url) {
+                            let _ = std::fs::remove_file(path);
+                        }
+                }
+                Err(e) => {
+                    log::warn!("signal: a message couldn't be removed: {e}");
+                    gone = false;
+                }
+            }
         }
         let _ = self.inbox.db().execute(
             "UPDATE room SET last_event=COALESCE((SELECT event_id FROM event WHERE room_id=?1 AND state_key IS NULL AND redacted=0 ORDER BY ts DESC LIMIT 1), '')
@@ -253,6 +268,7 @@ impl Signal {
         );
         self.inbox.emit("hidden", room, &events[0].0, NET, None);
         self.inbox.emit("room", room, "", NET, None);
+        gone
     }
 
     /// Deleted on the phone for the user only: here too. `ts`: when the phone said so.
@@ -278,28 +294,84 @@ impl Signal {
                 self.clear_chat(&room);
             }
         }
-        for (conv, (author, ts)) in &d.attachments {
-            let Some(room) = self.room_of_conversation(conv) else { continue };
+        for del in &d.attachments {
+            let Some(room) = self.room_of_conversation(&del.conversation) else { continue };
+            let (author, ts) = &del.message;
             let id = msg_id(author, *ts);
+            // An album is one event per file (`id`, `id/1`, …): the file goes by its own identity,
+            // never by position.
+            let rows: Vec<(String, String)> = {
+                let db = self.inbox.db();
+                let Ok(mut st) = db.prepare(
+                    "SELECT m.remote_id, COALESCE(json_extract(e.content, '$.url'), '') FROM rs_message m JOIN event e ON e.event_id=m.event_id \
+                     WHERE m.room_id=?1 AND (m.remote_id=?2 OR m.remote_id LIKE ?2 || '/%')",
+                ) else {
+                    continue;
+                };
+                st.query_map(params![room, id], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default()
+            };
+            let sources: Vec<(String, String, Value)> =
+                rows.into_iter().map(|(rid, url)| { let s = self.inbox.media_source(&url).map(|(_, s)| s).unwrap_or(Value::Null); (rid, url, s) }).collect();
+            let Some((rid, url)) = attachment_to_delete(del, &sources) else {
+                log::info!("signal: an attachment delete matched no single file of {id}");
+                continue;
+            };
             // The file goes; a caption stays as text.
-            let url: String = self
-                .inbox
-                .db()
-                .query_row(
-                    "SELECT COALESCE(json_extract(e.content, '$.url'), '') FROM rs_message m JOIN event e ON e.event_id=m.event_id WHERE m.room_id=? AND m.remote_id=?",
-                    params![room, id],
-                    |r| r.get(0),
-                )
-                .unwrap_or_default();
             if let Some(path) = self.inbox.media_file(&url) {
                 let _ = std::fs::remove_file(path);
             }
-            self.inbox.update_content(&room, &id, |c| {
+            self.inbox.update_content(&room, &rid, |c| {
                 let caption = c["filename"].as_str().map(|f| c["body"].as_str() != Some(f)).unwrap_or(false);
                 let body = if caption { c["body"].as_str().unwrap_or_default().to_string() } else { String::new() };
                 *c = if body.is_empty() { json!({ "msgtype": "m.notice", "body": "Attachment deleted", "com.omnichat.unsupported": true }) } else { json!({ "msgtype": "m.text", "body": body }) };
                 true
             });
         }
+    }
+}
+
+/// Which of a message's files (remote ID, media URI, download source) a delete names: by the
+/// sender's attachment ID, else by digest or file hash. Without any of them, only a message with
+/// a single file; nothing when it can't be told.
+fn attachment_to_delete(d: &content::AttachmentDelete, files: &[(String, String, Value)]) -> Option<(String, String)> {
+    let by = |key: &str, want: &[u8]| -> Option<(String, String)> {
+        if want.is_empty() {
+            return None;
+        }
+        let want = b64(want);
+        let mut hit = files.iter().filter(|(_, _, s)| s[key].as_str() == Some(want.as_str()));
+        let first = hit.next()?;
+        hit.next().is_none().then(|| (first.0.clone(), first.1.clone()))
+    };
+    if !d.client_uuid.is_empty() || !d.digest.is_empty() || !d.plaintext_hash.is_empty() {
+        return by("cu", &d.client_uuid).or_else(|| by("digest", &d.digest)).or_else(|| by("ph", &d.plaintext_hash));
+    }
+    match files {
+        [(rid, url, _)] => Some((rid.clone(), url.clone())),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(rid: &str, cu: &[u8], digest: &[u8]) -> (String, String, Value) {
+        (rid.into(), format!("mxc://x/{rid}"), json!({ "cu": b64(cu), "digest": b64(digest) }))
+    }
+
+    /// Deleting the second photo of an album takes that one, not the first.
+    #[test]
+    fn an_album_attachment_delete_takes_its_own_file() {
+        let album = [file("m", b"u0", b"d0"), file("m/1", b"u1", b"d1"), file("m/2", b"u2", b"d2")];
+        let del = |cu: &[u8], digest: &[u8]| content::AttachmentDelete { client_uuid: cu.to_vec(), digest: digest.to_vec(), ..Default::default() };
+        assert_eq!(attachment_to_delete(&del(b"u1", b""), &album).map(|r| r.0).as_deref(), Some("m/1"));
+        assert_eq!(attachment_to_delete(&del(b"", b"d2"), &album).map(|r| r.0).as_deref(), Some("m/2"));
+        // An unknown ID falls back on the digest; nothing known matches nothing.
+        assert_eq!(attachment_to_delete(&del(b"zz", b"d1"), &album).map(|r| r.0).as_deref(), Some("m/1"));
+        assert_eq!(attachment_to_delete(&del(b"zz", b"zz"), &album), None);
+        // No identity at all: only a single file can be meant.
+        assert_eq!(attachment_to_delete(&del(b"", b""), &album), None);
+        assert_eq!(attachment_to_delete(&del(b"", b""), &album[..1]).map(|r| r.0).as_deref(), Some("m"));
     }
 }

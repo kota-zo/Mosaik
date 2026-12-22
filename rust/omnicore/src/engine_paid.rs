@@ -16,6 +16,31 @@ pub const TRIAL_UNREACHABLE: &str = "the trial couldn't be checked";
 
 type R<T> = Result<T, EngineError>;
 
+fn parse_mcp_trial_result(v: &Value) -> Result<(bool, u32), String> {
+    let ok = v.get("ok").and_then(Value::as_bool);
+    let left = v.get("left").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+    match (ok, left) {
+        (Some(ok), Some(left)) => Ok((ok, left)),
+        _ => Err("invalid response from the trial server".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod mcp_trial_response_tests {
+    use super::*;
+
+    #[test]
+    fn only_complete_trial_responses_supply_authoritative_counts() {
+        assert_eq!(parse_mcp_trial_result(&json!({"ok": true, "left": 0})), Ok((true, 0)));
+        assert_eq!(parse_mcp_trial_result(&json!({"ok": false, "left": 0})), Ok((false, 0)));
+        assert_eq!(parse_mcp_trial_result(&json!({"ok": true, "left": 14})), Ok((true, 14)));
+        for malformed in [json!({}), json!({"ok": false}), json!({"left": 0}), json!({"ok": "false", "left": 0}),
+            json!({"ok": true, "left": -1}), json!({"ok": true, "left": 1.5}), json!({"ok": true, "left": 4_294_967_296u64})] {
+            assert!(parse_mcp_trial_result(&malformed).is_err(), "accepted {malformed}");
+        }
+    }
+}
+
 /// The paid features' data, by feature, and the locked chats.
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS paid_item (
@@ -31,7 +56,8 @@ CREATE TABLE IF NOT EXISTS chat_lock (
 );
 CREATE TABLE IF NOT EXISTS mcp_credit (
     kind TEXT PRIMARY KEY,
-    used INTEGER NOT NULL
+    used INTEGER NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0 -- of these, what the licence server counted
 );
 "#;
 
@@ -242,7 +268,7 @@ impl Engine {
                 Err(EngineError::msg("no discovery credit left"))
             }
             Err(e) => {
-                self.credit_give_back_here(kind);
+                self.credit_undo_here(kind);
                 Err(EngineError::msg(format!("{TRIAL_UNREACHABLE}: {e}")))
             }
         }
@@ -264,21 +290,30 @@ impl Engine {
 
     /// What the server counted, kept here so that the figures shown follow it.
     fn credit_used_at_least(&self, kind: McpCredit, used: u32) {
-        let _ = self.inbox.db().execute(
-            "INSERT INTO mcp_credit (kind, used) VALUES (?1, ?2) ON CONFLICT (kind) DO UPDATE SET used = MAX(used, ?2)",
+        let done = self.inbox.db().execute(
+            "INSERT INTO mcp_credit (kind, used, confirmed) VALUES (?1, ?2, ?2) ON CONFLICT (kind) DO UPDATE SET used = MAX(used, ?2), confirmed = MAX(confirmed, ?2)",
             params![kind.key(), used.min(kind.total())],
         );
+        if let Err(e) = done {
+            log::warn!("discovery credits not kept: {e}");
+        }
+    }
+
+    /// A credit counted here only, for a request that failed: it goes, but never under what the
+    /// server counted meanwhile (for another request at the same time).
+    fn credit_undo_here(&self, kind: McpCredit) {
+        let _ = self.inbox.db().execute("UPDATE mcp_credit SET used = MAX(used - 1, confirmed) WHERE kind=? AND used > 0", [kind.key()]);
     }
 
     fn credit_give_back_here(&self, kind: McpCredit) {
-        let _ = self.inbox.db().execute("UPDATE mcp_credit SET used = used - 1 WHERE kind=? AND used > 0", [kind.key()]);
+        let _ = self.inbox.db().execute("UPDATE mcp_credit SET used = used - 1, confirmed = MIN(confirmed, used - 1) WHERE kind=? AND used > 0", [kind.key()]);
     }
 
     /// Gives back a credit taken for something that then failed (nothing was sent).
     pub fn mcp_credit_give_back(&self, kind: McpCredit) {
         self.credit_give_back_here(kind);
-        // Refused (given back too often): what the server counts holds.
-        if let Ok(Some((false, left))) = self.trial_on_server(kind, "give_back") {
+        // Taken back there or refused (given back too often): what the server counts holds.
+        if let Ok(Some((_, left))) = self.trial_on_server(kind, "give_back") {
             self.credit_used_at_least(kind, kind.total().saturating_sub(left));
         }
     }
@@ -312,7 +347,8 @@ impl Engine {
         }
         let body = json!({ "install": crate::premium::install_id(&self.dir), "kind": kind.key(), "accounts": self.trial_accounts(), "op": op });
         let v = self.rt.block_on(crate::premium::post("/mcp/trial", body))?;
-        Ok(Some((v["ok"].as_bool().unwrap_or(false), v["left"].as_u64().unwrap_or(0) as u32)))
+        // A missing or invalid response is a temporary error, not an exhausted trial.
+        parse_mcp_trial_result(&v).map(Some)
     }
 
     /// Speech to text with the local model for mosaik-mcp, where it is in every tier (the app's
@@ -489,11 +525,18 @@ impl Engine {
         self.paid_allowed("follow_ups")?;
         let now = crate::inbox::now_ms();
         let db = self.inbox.db();
+        // The chat's last real message: one shown (not deleted, not hidden here) and, when it is
+        // the user's, one the network took (a send that failed or is still going is no answer).
         let mut st = db.prepare(
-            "SELECT r.room_id FROM room r JOIN event ev ON ev.event_id = r.last_event
-             WHERE r.kind='chat' AND r.is_dm=1 AND r.is_request=0 AND r.server='' AND r.last_ts > 0 AND ev.redacted=0
-               AND (ev.sender = ?1) = ?2 AND r.last_ts <= ?3 AND r.last_ts > ?4
-             ORDER BY r.last_ts DESC",
+            "SELECT r.room_id FROM room r JOIN event ev ON ev.event_id = (
+                 SELECT e.event_id FROM event e WHERE e.room_id = r.room_id AND e.state_key IS NULL AND e.redacted = 0
+                   AND e.type IN ('m.room.message', 'm.sticker', 'org.matrix.msc3381.poll.start')
+                   AND e.event_id NOT IN (SELECT event_id FROM hidden)
+                   AND NOT (e.sender = ?1 AND e.status IN ('pending', 'failed'))
+                 ORDER BY e.ts DESC, e.rowid DESC LIMIT 1)
+             WHERE r.kind='chat' AND r.is_dm=1 AND r.is_request=0 AND r.server='' AND r.last_ts > 0
+               AND (ev.sender = ?1) = ?2 AND ev.ts <= ?3 AND ev.ts > ?4
+             ORDER BY ev.ts DESC",
         )?;
         let ids: Vec<String> = st
             .query_map(params![crate::inbox::ME, mine, now - min_days as i64 * 86_400_000, now - 180 * 86_400_000], |r| r.get::<_, String>(0))?
@@ -598,6 +641,80 @@ mod tests {
         assert_eq!(McpTier::Agent.app_tier(), AppTier::Premium);
         assert_eq!(MCP_TOOLS.len(), 31);
         assert_eq!(mcp_tools_table().lines().count(), 33);
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_request_never_undoes_what_the_server_counted() {
+        let dir = std::env::temp_dir().join(format!("omnicore-credit-race-{}", crate::engine::session_id()));
+        let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink)).unwrap();
+        let kind = McpCredit::Trigger;
+        e.credit_take_here(kind).unwrap(); // A, still waiting for the server
+        e.credit_take_here(kind).unwrap(); // B
+        e.credit_used_at_least(kind, 6); // B's answer: 6 used in all
+        e.credit_undo_here(kind); // A failed
+        assert_eq!(e.credit_used(kind), 6);
+        e.credit_give_back_here(kind);
+        assert_eq!(e.credit_used(kind), 5);
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gallery_pages_and_messages_by_id() {
+        let dir = std::env::temp_dir().join(format!("omnicore-gallery-{}", crate::engine::session_id()));
+        let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink)).unwrap();
+        let (room, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33677777778@s.whatsapp.net", true, "Eve");
+        let ids: Vec<String> = (0..7).map(|n| {
+            let id = format!("p{n}");
+            e.inbox.add_message("whatsapp", crate::inbox::NewMessage { room: &room, remote_id: &id, remote_sender: "x", mine: false, ts: 1000, content: json!({ "msgtype": "m.image", "body": "Photo" }), status: "", live: false }).unwrap()
+        }).collect();
+        e.inbox.db().execute("INSERT INTO hidden (event_id) VALUES (?)", [&ids[0]]).unwrap();
+        let (mut seen, mut ts, mut id) = (vec![], 0, String::new());
+        loop {
+            let page: Vec<Value> = serde_json::from_str(&e.room_media_from(room.clone(), "media".into(), ts, id.clone(), 2).unwrap()).unwrap();
+            let Some(last) = page.last() else { break };
+            (ts, id) = (last["ts"].as_i64().unwrap(), last["id"].as_str().unwrap().to_string());
+            seen.extend(page.iter().map(|m| m["id"].as_str().unwrap().to_string()));
+        }
+        seen.sort();
+        let mut shown = ids[1..].to_vec();
+        shown.sort();
+        assert_eq!(seen, shown);
+        // By ID, whatever came after; the hidden one is left out.
+        let some: Vec<Value> = serde_json::from_str(&e.messages_of(room.clone(), json!([ids[0], ids[1], "$unknown"]).to_string()).unwrap()).unwrap();
+        assert_eq!(some.len(), 1);
+        assert_eq!(some[0]["id"], json!(ids[1]));
+        // Two reminders of the same millisecond stay two.
+        with_tier("plus", || {
+            let (a, b) = (e.reminder_add(room.clone(), "Eve".into(), "a".into(), 1).unwrap(), e.reminder_add(room.clone(), "Eve".into(), "b".into(), 1).unwrap());
+            assert_ne!(a, b);
+            assert!(e.reminder_take(a).contains("\"a\""));
+            assert_eq!(e.reminder_take(a), "");
+            assert!(e.reminders().contains("\"b\""));
+        });
+        drop(e);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn follow_ups_skip_failed_and_hidden_lines() {
+        let dir = std::env::temp_dir().join(format!("omnicore-follow-{}", crate::engine::session_id()));
+        let e = Engine::open(dir.to_string_lossy().into(), Arc::new(Sink)).unwrap();
+        let (room, _) = e.inbox.room_for("whatsapp", "33600000000@s.whatsapp.net", "33677777777@s.whatsapp.net", true, "Eve");
+        let old = crate::inbox::now_ms() - 5 * 86_400_000;
+        let add = |id: &str, mine: bool, ts: i64, status: &str| {
+            e.inbox.add_message("whatsapp", crate::inbox::NewMessage { room: &room, remote_id: id, remote_sender: "x", mine, ts, content: json!({ "msgtype": "m.text", "body": id }), status, live: false }).unwrap()
+        };
+        add("theirs", false, old, "");
+        add("failed", true, old + 1000, "failed");
+        let hidden = add("hidden", true, old + 2000, "sent");
+        e.inbox.db().execute("INSERT INTO hidden (event_id) VALUES (?)", [&hidden]).unwrap();
+        with_tier("premium", || {
+            assert!(e.follow_ups(false, 1).unwrap().contains(&room), "waiting for the user");
+            assert!(!e.follow_ups(true, 1).unwrap().contains(&room));
+        });
         drop(e);
         let _ = std::fs::remove_dir_all(&dir);
     }

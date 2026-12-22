@@ -81,18 +81,26 @@ fn reconnect_wait(failures: u32) -> Duration {
     Duration::from_secs(RECONNECT_WAITS.get(failures.saturating_sub(1) as usize).copied().unwrap_or(600))
 }
 
+/// How long a plain chat whose older pages got no answer three times in a row is left alone.
+const OLDER_REST: Duration = Duration::from_secs(600);
+/// What a plain chat's "older" setting holds once Lightspeed said its start was reached. An
+/// empty one, from earlier versions, could also mean three lost answers: asked once more.
+const OLDER_END: &str = "end";
+/// How long a chat Messenger deleted has to come back before it leaves the inbox here.
+const DELETE_SETTLES: Duration = Duration::from_secs(10);
+
 /// After an older page was asked for a plain chat: whether the start of the chat was
 /// reached, and the empty answers in a row so far. `range` is what Lightspeed said of the
 /// page (`insertNewMessageRange`'s "has more before", or None for "nothing new",
 /// `updateExistingMessageRange`), None when it said nothing; `grew` whether messages came.
-/// An answer that is slow or lost no longer marks the chat as complete for good: only the
-/// server saying so does, or three pages in a row that brought nothing and said nothing.
+/// An answer that is slow or lost never marks the chat as complete: only the server saying so
+/// does. After three in a row, the next try waits ([`OLDER_REST`]).
 fn older_page_ends(range: Option<Option<bool>>, grew: bool, misses: u32) -> (bool, u32) {
     match range {
         Some(Some(has_more_before)) => (!has_more_before, 0),
         Some(None) => (!grew, 0),
         None if grew => (false, 0),
-        None => (misses + 1 >= 3, misses + 1),
+        None => (false, misses + 1),
     }
 }
 
@@ -119,7 +127,7 @@ struct Inner {
     /// What Lightspeed said of the older page asked for a chat (see [`older_page_ends`]).
     older_range: HashMap<i64, Option<bool>>,
     /// Older pages asked in a row for a chat that brought nothing and said nothing.
-    older_misses: HashMap<i64, u32>,
+    older_misses: HashMap<i64, (u32, std::time::Instant)>,
     /// The last Lightspeed connection, kept after it dropped: the next one resumes from it.
     last_ls: Option<Messenger>,
     /// The backup's chats looked at in this run (at the first connection of the encrypted chats).
@@ -446,8 +454,11 @@ impl Msgr {
             return;
         }
         let key = self.key(&format!("older.{room}"));
-        if self.inbox.setting(&key).as_deref() == Some("") {
+        if self.inbox.setting(&key).as_deref() == Some(OLDER_END) {
             return; // the start of the chat was reached
+        }
+        if self.lock().older_misses.get(&thread_key).is_some_and(|(n, at)| *n >= 3 && at.elapsed() < OLDER_REST) {
+            return; // no answer lately: later
         }
         let (me, room) = (self.clone(), room.to_string());
         GATE.run(&room.clone(), async move {
@@ -482,13 +493,13 @@ impl Msgr {
             let end = {
                 let mut i = me.lock();
                 i.older_anchor.remove(&thread_key);
-                let misses = i.older_misses.get(&thread_key).copied().unwrap_or(0);
+                let misses = i.older_misses.get(&thread_key).map_or(0, |m| m.0);
                 let (end, misses) = older_page_ends(range, grew, misses);
-                i.older_misses.insert(thread_key, misses);
+                i.older_misses.insert(thread_key, (misses, std::time::Instant::now()));
                 end
             };
             if end {
-                me.inbox.set_setting(&key, "");
+                me.inbox.set_setting(&key, OLDER_END);
             }
         });
     }
@@ -1152,7 +1163,7 @@ impl Msgr {
         // Muted on another device, or no longer (its end, or -1 for good); archived there, or
         // back in the inbox, as its folder says.
         // (As a list: a thread row that says the same again changes nothing set here.)
-        self.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { muted_until: Some(t.mute_until_ms), archived: t.archived(), ..Default::default() }, false);
+        self.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { muted_until: t.mute_until_ms, archived: t.archived(), ..Default::default() }, false);
         if t.unread() && !live {
             let _ = self.inbox.db().execute(
                 "UPDATE room SET unread=MAX(unread, 1) WHERE room_id=?1 AND read_upto_ts < ?2",
@@ -1264,7 +1275,29 @@ impl Msgr {
                     i.older_range.insert(thread_key, has_more_before);
                 }
             }
-            msgr::Event::ThreadDeleted { .. } | msgr::Event::Synced | msgr::Event::Disconnected(_) => {}
+            msgr::Event::ThreadDeleted { thread_key } => {
+                if room_of(thread_key).is_none() || tokio::runtime::Handle::try_current().is_err() {
+                    return;
+                }
+                // Messenger also deletes a chat to write it again, sometimes over two answers:
+                // gone for good only when it hasn't come back.
+                let (me, ls) = (self.clone(), ls.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(DELETE_SETTLES).await;
+                    if ls.is_connected() && ls.thread(thread_key).is_none() {
+                        me.thread_gone(thread_key);
+                    }
+                });
+            }
+            msgr::Event::Synced | msgr::Event::Disconnected(_) => {}
+        }
+    }
+
+    /// A chat deleted on another device: out of the inbox here, its messages kept in the
+    /// archive (nothing could bring them back). Written to again, its row brings it back.
+    fn thread_gone(&self, thread_key: i64) {
+        if let Some(room) = self.room_of_portal(&thread_key.to_string()) {
+            self.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { archived: Some(true), ..Default::default() }, true);
         }
     }
 
@@ -2290,8 +2323,12 @@ fn e2ee_content(c: &Consumer) -> Option<Value> {
             }
             c
         }
-        Consumer::Location { name, lat, lng, .. } => {
-            let mut c = json!({ "msgtype": "m.location", "body": "Location", "geo_uri": format!("geo:{lat},{lng}") });
+        Consumer::Location { name, point, .. } => {
+            // Without its point, a place is only its name (never 0,0 on the map).
+            let mut c = match point {
+                Some((lat, lng)) => json!({ "msgtype": "m.location", "body": "Location", "geo_uri": format!("geo:{lat},{lng}") }),
+                None => json!({ "msgtype": "m.notice", "body": "Location" }),
+            };
             if !name.is_empty() {
                 crate::said::mark(&mut c, "Location: %1$s", &[name.as_str()]);
             }
@@ -2342,7 +2379,7 @@ mod tests {
         // silent pages in a row do.
         assert_eq!(older_page_ends(None, false, 0), (false, 1));
         assert_eq!(older_page_ends(None, false, 1), (false, 2));
-        assert_eq!(older_page_ends(None, false, 2), (true, 3));
+        assert_eq!(older_page_ends(None, false, 2), (false, 3), "no answer is not an end");
         assert_eq!(older_page_ends(None, true, 2), (false, 0));
     }
 
@@ -2383,6 +2420,24 @@ mod tests {
         assert!(e2ee_text(&crate::msgr::e2ee_proto::MessageText::plain("x")).get("com.omnichat.mentions").is_none());
         assert_eq!(fbid_of_user(&ann), Some(100));
         assert_eq!(fbid_of_user(&Inbox::user_id("whatsapp", "100")), None);
+    }
+
+    #[test]
+    fn a_chat_deleted_elsewhere_leaves_the_inbox_with_its_messages_kept() {
+        let m = test_msgr();
+        let me = m.me().unwrap_or_default();
+        let (room, _) = m.inbox.room_for(NET, &me, "556", false, "G");
+        let (kept, _) = m.inbox.room_for(NET, &me, "557", false, "H");
+        let msg = msgr::Message { thread_key: 556, message_id: "m1".into(), sender_id: 2, text: Some("old".into()), timestamp_ms: 5, ..Default::default() };
+        m.apply_ls_message(&room, &msg, false);
+        m.thread_gone(556);
+        m.thread_gone(999);
+        assert!(m.inbox.event_of(&room, "m1").is_some());
+        let archived = |room: &str| -> bool {
+            let tags: String = m.inbox.db().query_row("SELECT tags FROM room WHERE room_id=?", [room], |r| r.get(0)).unwrap();
+            tags.contains(crate::inbox::TAG_ARCHIVED)
+        };
+        assert!(archived(&room) && !archived(&kept));
     }
 
     #[test]

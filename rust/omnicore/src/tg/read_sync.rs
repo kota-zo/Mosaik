@@ -6,6 +6,7 @@
 use grammers_client::session::types::PeerId;
 use grammers_client::tl;
 
+use super::groups::channel_remote;
 use super::{Tg, remote_id, topic_portal};
 
 /// What an update says of the account's own reading.
@@ -31,10 +32,10 @@ pub(super) fn own_read(u: &tl::enums::Update) -> Option<OwnRead> {
             Some(OwnRead::Upto { remote, max_id: r.max_id, left: Some(r.still_unread_count) })
         }
         // Supergroups and channels: their own update.
-        U::ReadChannelInbox(r) => Some(OwnRead::Upto { remote: format!("-100{}", r.channel_id), max_id: r.max_id, left: Some(r.still_unread_count) }),
+        U::ReadChannelInbox(r) => Some(OwnRead::Upto { remote: channel_remote(r.channel_id), max_id: r.max_id, left: Some(r.still_unread_count) }),
         // A forum topic (or a channel post's comments).
         U::ReadChannelDiscussionInbox(r) => {
-            let remote = topic_portal(&format!("-100{}", r.channel_id), r.top_msg_id);
+            let remote = topic_portal(&channel_remote(r.channel_id), r.top_msg_id);
             remote.contains('/').then_some(OwnRead::Upto { remote, max_id: r.read_max_id, left: None })
         }
         U::DialogUnreadMark(m) if m.saved_peer_id.is_none() => match &m.peer {
@@ -114,9 +115,9 @@ mod tests {
         });
         assert_eq!(own_read(&u), Some(OwnRead::Upto { remote: "777".into(), max_id: 42, left: Some(3) }));
         let u = U::ReadChannelInbox(tl::types::UpdateReadChannelInbox { folder_id: None, channel_id: 55, max_id: 9, still_unread_count: 0, pts: 1 });
-        assert_eq!(own_read(&u), Some(OwnRead::Upto { remote: "-10055".into(), max_id: 9, left: Some(0) }));
+        assert_eq!(own_read(&u), Some(OwnRead::Upto { remote: "-1000000000055".into(), max_id: 9, left: Some(0) }));
         let u = U::ReadChannelDiscussionInbox(tl::types::UpdateReadChannelDiscussionInbox { channel_id: 55, top_msg_id: 7, read_max_id: 20, broadcast_id: None, broadcast_post: None });
-        assert_eq!(own_read(&u), Some(OwnRead::Upto { remote: "-10055/7".into(), max_id: 20, left: None }));
+        assert_eq!(own_read(&u), Some(OwnRead::Upto { remote: "-1000000000055/7".into(), max_id: 20, left: None }));
         // The General topic is the group's own chat: its read comes as ReadChannelInbox.
         let u = U::ReadChannelDiscussionInbox(tl::types::UpdateReadChannelDiscussionInbox { channel_id: 55, top_msg_id: 1, read_max_id: 20, broadcast_id: None, broadcast_post: None });
         assert_eq!(own_read(&u), None);

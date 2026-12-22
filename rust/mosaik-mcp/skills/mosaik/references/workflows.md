@@ -47,14 +47,15 @@ and hear with `listen` (it waits until the person stops talking, then gives thei
 |---|---|
 | Can I talk here? | `voice {action: "status"}`: who speaks (ElevenLabs when ELEVENLABS_API_KEY is set, else the computer's voice) and who listens (the model on this computer, or a speech API) |
 | First time listening | ask the user, then `voice {action: "install_model"}` (base, 60 MB, downloaded once) |
-| "Call Marie and ask if she comes tonight" | `find_chats` → `call {action: "start", chat_id}` → `listen` (waits for "Hello?") → `say {text}` → `listen` → … → `hangup` → tell the user what was said |
-| Pick up calls for me | loop `call {action: "wait"}` → `answer {call_id}` → `say` a greeting → `listen` … |
+| "Call Marie and ask if she comes tonight" | `find_chats` → `call {action: "start", chat_id}` → `listen` (waits for "Hello?") → `say {text}` (first: an AI assistant is calling, for whom) → `listen` → … → `hangup` → tell the user what was said |
+| Pick up calls for me | loop `call {action: "wait"}` → `answer {call_id}` → `say` a greeting (an AI assistant answers, for whom) → `listen` … |
 | Keep a recording | `record: true` on start/answer; hangup gives the WAV path |
 | Decline / end | `hangup {call_id}` |
 
 Tips: keep each `say` short (one or two sentences), as on the phone. `listen` returns
-`call_ended: true` when they hung up. Say you are an AI assistant calling for the user when
-the person could take you for them, and only call people the user asked you to.
+`call_ended: true` when they hung up. When you speak yourself, start your first `say` by saying that
+you are an AI assistant speaking for the user (the call agent does it by itself), and only call people
+the user asked you to.
 
 ## Automations and broadcasts (MCP Agent)
 
@@ -95,8 +96,8 @@ WhatsApp events `whatsapp_send_event`.
 ## Stories and statuses
 
 WhatsApp statuses: `statuses`, `post_whats_app_status`, `mark_status_seen`. Instagram:
-`explore(path: "instagram/stories")`. Snapchat: `explore(path: "snapchat")`. Post a story on
-several networks: `story_targets` → `post_story`.
+`explore(path: "instagram/stories")`. Post a story on several networks: `story_targets` →
+`post_story`.
 
 ## Profiles
 
@@ -107,7 +108,21 @@ status: `presence {room_id}`.
 
 - Instagram beyond DMs (profiles, follows, posts, comments, likes, notes, reels):
   `explore(path: "instagram")`.
-- TikTok feeds and comments: `explore(path: "tiktok")`.
+- Slack (with `--experimental`), a chat's `workspace` from `list_chats`:
+
+  | Request | Call |
+  |---|---|
+  | Read a thread | `read_messages`: the messages with the same `reply_to` (the thread's first message) |
+  | Answer in a thread | `send_message {chat_id, text, reply_to}`, with a file `send_file {…, reply_to}` |
+  | Answer in a thread and show it in the channel | `slack_reply_in_channel {room_id, text, reply_to, mentions_json: ""}` |
+  | Find a public channel | `slack_channels {workspace, query}` (`room` is set once joined) |
+  | Join / create a channel | `slack_join_channel {workspace, channel}`, `slack_create_channel {workspace, name, private}` (in a script, the key is quoted: `"private": false`) |
+
+- Snapchat (with `--experimental`), `explore(path: "snapchat")`: `send_snap`, `snap_save_message`
+  (keep a message in the chat), `snapchat_stories` (friends' stories; posting one isn't available),
+  `snap_terms` (read the new terms; only the user can accept them). `warning: "open_elsewhere"`:
+  another session took the account; `snap_use_here {login_id}` only if the user wants it back.
+- TikTok feeds and comments (with `--experimental`): `explore(path: "tiktok")`.
 - Discord slash commands and bot buttons: `explore(path: "discord")`.
 - Ghost Mode (no read receipts / typing / online; MCP Pro): `ghost`, `set_ghost`.
 

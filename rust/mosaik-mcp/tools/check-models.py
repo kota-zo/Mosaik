@@ -3,7 +3,7 @@
 service whose key is set for its list of models. A model withdrawn or closed to new keys shows
 here before a user meets it. Keys are read from the usual variables and never printed.
 
-    python3 tools/check-models.py        # exit 1 if a default model is missing
+    python3 tools/check-models.py        # exit 1 if a default model is missing, 2 if none could be checked
 """
 import json, os, re, sys, urllib.request, urllib.error
 from pathlib import Path
@@ -77,4 +77,8 @@ for name, base, env, stt, tts, llm in PRESET.findall(SRC):
 print(f"checked {checked} services; no key or no list: {', '.join(skipped) or 'none'}")
 for m in missing:
     print("MISSING", m)
-sys.exit(1 if missing else 0)
+if missing:
+    sys.exit(1)
+if not checked:
+    print("NOTHING CHECKED: set at least one service's key")
+    sys.exit(2)

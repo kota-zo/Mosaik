@@ -1,6 +1,6 @@
 {
   "name": "mosaik-mcp",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "mcpName": "io.github.kota-zo/mosaik-mcp",
   "description": "WhatsApp, Instagram, Messenger, Telegram, Signal and Discord for your AI agent. Free: read, search and transcribe with no limit. MCP Pro (12 €/month): reply and act. MCP Agent (25 €/month): calls and automations. Runs on your computer.",
   "keywords": ["mcp", "model-context-protocol", "whatsapp", "instagram", "telegram", "signal", "discord", "messenger", "ai-agent", "claude", "automation"],

@@ -277,9 +277,14 @@ impl Store {
         self.put(&format!("group.{portal}"), g.to_string().as_bytes());
     }
 
-    /// Everything forgotten (logout).
-    pub fn wipe(&self) {
-        let _ = self.db().execute_batch("DELETE FROM kv; DELETE FROM prekey; DELETE FROM session; DELETE FROM identity; DELETE FROM expiring;");
+    /// Everything forgotten (logout), all tables or none: a failure halfway leaves the account
+    /// as it was, so forgetting it can be tried again.
+    pub fn wipe(&self) -> Res<()> {
+        let db = self.db();
+        let tx = db.unchecked_transaction().map_err(|e| format!("Signal store: {e}"))?;
+        tx.execute_batch("DELETE FROM kv; DELETE FROM prekey; DELETE FROM session; DELETE FROM identity; DELETE FROM expiring;")
+            .map_err(|e| format!("Signal store: {e}"))?;
+        tx.commit().map_err(|e| format!("Signal store: {e}"))
     }
 
     // ---- Disappearing messages (expire.rs) ----
@@ -356,5 +361,21 @@ mod tests {
         assert!(s.set_identity("abc", b"k1").is_err());
         assert!(s.try_put("k", b"v").is_err());
         assert!(s.set_next_id(Ident::Aci, Kind::Ec, 5).is_err());
+    }
+
+    /// A wipe that fails halfway erases nothing: the account is still there to retry with.
+    #[test]
+    fn a_failed_wipe_keeps_everything() {
+        let s = Store::memory();
+        s.put("account", b"a");
+        s.put_session("abc.1", b"x").unwrap();
+        // The last table can't be emptied: everything before it must come back.
+        s.db().execute_batch("ALTER TABLE expiring RENAME TO expiring_away;").unwrap();
+        assert!(s.wipe().is_err());
+        assert_eq!(s.get("account").as_deref(), Some(&b"a"[..]));
+        assert_eq!(s.session_devices("abc"), vec![1]);
+        s.db().execute_batch("ALTER TABLE expiring_away RENAME TO expiring;").unwrap();
+        s.wipe().unwrap();
+        assert!(s.get("account").is_none() && s.session_devices("abc").is_empty());
     }
 }

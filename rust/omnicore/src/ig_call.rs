@@ -60,6 +60,8 @@ struct Call {
     account: u32,
     /// How the private space lets it show (decided as it rings).
     show: CallShow,
+    /// The chat the call is with (its room ID, empty when there is none here).
+    room: String,
     session: mw::Session,
     name: String,
     outgoing: bool,
@@ -563,7 +565,7 @@ impl Ig {
         let (data, show) = {
             let c = calls();
             let Some(c) = c.get(id) else { return };
-            (json!({ "id": id, "network": NET, "state": c.state, "name": c.name, "video": c.video, "outgoing": c.outgoing, "reason": reason, "audio": true }), c.show)
+            (json!({ "id": id, "network": NET, "room": c.room, "state": c.state, "name": c.name, "video": c.video, "outgoing": c.outgoing, "reason": reason, "audio": true }), c.show)
         };
         self.inbox.emit_call(NET, show, data);
     }
@@ -703,7 +705,7 @@ impl Ig {
         let thread = self.thread_of_peer(&local);
         let room = self.inbox.dm_room_of(NET, &self.me().unwrap_or_default(), &[], &local);
         let show = self.inbox.private.call_show(&room);
-        let mut call = with_video(new_call(self.slot, session, name, false, ring.caller.clone(), thread, show), ring.video);
+        let mut call = with_video(new_call(self.slot, session, name, false, ring.caller.clone(), thread, (show, room)), ring.video);
         call.via_mqtt = sig.is_mqtt();
         calls().insert(id.to_string(), call);
         log::info!("instagram call: incoming");
@@ -980,7 +982,7 @@ impl Ig {
         let id = app_id(&conference);
         let name = self.call_peer_name(&peer);
         let show = self.inbox.private.call_show(room);
-        let mut c = with_video(new_call(self.slot, mw::Session::new(&conference, "", &me), name, true, peer.clone(), thread, show), video);
+        let mut c = with_video(new_call(self.slot, mw::Session::new(&conference, "", &me), name, true, peer.clone(), thread, (show, room.to_string())), video);
         c.answered = true;
         calls().insert(id.clone(), c);
         self.call_changed(&id, "");
@@ -1033,7 +1035,7 @@ impl Ig {
         let name = self.call_peer_name(&pk);
         let show = self.inbox.private.call_show(room);
         let pending = app_id(&format!("pending:{}", crate::instagram::uuid4()));
-        let mut c = with_video(new_call(self.slot, mw::Session::new("", "", &me), name, true, fbid.clone(), thread, show), video);
+        let mut c = with_video(new_call(self.slot, mw::Session::new("", "", &me), name, true, fbid.clone(), thread, (show, room.to_string())), video);
         c.answered = true;
         calls().insert(pending.clone(), c);
         // The app is on screen when it places a call: the realtime says so before the JOIN
@@ -1201,10 +1203,11 @@ fn with_video(mut c: Call, video: bool) -> Call {
     c
 }
 
-fn new_call(account: u32, session: mw::Session, name: String, outgoing: bool, peer: String, thread: String, show: CallShow) -> Call {
+fn new_call(account: u32, session: mw::Session, name: String, outgoing: bool, peer: String, thread: String, (show, room): (CallShow, String)) -> Call {
     Call {
         account,
         show,
+        room,
         session,
         name,
         outgoing,

@@ -24,7 +24,7 @@ const { version } = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"))
 const platform = `${process.platform}-${process.arch}`
 
 // ~3 MB, incompressible (random bytes after the script's exit), so the progress shows.
-const program = Buffer.concat([Buffer.from('#!/bin/sh\necho "program says: $*"\nexit 0\n'), randomBytes(3_000_000)])
+const program = Buffer.concat([Buffer.from('#!/bin/sh\n[ "$1" = "signal" ] && kill -TERM "$$"\necho "program says: $*"\nexit 0\n'), randomBytes(3_000_000)])
 let gz = gzipSync(program)
 writeFileSync(join(pkg, "checksums.json"), JSON.stringify({ [platform]: createHash("sha256").update(program).digest("hex") }))
 let served = 0
@@ -44,7 +44,7 @@ const run = (...args) => new Promise(resolve => {
   let out = "", err = ""
   c.stdout.on("data", d => (out += d))
   c.stderr.on("data", d => (err += d))
-  c.on("close", code => resolve({ code, out, err }))
+  c.on("close", (code, signal) => resolve({ code, signal, out, err }))
 })
 
 let passed = 0, failed = 0
@@ -73,6 +73,13 @@ await check("second run: nothing downloaded, nothing said", async () => {
   assert.equal(served, before)
 })
 
+await check("a child terminated by SIGTERM does not report a successful exit", async () => {
+  const r = await run("signal")
+  assert.equal(r.code, null, r.err)
+  assert.equal(r.signal, "SIGTERM")
+  assert.equal(r.out, "")
+})
+
 await check("a changed program is refused, not run", async () => {
   rmSync(join(dir, "cache"), { recursive: true, force: true })
   gz = gzipSync(Buffer.concat([program, Buffer.from("x")]))
@@ -80,6 +87,16 @@ await check("a changed program is refused, not run", async () => {
   assert.notEqual(r.code, 0)
   assert.equal(r.out, "")
   assert.match(r.err, /isn't the published one/)
+})
+
+await check("versions in SemVer order (rc.10 after rc.9, a release after its RCs)", async () => {
+  const src = readFileSync(join(here, "npm", "bin", "mosaik-mcp.js"), "utf8")
+  const body = /function newer\(a, b\) \{[\s\S]*?\n\}/.exec(src)[0]
+  const newer = new Function(`${body}; return newer`)()
+  const order = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-beta", "1.0.0-rc.2", "1.0.0-rc.9", "1.0.0-rc.10", "1.0.0", "1.0.1", "1.2.0"]
+  for (let i = 0; i < order.length; i++) for (let j = 0; j < order.length; j++) {
+    assert.equal(newer(order[i], order[j]), i > j, `${order[i]} vs ${order[j]}`)
+  }
 })
 
 server.close()

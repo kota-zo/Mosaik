@@ -22,11 +22,12 @@
 
 mod errors;
 mod gaia;
+mod liveness;
 mod media;
 mod msg;
 mod pblite;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -80,6 +81,10 @@ const BUGLE_ANNOTATION: i64 = 16;
 const TYPE_RCS: u64 = 2;
 /// Conversation statuses that are not chats to show (deleted, spam, blocked, trash).
 const HIDDEN_STATUSES: [u64; 4] = [3, 5, 6, 8];
+/// Those of them that are spam or a blocked person.
+const SPAM_STATUSES: [u64; 2] = [5, 6];
+/// How long after a chat went to spam an update that says otherwise is taken as a late one.
+const SPAM_SETTLES_MS: i64 = 60_000;
 /// Conversation statuses: in the inbox, archived, archived and kept so ("Keep archived").
 const STATUS_ACTIVE: u64 = 1;
 const STATUS_ARCHIVED: u64 = 2;
@@ -378,14 +383,45 @@ struct State {
     session_id: String,
     error: String,
     live: bool,
-    /// Our sends waiting for their echo: tmp ID → event ID.
-    sending: HashMap<String, String>,
+    /// Our sends waiting for their echo: tmp ID → (conversation ID, local event ID).
+    sending: HashMap<String, (String, String)>,
+    last_tmp: u64,
     /// Conversations: ID → what sending and reading them needs.
     convs: HashMap<String, Conv>,
     /// Messages of the long poll still to take as old (the relay replays what this computer
     /// hadn't acknowledged when it connects, and says how many first): no notification.
     replayed: u32,
     listed: bool,
+    /// Whether the phone answers (its pings).
+    phone: liveness::Liveness,
+    /// Conversations deleted, in spam or blocked on the phone: their messages don't notify.
+    hidden: HashSet<String>,
+    /// When a conversation went to spam (ms).
+    spam_since: HashMap<String, i64>,
+}
+
+impl State {
+    fn remember_send(&mut self, now: i64, conv: &str, event: &str) -> String {
+        let now = now.max(0) as u64;
+        // Sent again: an earlier try that comes back late is a message of its own.
+        self.sending.retain(|_, (_, e)| e != event);
+        loop {
+            self.last_tmp = now.max(self.last_tmp + 1);
+            let tmp = format!("tmp_{}", self.last_tmp % 1_000_000_000_000);
+            if !self.sending.contains_key(&tmp) {
+                self.sending.insert(tmp.clone(), (conv.to_string(), event.to_string()));
+                return tmp;
+            }
+        }
+    }
+
+    fn take_send(&mut self, tmp: &str, conv: &str) -> Option<String> {
+        if self.sending.get(tmp).is_some_and(|(expected, _)| expected == conv) {
+            self.sending.remove(tmp).map(|(_, event)| event)
+        } else {
+            None
+        }
+    }
 }
 
 struct Inner {
@@ -399,6 +435,8 @@ struct Inner {
     /// Bumped to end the running poll loop.
     generation: AtomicU64,
     running: AtomicBool,
+    /// A request went unanswered: the phone is pinged now rather than at its next turn.
+    ping_now: tokio::sync::Notify,
 }
 
 #[derive(Clone)]
@@ -418,6 +456,7 @@ impl Gm {
             pair_rx: tokio::sync::Mutex::new(None),
             generation: AtomicU64::new(0),
             running: AtomicBool::new(false),
+            ping_now: tokio::sync::Notify::new(),
         }));
         g
     }
@@ -439,6 +478,8 @@ impl Gm {
         let s = self.lock();
         match (s.auth.as_ref().is_some_and(Auth::paired), s.live, s.error.is_empty()) {
             (false, ..) => "LOGGED_OUT",
+            // Connected to Google, but the phone everything goes through doesn't answer.
+            (true, true, _) if s.phone.quiet => "PHONE_OFFLINE",
             (true, true, _) => "CONNECTED",
             (true, false, false) => "TRANSIENT_DISCONNECT",
             (true, false, true) => "CONNECTING",
@@ -859,7 +900,9 @@ impl Gm {
 
     fn stop(&self) {
         self.0.generation.fetch_add(1, Ordering::SeqCst);
-        self.lock().live = false;
+        let mut s = self.lock();
+        s.live = false;
+        s.phone = Default::default();
     }
 
     pub fn disconnect(&self) {
@@ -899,6 +942,71 @@ impl Gm {
                 me.send_acks().await;
             }
         });
+        let me = self.clone();
+        tokio::spawn(async move { me.watch_phone(round).await });
+    }
+
+    /// Pings the phone while connected, so one that stopped answering is shown as such rather
+    /// than as connected.
+    async fn watch_phone(&self, round: u64) {
+        let current = || self.0.generation.load(Ordering::SeqCst) == round;
+        while current() {
+            let wait = self.lock().phone.wait();
+            let urgent = tokio::select! {
+                _ = tokio::time::sleep(wait) => false,
+                _ = self.0.ping_now.notified() => true,
+            };
+            let sent = now_ms();
+            {
+                let mut s = self.lock();
+                // Not connected ourselves: nothing to say of the phone.
+                if !s.live || !s.phone.due(sent, urgent) {
+                    continue;
+                }
+                s.phone.last_ping_ms = sent;
+            }
+            if let Err(e) = self.request(liveness::PING, Some(liveness::PING_BODY.to_vec()), BUGLE_MESSAGE, None, true, false).await {
+                log::info!("google messages ping: {e}");
+                continue;
+            }
+            tokio::time::sleep(if urgent { liveness::ANSWER_URGENT } else { liveness::ANSWER }).await;
+            let (quiet, rearm) = {
+                let mut s = self.lock();
+                if !current() || !s.live {
+                    continue;
+                }
+                let before = s.phone.timeouts;
+                let quiet = s.phone.missed(sent);
+                (quiet, s.phone.timeouts > before && s.phone.timeouts == liveness::REARM_AFTER)
+            };
+            if quiet {
+                log::info!("google messages: the phone doesn't answer");
+                self.0.inbox.emit("bridge_state", "", "", NET, None);
+            }
+            if rearm && let Err(e) = self.set_active().await {
+                log::info!("google messages active session: {e}");
+            }
+        }
+    }
+
+    /// The phone sent something: it answers (again), and what was missed meanwhile is read.
+    fn phone_sign(&self) {
+        let back = self.lock().phone.sign(now_ms());
+        if back.shown {
+            log::info!("google messages: the phone answers again");
+            self.0.inbox.emit("bridge_state", "", "", NET, None);
+        }
+        if back.catch_up && tokio::runtime::Handle::try_current().is_ok() {
+            let me = self.clone();
+            tokio::spawn(async move {
+                if let Err(e) = me.set_active().await {
+                    log::info!("google messages active session: {e}");
+                }
+                if let Err(e) = me.list_conversations().await {
+                    log::info!("google messages chats: {e}");
+                }
+            });
+        }
     }
 
     async fn refresh_token(&self) -> R<()> {
@@ -1046,7 +1154,13 @@ impl Gm {
         let data = pblite::bytes(m, 12);
         match pblite::int(m, 2) {
             ROUTE_PAIR => self.paired_in(&data),
-            ROUTE_DATA => self.data_in(&data, old),
+            ROUTE_DATA => {
+                // What the relay kept from before says nothing of the phone now.
+                if !old {
+                    self.phone_sign();
+                }
+                self.data_in(&data, old)
+            }
             _ => {}
         }
     }
@@ -1180,6 +1294,7 @@ impl Gm {
             Ok(Ok(b)) => Ok(Some(b)),
             _ => {
                 self.0.waiters.lock().unwrap().remove(&request_id);
+                self.0.ping_now.notify_one();
                 Err(err("The phone didn't answer (is it online?)."))
             }
         }
@@ -1286,28 +1401,27 @@ impl Gm {
     /// Sends a message of these parts (MessageInfo). A refusal the phone says is passing is
     /// tried again a few times (after 3, 8 and 20 s), as the web client does.
     async fn send_parts(&self, event: &str, conv: &str, parts: Vec<Vec<u8>>, reply_to: Option<String>) -> R<()> {
-        let tmp = format!("tmp_{}", now_ms() % 1_000_000_000_000);
         let c = self.conv(conv);
-        self.lock().sending.insert(tmp.clone(), event.to_string());
+        let tmp = self.lock().remember_send(now_ms(), conv, event);
         let req = send_request(conv, &tmp, &c, &parts, reply_to.as_deref());
         let mut tries = [3u64, 8, 20].into_iter();
-        let res = loop {
-            let b = self.request(SEND_MESSAGE, Some(req.clone()), BUGLE_MESSAGE, None, true, true).await;
-            let status = b.as_ref().ok().and_then(|b| b.as_ref()).map(|b| Msg::parse(b).num(3)).unwrap_or(0);
-            match b {
-                Ok(_) if status == SEND_OK => break Ok(()),
-                Ok(_) if SEND_RETRY.contains(&status) => match tries.next() {
-                    Some(wait) => tokio::time::sleep(Duration::from_secs(wait)).await,
-                    None => break Err(err("The phone couldn't send it.")),
-                },
-                Ok(_) => break Err(err("The phone couldn't send it.")),
-                Err(e) => break Err(e),
+        loop {
+            // No answer isn't a refusal: Google hands the message to the phone once it is back
+            // online, which sends it then. Its echo must find this message (`sending`), or it
+            // would show twice, the first one as failed and ready to be sent again.
+            let b = self.request(SEND_MESSAGE, Some(req.clone()), BUGLE_MESSAGE, None, true, true).await?;
+            let status = b.as_ref().map(|b| Msg::parse(b).num(3)).unwrap_or(0);
+            if status == SEND_OK {
+                return Ok(());
             }
-        };
-        if res.is_err() {
-            self.lock().sending.remove(&tmp);
+            match tries.next().filter(|_| SEND_RETRY.contains(&status)) {
+                Some(wait) => tokio::time::sleep(Duration::from_secs(wait)).await,
+                None => {
+                    self.lock().sending.remove(&tmp);
+                    return Err(err("The phone couldn't send it."));
+                }
+            }
         }
-        res
     }
 
     fn conv(&self, conv: &str) -> Conv {
@@ -1582,6 +1696,9 @@ impl Gm {
         let last_us = c.num(5) as i64;
         let status = c.num(12);
         let known = self.room(&id);
+        if !self.note_status(&id, status, now_ms()) {
+            return None;
+        }
         // A chat deleted, in spam or blocked on the phone: not one to show (or create) here.
         if known.is_none() && HIDDEN_STATUSES.contains(&status) {
             return None;
@@ -1611,10 +1728,32 @@ impl Gm {
         }
         // Archived on the phone, or back in its inbox (as a list: only a change is applied,
         // so what was set here alone stays).
-        if let Some(archived) = status_archived(status) {
+        // Deleted, blocked or in spam there since: out of the inbox here, its messages kept.
+        if let Some(archived) = status_archived(status).or(HIDDEN_STATUSES.contains(&status).then_some(true)) {
             self.0.inbox.chat_state_from_network(&room, &crate::inbox::NetChatState { archived: Some(archived), ..Default::default() }, false);
         }
         Some(id)
+    }
+
+    /// Keeps whether a conversation is out of the phone's inbox (deleted, spam, blocked);
+    /// false for an update to ignore: one that says a chat just put in spam isn't any more
+    /// (the phone sends such late ones as it moves it).
+    fn note_status(&self, conv: &str, status: u64, now: i64) -> bool {
+        let mut s = self.lock();
+        if SPAM_STATUSES.contains(&status) {
+            s.spam_since.entry(conv.to_string()).or_insert(now);
+        } else if !HIDDEN_STATUSES.contains(&status) {
+            if s.spam_since.get(conv).is_some_and(|t| now - t < SPAM_SETTLES_MS) {
+                return false;
+            }
+            s.spam_since.remove(conv);
+        }
+        if HIDDEN_STATUSES.contains(&status) {
+            s.hidden.insert(conv.to_string());
+        } else {
+            s.hidden.remove(conv);
+        }
+        true
     }
 
     /// The one-to-one chats known here: phone number → (conversation ID, its last message, µs).
@@ -1716,7 +1855,12 @@ impl Gm {
     fn message_in_room(&self, b: &[u8], live: bool) {
         let m = msg::Message::parse(b);
         let Some(room) = self.room(&m.conv) else { return };
-        let conv = self.lock().convs.get(&m.conv).cloned().unwrap_or_default();
+        let (conv, hidden) = {
+            let s = self.lock();
+            (s.convs.get(&m.conv).cloned().unwrap_or_default(), s.hidden.contains(&m.conv))
+        };
+        // In spam, blocked or deleted on the phone: kept, without a notification.
+        let live = live && !hidden;
         if m.deleted() {
             self.0.inbox.redact(&room, &m.id);
             for p in m.media().into_iter().skip(1) {
@@ -1729,7 +1873,7 @@ impl Gm {
             return;
         }
         let mine = m.mine();
-        if mine && let Some(ev) = self.lock().sending.remove(&m.tmp_id) {
+        if mine && let Some(ev) = self.lock().take_send(&m.tmp_id, &m.conv) {
             self.0.inbox.sent(&ev, Some(&m.id), None);
         }
         let reply = Some(&m.reply_to).filter(|r| !r.is_empty()).and_then(|r| self.0.inbox.event_of(&room, r));
@@ -1773,11 +1917,7 @@ impl Gm {
             match msg::outgoing(m.status) {
                 msg::Outgoing::Delivered => self.0.inbox.set_status(&room, &m.id, "delivered"),
                 msg::Outgoing::Read => self.0.inbox.set_status(&room, &m.id, "read"),
-                msg::Outgoing::Failed(why) => {
-                    if let Some(ev) = self.0.inbox.event_of(&room, &m.id) {
-                        self.0.inbox.sent(&ev, None, Some(why));
-                    }
-                }
+                msg::Outgoing::Failed(why) => self.0.inbox.delivery_failed(&room, &m.id, why),
                 msg::Outgoing::Sent | msg::Outgoing::Pending => {}
             }
         }
@@ -2103,6 +2243,60 @@ mod tests {
         assert!(archived(&g, "c3"));
     }
 
+    /// Deleted, in spam or blocked on the phone: out of the inbox here, its messages kept; back
+    /// there, back here. A late "not spam" right after the move is ignored.
+    #[test]
+    fn deleted_and_spam_chats_leave_the_inbox() {
+        let g = gm("hidden");
+        let archived = |conv: &str| -> bool {
+            let room = g.room(conv).unwrap();
+            let tags: String = g.0.inbox.db().query_row("SELECT tags FROM room WHERE room_id=?", [&room], |r| r.get(0)).unwrap();
+            tags.contains(crate::inbox::TAG_ARCHIVED)
+        };
+        let status = |conv: &str, us: u64, st: u64| g.conversation_in(&conversation_with_status(conv, us, ("p2", if conv == "c1" { "+15551234" } else { "+15559999" }), st));
+        for (n, st) in HIDDEN_STATUSES.into_iter().enumerate() {
+            // Never seen here: not created.
+            assert_eq!(status(&format!("new{n}"), 1, st), None);
+            assert!(g.room(&format!("new{n}")).is_none());
+        }
+        status("c1", 1_000, STATUS_ACTIVE);
+        status("c1", 1_100, 3);
+        assert!(archived("c1") && g.lock().hidden.contains("c1"), "deleted on the phone");
+        status("c1", 1_200, STATUS_ACTIVE);
+        assert!(!archived("c1") && !g.lock().hidden.contains("c1"), "a new message there brought it back");
+        status("c1", 1_300, 5);
+        assert!(archived("c1"), "in spam");
+        assert_eq!(status("c1", 1_300, STATUS_ACTIVE), None, "a late update");
+        assert!(archived("c1"));
+        g.lock().spam_since.insert("c1".into(), now_ms() - SPAM_SETTLES_MS - 1);
+        status("c1", 1_400, STATUS_ACTIVE);
+        assert!(!archived("c1"), "out of spam");
+    }
+
+    /// The account's state says when the phone, not Google, is what doesn't answer.
+    #[test]
+    fn a_phone_that_stopped_answering_shows() {
+        let g = gm("quiet");
+        let mut a = Auth::new();
+        a.token = b"t".to_vec();
+        a.mobile = Some(Device { user_id: 1, source_id: "m".into(), network: "Bugle".into() });
+        a.browser = Some(Device { user_id: 2, source_id: "b".into(), network: String::new() });
+        {
+            let mut s = g.lock();
+            s.auth = Some(a);
+            s.live = true;
+        }
+        assert_eq!(g.bridge_state(), "CONNECTED");
+        g.lock().phone.missed(now_ms());
+        assert_eq!(g.bridge_state(), "PHONE_OFFLINE");
+        // What the relay replays is old; anything new from the phone is a sign.
+        let from_phone = W::new().str(1, "r1").int(2, ROUTE_DATA).done();
+        g.incoming(&from_phone, true);
+        assert_eq!(g.bridge_state(), "PHONE_OFFLINE");
+        g.incoming(&from_phone, false);
+        assert_eq!(g.bridge_state(), "CONNECTED");
+    }
+
     /// Archiving and muting as the phone takes them (UpdateConversationRequest).
     #[test]
     fn archive_and_mute_requests() {
@@ -2177,15 +2371,74 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_sends_stay_with_their_own_conversations() {
+        let mut state = State::default();
+        let a = state.remember_send(16, "conversation-a", "event-a");
+        let b = state.remember_send(16, "conversation-b", "event-b");
+        assert_ne!(a, b);
+        assert!(state.take_send(&a, "conversation-b").is_none());
+        assert_eq!(state.take_send(&b, "conversation-b").as_deref(), Some("event-b"));
+        assert_eq!(state.take_send(&a, "conversation-a").as_deref(), Some("event-a"));
+    }
+
+    /// A send without an answer may still go out once the phone is back: its late echo is this
+    /// message, not a second one. Sent again, only the new try is waited for.
+    #[tokio::test]
+    async fn a_send_without_an_answer_still_knows_its_late_echo() {
+        use msg::tests::*;
+        let g = gm("late-echo");
+        g.conversation_in(&conversation("c1", 1_000, ("p2", "+15551234")));
+        let room = g.room("c1").unwrap();
+        let ev = g.0.inbox.add_pending(NET, &room, json!({ "msgtype": "m.text", "body": "hi" }));
+        // Not paired here: the request fails without the phone having refused anything.
+        let e = g.send_parts(&ev, "c1", vec![text_part("hi")], None).await.expect_err("nothing answers");
+        g.0.inbox.sent(&ev, None, Some(&e.to_string()));
+        let tmp = g.lock().sending.keys().next().cloned().expect("the send is still waited for");
+        let mut echo = message("m5", "c1", 5, "me1", &[text_part("hi")]);
+        pb::bytes(&mut echo, 12, tmp.as_bytes());
+        g.message_in(&echo, true);
+        let (n, status): (i64, String) = g.0.inbox.db().query_row("SELECT COUNT(*), MAX(status) FROM event WHERE room_id=?", [&room], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((n, status.as_str()), (1, "sent"), "one message, no longer failed");
+
+        let mut state = State::default();
+        let first = state.remember_send(16, "c1", "event-a");
+        let again = state.remember_send(17, "c1", "event-a");
+        assert!(state.take_send(&first, "c1").is_none());
+        assert_eq!(state.take_send(&again, "c1").as_deref(), Some("event-a"));
+    }
+
+    #[test]
+    fn a_phone_delivery_refusal_is_not_confused_with_a_local_timeout() {
+        use msg::tests::*;
+        let g = gm("failed-status");
+        g.conversation_in(&conversation("c1", 1_000, ("p2", "+15551234")));
+        let room = g.room("c1").unwrap();
+        let ev = g.0.inbox.add_pending(NET, &room, json!({ "msgtype":"m.text", "body":"fixture" }));
+        let tmp = g.lock().remember_send(1, "c1", &ev);
+        let status = || g.0.inbox.db().query_row("SELECT status FROM event WHERE event_id=?", [&ev], |r| r.get::<_, String>(0)).unwrap();
+        let mut accepted = message("m5", "c1", 5, "me1", &[text_part("fixture")]);
+        pb::bytes(&mut accepted, 12, tmp.as_bytes());
+        g.message_in(&accepted, true);
+        g.0.inbox.sent(&ev, None, Some("late local timeout"));
+        assert_eq!(status(), "sent");
+        g.message_in(&message("m5", "c1", 8, "me1", &[text_part("fixture")]), true);
+        assert_eq!(status(), "failed");
+        g.message_in(&message("m5", "c1", 2, "me1", &[text_part("fixture")]), true);
+        assert_eq!(status(), "delivered");
+        g.message_in(&message("m5", "c1", 8, "me1", &[text_part("fixture")]), true);
+        assert_eq!(status(), "delivered");
+    }
+
+    #[test]
     fn our_sends_are_confirmed_then_delivered_and_read() {
         use msg::tests::*;
         let g = gm("status");
         g.conversation_in(&conversation("c1", 1_000, ("p2", "+15551234")));
         let room = g.room("c1").unwrap();
         let ev = g.0.inbox.add_pending(NET, &room, json!({ "msgtype": "m.text", "body": "hi" }));
-        g.lock().sending.insert("tmp_1".into(), ev.clone());
+        let tmp = g.lock().remember_send(1, "c1", &ev);
         let mut echo = message("m5", "c1", 5, "me1", &[text_part("hi")]);
-        pb::bytes(&mut echo, 12, b"tmp_1");
+        pb::bytes(&mut echo, 12, tmp.as_bytes());
         g.message_in(&echo, true);
         let status = |g: &Gm| -> String { g.0.inbox.db().query_row("SELECT status FROM event WHERE event_id=?", [&ev], |r| r.get(0)).unwrap() };
         assert_eq!(status(&g), "sent");

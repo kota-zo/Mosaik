@@ -117,7 +117,7 @@ impl Engine {
         }
         let vcard = crate::wa::build_vcard(&name, &phones);
         let content = crate::wa::contact_content(&name, &vcard);
-        let event = self.inbox.clone().add_pending(&network, &room_id, content);
+        let event = self.pending(&network, &room_id, content)?;
         let (wa, inbox, ev) = (self.wa_of(&room_id), self.inbox.clone(), event.clone());
         self.rt.spawn(async move {
             match wa.send_contact(&portal, &name, &vcard).await {
@@ -141,8 +141,11 @@ impl Engine {
         if name.trim().is_empty() {
             return Err(EngineError::msg("Give the event a name."));
         }
+        if end_ms > 0 && end_ms < start_ms {
+            return Err(EngineError::msg("The event ends before it starts."));
+        }
         let content = crate::wa::event_content(&name, &description, start_ms, end_ms, &place, as_call);
-        let event = self.inbox.clone().add_pending(&network, &room_id, content);
+        let event = self.pending(&network, &room_id, content)?;
         let (wa, inbox, ev, room) = (self.wa_of(&room_id), self.inbox.clone(), event.clone(), room_id.clone());
         self.rt.spawn(async move {
             match wa.send_event(&room, &portal, &name, &description, start_ms, end_ms, &place, as_call).await {
@@ -190,7 +193,7 @@ impl Engine {
         let label = answer["label"].as_str().unwrap_or_default().to_string();
         let shown = json!({ "msgtype": "m.text", "body": label, "com.omnichat.wa_business": true,
                             "m.relates_to": { "m.in_reply_to": { "event_id": event_id } } });
-        let ev = self.inbox.clone().add_pending(&network, &room_id, shown);
+        let ev = self.pending(&network, &room_id, shown)?;
         let (wa, inbox, ev2) = (self.wa_of(&room_id), self.inbox.clone(), ev.clone());
         self.rt.spawn(async move {
             match wa.answer_business(&portal, &remote, &sender, &answer).await {
@@ -212,7 +215,7 @@ impl Engine {
         let content = json!({ "msgtype": "m.text", "com.omnichat.wa_invite": { "group": group, "code": "", "name": name, "admin": "" } });
         let mut content = content;
         crate::said::mark_then(&mut content, "Invitation to join the WhatsApp group %1$s", &[if name.is_empty() { "?" } else { name.as_str() }], "");
-        let event = self.inbox.clone().add_pending(&network, &room_id, content);
+        let event = self.pending(&network, &room_id, content)?;
         let (wa, inbox, ev) = (self.wa_of(&room_id), self.inbox.clone(), event.clone());
         self.rt.spawn(async move {
             match wa.send_group_invite(&portal, &group, &name).await {
@@ -221,5 +224,14 @@ impl Engine {
             }
         });
         Ok(event)
+    }
+
+    /// The favourite chats of a WhatsApp account's phone (its "Favourites" filter, which is not
+    /// its pinned chats), in its order: {known, rooms}. Not known until the phone sent its list.
+    pub fn whatsapp_favorites(&self, login_id: String) -> String {
+        let list = self.wa.of(&login_id).favorites();
+        let known = list.is_some();
+        let rooms: Vec<String> = list.unwrap_or_default().into_iter().filter(|r| !self.inbox.private.has(r)).collect();
+        json!({ "known": known, "rooms": rooms }).to_string()
     }
 }

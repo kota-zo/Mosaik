@@ -19,7 +19,7 @@ be made from it.
 | REST API + OpenAPI | the same tools over HTTP, with scoped tokens and `Idempotency-Key` | HTTP | Agent |
 | Connection links | a page where *someone else* connects their account to your install | HTTP | Pro |
 | `call` | place, answer, speak, listen; the call agent holds a call by itself | MCP, REST | Agent |
-| Answer rules | answer incoming calls by themselves, greeting audio, then the agent | background | Agent |
+| Answer rules | answer incoming calls by themselves: the AI announcement, a greeting audio, then the agent | background | Agent |
 | `voice` | choose speech-to-text, the voices and the model (your own keys, or local) | MCP, CLI | Free (local) |
 
 Limits stay on whatever you build: human pace, a stop switch (`mosaik-mcp panic`), an audit
@@ -33,7 +33,7 @@ log, and what an agent handling an incoming message may do (`allow_tools`).
  your agent ◄── automations queue {confirm} ◄────────────────────┘
  your server ◄── events webhooks (message.*, call.*, account.status)
  your server ──► REST API (send, call, run_script…) with Idempotency-Key
- incoming call ──► answer rule ──► greeting audio ──► call agent ──► call.ended webhook
+ incoming call ──► answer rule ──► AI announcement ──► greeting audio ──► call agent ──► call.ended webhook
 ```
 
 ## Ideas, from simple to ambitious
@@ -64,7 +64,8 @@ log, and what an agent handling an incoming message may do (`allow_tools`).
   types and hours, and rate-limited (`every_hours`).
 - An agent's own allowances are listed by the user (`allow_tools`). A call, a broadcast or a
   deletion is never made because a message came in.
-- The call agent's whole prompt, greeting, limits and voice are the user's (`call configure`).
+- The call agent's whole prompt, opening message, greeting, limits and voice are the user's
+  (`call configure`).
 - HTTP tokens can be read-only, limited to some tools, networks or chats, and revoked.
 - `mosaik-mcp panic` stops everything that sends, at once; `resume` starts it again.
 - Everything sent is in the audit log, and each automation's last runs are listed by

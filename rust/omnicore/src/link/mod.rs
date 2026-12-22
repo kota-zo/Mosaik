@@ -29,7 +29,7 @@
 //! `link.relay` (the relay's address, to override the default).
 
 pub mod noise;
-mod pipe;
+pub(crate) mod pipe;
 pub(crate) mod voice;
 
 use std::collections::{HashMap, HashSet};
@@ -63,6 +63,17 @@ pub const OLD_PC: &str = "Mosaik on the computer is too old: update it, then sho
 pub const PAIRING_ENDED: &str = "This connection ended: show a new code on the computer.";
 pub const NO_ANSWER: &str = "The computer did not answer";
 
+// Why a call to the paired device failed without reaching its engine: nothing was refused, it
+// can be done again once the devices are back together (`cut_short`).
+const OFFLINE: &str = "the phone is offline";
+const WENT_OFFLINE: &str = "the phone went offline";
+const NO_REPLY: &str = "the phone did not answer in time";
+
+/// Whether an error only says that the paired device could not be reached.
+pub(crate) fn cut_short(e: &str) -> bool {
+    [OFFLINE, WENT_OFFLINE, NO_REPLY].contains(&e)
+}
+
 /// Why a pairing was ended by the other device (`Msg::Reject`), for the phone's user.
 fn reject_text(why: &str) -> String {
     match why {
@@ -76,11 +87,22 @@ fn reject_text(why: &str) -> String {
     }
     .to_string()
 }
-const DEFAULT_RELAY: &str = "wss://mosaik.mosaik-app.workers.dev";
+/// While the PC waits for its phone on the relay: how often it asks the relay whether it is
+/// still there. A computer that slept or changed networks would otherwise wait on a dead
+/// connection, its phone "offline" until the app restarts.
+const RELAY_PING: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(45) };
+/// How long a connection has to answer once the app came back or the network changed.
+const PROBE: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(8) };
+/// How long a connection replaced by another (the relay's by the local network's) still hears
+/// what was already on its way.
+const RETIRE: Duration = Duration::from_secs(5);
+/// The PC hears of the phone's new accounts (and the phone of the PC's) this long after a change.
+const ACCOUNTS_SETTLE: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(3) };
+pub(crate) const DEFAULT_RELAY: &str = "wss://mosaik.mosaik-app.workers.dev";
 /// Networks the phone runs for the PC: they can't be shared, so the PC goes through it.
 /// Snapchat too, unless its login is copied ("link.snap_mode" = "clone").
 pub fn hosted_networks(inbox: &Inbox) -> Vec<&'static str> {
-    let mut v = vec!["whatsapp", "signal", "sms"];
+    let mut v = vec!["whatsapp", "signal", "sms", "rcs"];
     if !snap_clone(inbox) {
         v.push("snapchat");
     }
@@ -93,7 +115,11 @@ pub fn snap_clone(inbox: &Inbox) -> bool {
 }
 /// What the paired PC may call on the phone, and nothing else: the link's own calls (they
 /// check what they hand out themselves)...
-const LINK_SERVED: &[&str] = &["link_accounts", "link_settings", "link_export_session", "link_hosted_rooms", "link_room_rows", "link_media", "link_accept_telegram", "link_accept_discord", "link_premium"];
+const LINK_SERVED: &[&str] = &["link_accounts", "link_settings", "link_export_session", "link_hosted_rooms", "link_room_rows", "link_media", "link_accept_telegram", "link_accept_discord", "link_premium", "link_offer_accounts", "link_show_code"];
+
+/// What the phone may call on its PC, for an account of the PC the user takes to the phone: only
+/// those the PC offered (`Engine::link_offered`).
+const PC_SERVED: &[&str] = &["link_export_session", "link_accept_telegram", "link_accept_discord"];
 
 /// ...and the calls about the chats the phone runs for it (`Engine::link_route`), whose chat,
 /// message or network must be one of those (`hosted_networks`).
@@ -245,6 +271,10 @@ pub enum Msg {
 enum Out {
     Msg(Msg),
     Close,
+    /// Another connection took over: hears what is on its way, then closes.
+    Retire,
+    /// Closes unless the other device answers soon (`PROBE`).
+    Probe,
 }
 
 /// What a new connection is.
@@ -301,6 +331,19 @@ struct PairInfo {
     offer: Option<[u8; 16]>,
 }
 
+/// The PC's catching up with the phone's chats: one at a time, asked again meanwhile or not.
+#[derive(Default)]
+struct CatchUp {
+    running: bool,
+    again: bool,
+}
+
+/// How long after the last catching up started the next one may: a minute, longer each time it
+/// `failed` in a row (16 minutes at most).
+fn catch_up_wait(failed: u32) -> Duration {
+    Duration::from_secs(60 << failed.saturating_sub(1).min(4))
+}
+
 #[derive(Default)]
 struct State {
     offer: Option<Offer>,
@@ -311,6 +354,12 @@ struct State {
     loops: HashSet<String>,
     /// When the PC last caught up with the phone's chats on connecting.
     synced: Option<Instant>,
+    /// The PC's catching up (`Link::catch_up`).
+    catch_up: CatchUp,
+    /// Connections of paired devices another one replaced, still heard for `RETIRE`.
+    retired: HashSet<u64>,
+    /// A look at this device's accounts is planned (`Link::accounts_changed`).
+    accounts_due: bool,
 }
 
 pub struct Link {
@@ -318,11 +367,27 @@ pub struct Link {
     rt: tokio::runtime::Handle,
     engine: OnceLock<Weak<Engine>>,
     st: Mutex<State>,
-    calls: Mutex<HashMap<u64, std::sync::mpsc::Sender<Result<Value, String>>>>,
+    /// Calls waiting for their answer: the device asked, and where the answer goes.
+    calls: Mutex<HashMap<u64, (String, std::sync::mpsc::Sender<Result<Value, String>>)>>,
     next: AtomicU64,
     wake: tokio::sync::Notify,
+    /// The PC's catching up looks again at how long it has to wait.
+    hurry: tokio::sync::Notify,
     /// The sound of the calls the phone runs for the PC.
     pub(crate) voice: voice::Voice,
+    /// One transfer of accounts at a time: two would fill the same account slot.
+    pub(crate) moving: Mutex<()>,
+    /// The phone's accounts changed during a transfer: it looks at them again.
+    pub(crate) look_again: std::sync::atomic::AtomicBool,
+    /// What the user has to do for a computer becoming independent (engine_link_own.rs).
+    pub(crate) asked: Mutex<crate::engine_link_own::Asked>,
+    /// One word to the phone about it at a time.
+    pub(crate) telling: Mutex<()>,
+    /// Chats of the phone's that are here by this computer's own login: not copied again.
+    pub(crate) ours: Mutex<HashSet<String>>,
+    /// Tests: accounts are copied, never connected to their networks.
+    #[cfg(test)]
+    pub(crate) dry: std::sync::atomic::AtomicBool,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -466,7 +531,15 @@ impl Link {
             calls: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             wake: tokio::sync::Notify::new(),
+            hurry: tokio::sync::Notify::new(),
             voice: voice::Voice::default(),
+            moving: Mutex::new(()),
+            look_again: Default::default(),
+            asked: Default::default(),
+            telling: Default::default(),
+            ours: Default::default(),
+            #[cfg(test)]
+            dry: Default::default(),
         })
     }
 
@@ -608,14 +681,42 @@ impl Link {
     }
 
     pub fn stop(&self) {
-        for (_, c) in self.st().conns.drain() {
+        let conns: Vec<(String, Conn)> = self.st().conns.drain().collect();
+        for (id, c) in conns {
             let _ = c.tx.send(Out::Close);
+            self.fail_calls(&id);
         }
     }
 
-    /// The network changed or the app came back: try to reconnect now.
+    /// Calls waiting on a device that is gone fail now rather than at their time-out.
+    fn fail_calls(&self, id: &str) {
+        let mut calls = self.calls.lock().unwrap_or_else(|e| e.into_inner());
+        let lost: Vec<u64> = calls.iter().filter(|(_, (to, _))| to == id).map(|(n, _)| *n).collect();
+        for n in lost {
+            if let Some((_, tx)) = calls.remove(&n) {
+                let _ = tx.send(Err(WENT_OFFLINE.into()));
+            }
+        }
+    }
+
+    /// The network changed or the app came back: try to reconnect now. A connection that still
+    /// looks up may be dead without knowing it: it has `PROBE` to answer.
     pub fn wake(&self) {
+        for c in self.st().conns.values() {
+            let _ = c.tx.send(Out::Probe);
+        }
         self.wake.notify_waiters();
+    }
+
+    /// Waits for a wake or `t`, whichever comes first, unless `done` holds already: a wake
+    /// between the look and the wait is not missed.
+    async fn wait_wake(&self, t: Duration, done: impl Fn() -> bool) {
+        let woken = self.wake.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
+        if !done() {
+            let _ = tokio::time::timeout(t, woken).await;
+        }
     }
 
     // ---- PC: the QR code and the listener ----
@@ -657,8 +758,11 @@ impl Link {
         let (tx, rx) = std::sync::mpsc::channel();
         self.rt.spawn(async move {
             let mut bound = None;
-            for port in PORT..PORT + 10 {
+            // (Tests: any free one, as they run many computers at once.)
+            let ports = if cfg!(test) { 0..1 } else { PORT..PORT + 10 };
+            for port in ports {
                 if let Ok(l) = tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+                    let port = l.local_addr().map_or(port, |a| a.port());
                     bound = Some((l, port));
                     break;
                 }
@@ -850,7 +954,7 @@ impl Link {
     }
 
     /// The PC waits for its phone on the relay, whenever they are not connected.
-    fn spawn_relay_wait(self: &Arc<Self>, d: Device) {
+    pub(crate) fn spawn_relay_wait(self: &Arc<Self>, d: Device) {
         if !self.st().loops.insert(d.id.clone()) {
             return;
         }
@@ -862,7 +966,7 @@ impl Link {
                 // Read again each time: paired again, the phone has a new room.
                 let Some(d) = me.devices().into_iter().find(|x| x.id == id) else { break };
                 if me.st().conns.contains_key(&d.id) {
-                    let _ = tokio::time::timeout(Duration::from_secs(60), me.wake.notified()).await;
+                    me.wait_wake(Duration::from_secs(60), || !me.st().conns.contains_key(&d.id)).await;
                     continue;
                 }
                 match Pipe::connect_relay(&me.relay(), &d.room, "pc").await {
@@ -870,6 +974,10 @@ impl Link {
                         // Until the phone speaks (it starts every handshake) or the relay drops;
                         // a wake (forgotten, paired again) looks at the device again.
                         let mut spoke = false;
+                        let since = Instant::now();
+                        let mut ping = tokio::time::interval(RELAY_PING);
+                        ping.tick().await;
+                        let mut unanswered = false;
                         loop {
                             tokio::select! {
                                 f = p.recv() => match f {
@@ -878,9 +986,15 @@ impl Link {
                                         me.clone().accept(p, first).await;
                                         break;
                                     }
-                                    Ok(Some(_)) => {}
+                                    Ok(Some(_)) => unanswered = false,
                                     _ => break,
                                 },
+                                _ = ping.tick() => {
+                                    if std::mem::replace(&mut unanswered, true) || p.ping().await.is_err() {
+                                        log::info!("link: the relay no longer answers, joining it again");
+                                        break;
+                                    }
+                                }
                                 _ = me.wake.notified() => {
                                     if me.devices().iter().all(|x| x.id != d.id || x.room != d.room) {
                                         break;
@@ -888,7 +1002,9 @@ impl Link {
                                 }
                             }
                         }
-                        if spoke {
+                        // One that held for a while and dropped (a sleep, another network): joined
+                        // again soon.
+                        if spoke || since.elapsed() > RELAY_PING {
                             backoff = 5;
                         } else {
                             // The relay closed at once: not again straight away.
@@ -1070,14 +1186,25 @@ impl Link {
             loop {
                 let Some(d) = me.devices().into_iter().find(|x| x.id == id) else { break };
                 if me.st().conns.contains_key(&id) {
-                    let _ = tokio::time::timeout(Duration::from_secs(60), me.wake.notified()).await;
+                    me.wait_wake(Duration::from_secs(60), || !me.st().conns.contains_key(&id)).await;
                     continue;
                 }
-                match me.clone().dial(&d, true).await {
+                // The wait before the next try is spent on the relay, where a computer that
+                // wakes up finds the phone at once (an idle room costs nothing there).
+                let started = Instant::now();
+                let tried = tokio::select! {
+                    r = me.clone().dial(&d, Some(Duration::from_secs(backoff.max(25)))) => r,
+                    _ = me.wake.notified() => {
+                        backoff = 5;
+                        continue;
+                    }
+                };
+                match tried {
                     Ok(()) => backoff = 5,
                     Err(e) => {
                         log::info!("link: {} not reached: {e}", d.name);
-                        let _ = tokio::time::timeout(Duration::from_secs(backoff), me.wake.notified()).await;
+                        let rest = Duration::from_secs(backoff).saturating_sub(started.elapsed()).max(Duration::from_secs(1));
+                        me.wait_wake(rest, || false).await;
                         backoff = (backoff * 2).min(300);
                     }
                 }
@@ -1086,7 +1213,9 @@ impl Link {
         });
     }
 
-    async fn dial(self: Arc<Self>, d: &Device, relay: bool) -> Result<(), String> {
+    /// Connects to a paired computer: the local network, else the relay (`relay`: how long to
+    /// wait there for the computer; None for the local network only).
+    async fn dial(self: Arc<Self>, d: &Device, relay: Option<Duration>) -> Result<(), String> {
         let mut p = None;
         for a in d.addrs.iter().filter(|_| self.lan()) {
             if let Ok(x) = Pipe::connect_tcp(a, Duration::from_secs(2)).await {
@@ -1094,14 +1223,14 @@ impl Link {
                 break;
             }
         }
-        let mut p = match p {
-            Some(p) => p,
-            None if relay => {
+        let mut p = match (p, relay) {
+            (Some(p), _) => p,
+            (None, Some(wait)) => {
                 let mut r = Pipe::connect_relay(&self.relay(), &d.room, "phone").await?;
-                r.wait_peer(Duration::from_secs(25)).await?;
+                r.wait_peer(wait).await?;
                 r
             }
-            None => return Err("not on this network".into()),
+            (None, None) => return Err("not on this network".into()),
         };
         let key = key32(&d.key).ok_or("bad stored key")?;
         let mut hs = Handshake::reconnect(&self.my_key(), &key, true)?;
@@ -1123,8 +1252,12 @@ impl Link {
         let serial = self.next.fetch_add(1, Ordering::Relaxed);
         let conn = Conn { tx, via: p.via(), serial };
         if mode == Mode::Paired {
-            if let Some(old) = self.st().conns.insert(id.clone(), conn.clone()) {
-                let _ = old.tx.send(Out::Close);
+            {
+                let mut st = self.st();
+                if let Some(old) = st.conns.insert(id.clone(), conn.clone()) {
+                    st.retired.insert(old.serial);
+                    let _ = old.tx.send(Out::Retire);
+                }
             }
             self.touch(&id, None);
             self.emit(json!({ "state": "online", "device": id, "via": conn.via }));
@@ -1132,17 +1265,14 @@ impl Link {
             if self.role().as_deref() == Some("pc") && conn.via == "relay" {
                 let _ = conn.tx.send(Out::Msg(Msg::Addrs { addrs: self.my_addrs() }));
             }
-            // The PC catches up with the chats the phone runs (once a minute at most: a
-            // connection that keeps dropping doesn't redo it each time).
-            if self.role().as_deref() == Some("pc")
-                && self.catch_up_due()
-                && let Some(e) = self.engine.get().and_then(Weak::upgrade)
-            {
-                self.rt.spawn_blocking(move || {
-                    e.link_hosted_sync();
-                    e.link_heal();
-                    e.link_premium_sync();
-                });
+            // The PC catches up with the chats the phone runs.
+            if self.role().as_deref() == Some("pc") {
+                // Accounts left on the way when the last connection dropped go on at once.
+                if self.engine().is_some_and(|e| e.link_unfinished()) {
+                    self.catch_up_now();
+                } else {
+                    self.catch_up();
+                }
             }
         }
         // A connection made from a QR code: a second device using that code shows on it too.
@@ -1162,11 +1292,17 @@ impl Link {
             ping.tick().await;
             let mut heard = Instant::now();
             let mut ticks = 0u32;
+            // When this connection closes, unless it is heard from first (`probed`).
+            let mut end: Option<tokio::time::Instant> = None;
+            let mut probed = false;
             'conn: loop {
                 tokio::select! {
                     f = p.recv() => match f {
                         Ok(Some(Frame::Data(d))) => {
                             heard = Instant::now();
+                            if std::mem::take(&mut probed) {
+                                end = None;
+                            }
                             match ch.open(&d) {
                                 Ok(Some(m)) => match serde_json::from_slice::<Msg>(&m) {
                                     Ok(msg) => me.on_msg(&id2, serial, msg),
@@ -1181,9 +1317,15 @@ impl Link {
                                 }
                             }
                         }
-                        Ok(Some(Frame::Peer)) => {}
+                        Ok(Some(Frame::Peer | Frame::Pong)) => {}
                         _ => break,
                     },
+                    _ = tokio::time::sleep_until(end.unwrap_or_else(tokio::time::Instant::now)), if end.is_some() => {
+                        if probed {
+                            log::info!("link: the other device no longer answers on this connection");
+                        }
+                        break;
+                    }
                     o = rx.recv() => match o {
                         Some(Out::Msg(m)) => {
                             let Ok(frames) = ch.seal(&serde_json::to_vec(&m).unwrap_or_default()) else { break };
@@ -1193,6 +1335,21 @@ impl Link {
                                 }
                             }
                         }
+                        Some(Out::Retire) => {
+                            probed = false;
+                            end = Some(tokio::time::Instant::now() + RETIRE);
+                        }
+                        Some(Out::Probe) if end.is_none() => {
+                            let Ok(frames) = ch.seal(&serde_json::to_vec(&Msg::Ping).unwrap_or_default()) else { break };
+                            for f in frames {
+                                if p.send(&f).await.is_err() {
+                                    break 'conn;
+                                }
+                            }
+                            probed = true;
+                            end = Some(tokio::time::Instant::now() + PROBE);
+                        }
+                        Some(Out::Probe) => {}
                         Some(Out::Close) | None => break,
                     },
                     _ = ping.tick() => {
@@ -1201,8 +1358,9 @@ impl Link {
                         }
                         // Every 10 minutes the PC checks its copies of the phone's logins.
                         ticks += 1;
-                        if mode == Mode::Paired
-                            && ticks % 20 == 0
+                        // (Also on the connection the pairing was made on.)
+                        if ticks % 20 == 0
+                            && me.st().conns.get(&id2).is_some_and(|c| c.serial == serial)
                             && me.role().as_deref() == Some("pc")
                             && let Some(e) = me.engine.get().and_then(Weak::upgrade)
                         {
@@ -1226,23 +1384,117 @@ impl Link {
         conn
     }
 
-    fn catch_up_due(&self) -> bool {
-        let mut st = self.st();
-        if st.synced.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
-            return false;
+    /// The PC catches up with the phone: once a minute at most (a connection that keeps dropping
+    /// doesn't redo it each time), but what is asked meanwhile is done when the minute ends, and
+    /// what failed is tried again, less and less often, while the phone is there.
+    pub(crate) fn catch_up(self: &Arc<Self>) {
+        {
+            let mut st = self.st();
+            st.catch_up.again = true;
+            if st.catch_up.running {
+                // It may be waiting out a longer pause, after a failure.
+                self.hurry.notify_one();
+                return;
+            }
+            st.catch_up.running = true;
         }
-        st.synced = Some(Instant::now());
-        true
+        let me = self.clone();
+        self.rt.spawn(async move {
+            let mut failed = 0u32;
+            loop {
+                let wait = {
+                    let st = me.st();
+                    let pause = catch_up_wait(if st.catch_up.again { 0 } else { failed });
+                    st.synced.map_or(Duration::ZERO, |t| pause.saturating_sub(t.elapsed()))
+                };
+                if !wait.is_zero() && tokio::time::timeout(wait, me.hurry.notified()).await.is_ok() {
+                    continue;
+                }
+                let engine = me.engine.get().and_then(Weak::upgrade);
+                let online = me.host_online();
+                {
+                    let mut st = me.st();
+                    // Gone: the next connection asks again.
+                    if !online || engine.is_none() || (!st.catch_up.again && failed == 0) {
+                        st.catch_up.running = false;
+                        return;
+                    }
+                    st.catch_up.again = false;
+                    st.synced = Some(Instant::now());
+                }
+                let Some(e) = engine else { return };
+                let ok = tokio::task::spawn_blocking(move || {
+                    let mut ok = e.link_hosted_sync();
+                    ok &= e.link_move(crate::engine_link_move::Ask::Auto).inspect_err(|e| log::info!("link: the accounts are not all here: {e}")).is_ok();
+                    e.link_heal();
+                    e.link_premium_sync();
+                    ok
+                })
+                .await
+                .unwrap_or(false);
+                failed = if ok { 0 } else { failed + 1 };
+                let mut st = me.st();
+                if ok && !st.catch_up.again {
+                    st.catch_up.running = false;
+                    return;
+                }
+            }
+        });
     }
 
-    /// Whether this connection is a confirmed one (not a pairing still being compared).
+    /// Catching up now, not a minute after the last one: which chats the phone runs changed.
+    pub(crate) fn catch_up_now(self: &Arc<Self>) {
+        self.st().synced = None;
+        self.catch_up();
+    }
+
+    /// Whether this connection is a confirmed one (not a pairing still being compared), or one
+    /// that was until another replaced it.
     fn is_paired(&self, id: &str, serial: u64) -> bool {
-        self.st().conns.get(id).is_some_and(|c| c.serial == serial)
+        let st = self.st();
+        st.conns.get(id).is_some_and(|c| c.serial == serial) || st.retired.contains(&serial)
+    }
+
+    /// This device's accounts may have changed (a login, a logout, a state): looked at once
+    /// things settle, and the paired device hears of it if they did.
+    fn accounts_changed(self: &Arc<Self>) {
+        {
+            let mut st = self.st();
+            if st.conns.is_empty() || std::mem::replace(&mut st.accounts_due, true) {
+                return;
+            }
+        }
+        let me = Arc::downgrade(self);
+        self.rt.spawn(async move {
+            tokio::time::sleep(ACCOUNTS_SETTLE).await;
+            let Some(me) = me.upgrade() else { return };
+            me.st().accounts_due = false;
+            if let Some(e) = me.engine.get().and_then(Weak::upgrade) {
+                me.rt.spawn_blocking(move || e.link_accounts_moved());
+            }
+        });
+    }
+
+    /// The engine this link is tied to, for work of its own.
+    pub(crate) fn engine(&self) -> Option<Arc<Engine>> {
+        self.engine.get().and_then(Weak::upgrade)
+    }
+
+    pub(crate) fn run_blocking(&self, f: impl FnOnce() + Send + 'static) {
+        self.rt.spawn_blocking(f);
+    }
+
+    /// The phone tells its computers that its accounts changed (nothing about which: they ask).
+    pub(crate) fn tell_accounts(&self) {
+        for c in self.st().conns.values() {
+            let _ = c.tx.send(Out::Msg(Msg::Change { json: json!({ "kind": "accounts", "data": { "phone": true } }).to_string() }));
+        }
     }
 
     fn closed(&self, id: &str, serial: u64) {
         let (gone, pairing) = {
             let mut st = self.st();
+            st.retired.remove(&serial);
             let pairing = st.pairing.take_if(|p| p.conn.serial == serial);
             let gone = match st.conns.get(id) {
                 Some(c) if c.serial == serial => st.conns.remove(id).is_some(),
@@ -1259,12 +1511,11 @@ impl Link {
         }
         if gone {
             self.emit(json!({ "state": "offline", "device": id }));
-            if self.role().as_deref() == Some("pc") {
-                // Calls waiting on the phone fail now rather than at their time-out.
-                for (_, tx) in self.calls.lock().unwrap_or_else(|e| e.into_inner()).drain() {
-                    let _ = tx.send(Err("the phone went offline".into()));
-                }
-            }
+        }
+        // Also when it was dropped before it closed (`stop`, `forget`), unless another
+        // connection took its place: the answers come on that one.
+        if self.conn_of(id).is_none() {
+            self.fail_calls(id);
         }
         self.wake.notify_waiters();
     }
@@ -1347,6 +1598,11 @@ impl Link {
                 let me = self.clone();
                 let peer = id.to_string();
                 self.rt.spawn_blocking(move || {
+                    let mut args = args;
+                    // Who asks is the connection's to say, not the message's.
+                    if args.get("device_id").is_some() {
+                        args["device_id"] = json!(peer);
+                    }
                     let r = me.serve(&method, &args);
                     let (ok, err) = match r {
                         Ok(v) => (Some(v), None),
@@ -1356,7 +1612,7 @@ impl Link {
                 });
             }
             Msg::Result { id: call, ok, err } => {
-                if let Some(tx) = self.calls.lock().unwrap_or_else(|e| e.into_inner()).remove(&call) {
+                if let Some((_, tx)) = self.calls.lock().unwrap_or_else(|e| e.into_inner()).remove(&call) {
                     let _ = tx.send(match err {
                         Some(e) => Err(e),
                         None => Ok(ok.unwrap_or(Value::Null)),
@@ -1377,7 +1633,7 @@ impl Link {
                 {
                     let me = self.clone();
                     self.rt.spawn(async move {
-                        let _ = me.dial(&d, false).await;
+                        let _ = me.dial(&d, None).await;
                     });
                 }
             }
@@ -1410,8 +1666,23 @@ impl Link {
 
     /// A call from the paired PC, run on this phone's engine.
     fn serve(&self, method: &str, args: &Value) -> Result<Value, String> {
-        // Only the phone serves; the computer never runs calls for it.
-        if self.role().as_deref() != Some("phone") {
+        // The phone serves. The computer does only for the accounts it offered the phone, when
+        // the user takes one there.
+        let role = self.role();
+        if role.as_deref() == Some("pc") {
+            let s = |k: &str| args[k].as_str().unwrap_or("");
+            let network = match method {
+                "link_accept_telegram" => "telegram",
+                "link_accept_discord" => "discord",
+                _ => s("network"),
+            };
+            let e = self.engine().ok_or("the engine is closing")?;
+            if !PC_SERVED.contains(&method) || !e.link_offered(network, s("login_id")) {
+                return Err(format!("{method} can't be used from another device"));
+            }
+            return crate::dispatch::dispatch(&e, method, args);
+        }
+        if role.as_deref() != Some("phone") {
             return Err(format!("{method} can't be used from another device"));
         }
         if CALL_CONTROLS.contains(&method) {
@@ -1441,21 +1712,30 @@ impl Link {
 
     /// The PC calls a method of the phone's engine (blocks up to `timeout`).
     pub fn call(&self, method: &str, args: Value, timeout: Duration) -> Result<Value, String> {
-        let conn = self.st().conns.values().next().cloned().ok_or("the phone is offline")?;
+        let phone = self.st().conns.keys().next().cloned().ok_or(OFFLINE)?;
+        self.call_to(&phone, method, args, timeout)
+    }
+
+    /// Calls a method of a paired device's engine (blocks up to `timeout`).
+    pub fn call_to(&self, device: &str, method: &str, args: Value, timeout: Duration) -> Result<Value, String> {
+        let conn = self.conn_of(device).ok_or(OFFLINE)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
-        self.calls.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (device.to_string(), tx));
         if conn.tx.send(Out::Msg(Msg::Call { id, method: method.into(), args })).is_err() {
             self.calls.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-            return Err("the phone is offline".into());
+            return Err(OFFLINE.into());
         }
-        let r = rx.recv_timeout(timeout).map_err(|_| "the phone did not answer in time".to_string());
+        let r = rx.recv_timeout(timeout).map_err(|_| NO_REPLY.to_string());
         self.calls.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         r?
     }
 
     /// The phone passes on the changes of the networks it runs for the PC.
-    fn forward_change(&self, change: &str) {
+    fn forward_change(self: &Arc<Self>, change: &str) {
+        if change.contains("\"kind\":\"accounts\"") {
+            self.accounts_changed();
+        }
         if self.role().as_deref() != Some("phone") {
             return;
         }
@@ -1507,8 +1787,24 @@ impl Link {
 }
 
 #[cfg(test)]
+impl Link {
+    /// This computer's QR code, its address made this machine's own (`through`: or another
+    /// that leads to it).
+    pub(crate) fn local_offer(self: &Arc<Self>, through: impl Fn(String) -> String) -> String {
+        let mut o = QrOffer::parse(&self.pair_offer().unwrap()).unwrap();
+        o.addrs = vec![through(format!("127.0.0.1:{}", self.st().listening.unwrap()))];
+        o.to_text()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catching_up_waits_longer_after_failures() {
+        assert_eq!([0, 1, 2, 5, 90].map(|n| catch_up_wait(n).as_secs()), [60, 60, 120, 960, 960]);
+    }
 
     #[test]
     fn qr_round_trip() {
@@ -1834,6 +2130,8 @@ mod tests {
             v.push(match o {
                 Out::Msg(m) => serde_json::to_value(&m).unwrap()["t"].as_str().unwrap_or("").to_string(),
                 Out::Close => "close".into(),
+                Out::Retire => "retire".into(),
+                Out::Probe => "probe".into(),
             });
         }
         v

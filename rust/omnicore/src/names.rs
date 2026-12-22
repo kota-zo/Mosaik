@@ -314,7 +314,7 @@ pub(crate) fn was_asked(user: &str) -> bool {
 
 /// The networks whose people can be looked up by their ID.
 fn can_look_up(network: &str) -> bool {
-    matches!(network, "snapchat" | "discord" | "messenger")
+    matches!(network, "snapchat" | "discord" | "messenger" | "slack")
 }
 
 impl Engine {
@@ -401,6 +401,7 @@ impl Engine {
         let snap = self.snap_of(room);
         let msgr = self.msgr_of(room);
         let dc = (network == "discord").then(|| self.dc_of(room));
+        let sk = (network == crate::slack::NET).then(|| self.sk_of(room));
         self.rt.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
             let batch = wanted().lock().unwrap_or_else(|e| e.into_inner()).0.remove(&network).unwrap_or_default();
@@ -415,6 +416,11 @@ impl Engine {
                     }
                 }
                 "messenger" => msgr.ask_contacts(&ids),
+                crate::slack::NET => {
+                    if let Some(sk) = sk {
+                        sk.fetch_names(&ids).await;
+                    }
+                }
                 "discord" => {
                     if let Some(dc) = dc {
                         dc.fetch_users(&ids).await;

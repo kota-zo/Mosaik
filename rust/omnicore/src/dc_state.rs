@@ -121,9 +121,12 @@ impl Dc {
     /// moved back to the message before it, as the app's "Mark unread").
     pub async fn push_unread(&self, channel: &str) -> R<()> {
         let Some(room) = self.room_of_channel(channel) else { return Ok(()) };
+        // Messages only (a file sent with a text is a part, "id/key", of the same message).
         let ids: Vec<u64> = {
             let db = self.inbox.db();
-            let Ok(mut st) = db.prepare("SELECT m.remote_id FROM rs_message m JOIN event e ON e.event_id=m.event_id WHERE m.room_id=? ORDER BY e.ts DESC LIMIT 2") else { return Ok(()) };
+            let Ok(mut st) = db.prepare("SELECT m.remote_id FROM rs_message m JOIN event e ON e.event_id=m.event_id
+                 WHERE m.room_id=? AND m.remote_id GLOB '[0-9]*' AND m.remote_id NOT GLOB '*[^0-9]*'
+                 ORDER BY e.ts DESC, CAST(m.remote_id AS INTEGER) DESC LIMIT 2") else { return Ok(()) };
             st.query_map([&room], |r| r.get::<_, String>(0)).map(|it| it.flatten().filter_map(|s| s.parse().ok()).collect()).unwrap_or_default()
         };
         let before = match ids.as_slice() {

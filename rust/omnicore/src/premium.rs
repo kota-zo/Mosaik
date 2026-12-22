@@ -557,7 +557,8 @@ pub fn refresh_soon() {
 }
 
 pub fn forget(dir: &Path) -> Result<(), String> {
-    write_file(dir, &PremiumFile::default()).map_err(|e| e.to_string())
+    // Numbered too: a refresh answered after this doesn't bring the forgotten licence back.
+    keep_for(dir, take_number(), &PremiumFile::default()).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// POSTs JSON to the server (crate::server: the built-in address, or where it moved). When the
@@ -615,16 +616,53 @@ pub async fn post(path: &str, body: serde_json::Value) -> Result<serde_json::Val
 /// phone replaced): the token is dropped, the key kept.
 pub const ENDED: &str = "\u{0}ended:";
 
-/// After a refresh: drops the token when the server says the licence ended.
-pub fn refresh_failed(dir: &Path, key: &str, err: &str) {
-    if err.starts_with(ENDED) {
-        let _ = write_file(dir, &PremiumFile { token: String::new(), key: key.to_string() });
-        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+/// Each request for a token takes a number, in the order they start; the answer of one is kept
+/// only when no request started after it was kept already. A refresh started before a purchase
+/// (or a key typed) and answered after it never puts the older licence back, nor drops the new
+/// token for an "ended" meant for the old one.
+static TOKEN_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TOKEN_KEPT: Mutex<u64> = Mutex::new(0);
+
+fn take_number() -> u64 {
+    TOKEN_ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// Writes `f` for the request numbered `n`, unless a later one was kept. False when skipped.
+fn keep_for(dir: &Path, n: u64, f: &PremiumFile) -> std::io::Result<bool> {
+    let mut kept = TOKEN_KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if n < *kept {
+        return Ok(false);
+    }
+    write_file(dir, f)?;
+    *kept = n;
+    Ok(true)
+}
+
+/// Renews the licence's token: the answer kept as `call` keeps it, and the token dropped when
+/// the server says the licence ended (the key kept), unless a newer request was kept meanwhile.
+pub async fn refresh(dir: &Path, key: &str) -> Result<(), String> {
+    let n = take_number();
+    match ask(dir, "/refresh", json!({ "key": key })).await {
+        Ok(f) => keep_for(dir, n, &f).map(|_| ()).map_err(|e| e.to_string()),
+        Err(e) => {
+            if e.starts_with(ENDED) {
+                let _ = keep_for(dir, n, &PremiumFile { token: String::new(), key: key.to_string() });
+                *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            Err(e)
+        }
     }
 }
 
 /// Asks the server for a token (claim, activate, refresh) and keeps it.
-pub async fn call(dir: &Path, path: &str, mut body: serde_json::Value) -> Result<(), String> {
+pub async fn call(dir: &Path, path: &str, body: serde_json::Value) -> Result<(), String> {
+    let n = take_number();
+    let f = ask(dir, path, body).await?;
+    keep_for(dir, n, &f).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// The server's answer to a request for a token, checked (signature, this device).
+async fn ask(dir: &Path, path: &str, mut body: serde_json::Value) -> Result<PremiumFile, String> {
     body["install"] = json!(install_id(dir));
     let v = post(path, body).await?;
     let token = v["token"].as_str().unwrap_or_default().to_string();
@@ -634,7 +672,39 @@ pub async fn call(dir: &Path, path: &str, mut body: serde_json::Value) -> Result
             return Err("token for another device".into());
         }
     }
-    write_file(dir, &PremiumFile { token, key: v["key"].as_str().unwrap_or_default().to_string() }).map_err(|e| e.to_string())
+    Ok(PremiumFile { token, key: v["key"].as_str().unwrap_or_default().to_string() })
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_referral_answer_keeps_the_figures() {
+        let dir = std::env::temp_dir().join(format!("mosaik-gift-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        keep_gift(&dir, json!({ "code": "ABCD", "until": 5, "ok": 2 }), "d").unwrap();
+        let before = referral_status(&dir);
+        assert!(keep_gift(&dir, json!({}), "d").is_err());
+        assert_eq!(referral_status(&dir), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_older_answer_never_replaces_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("mosaik-premium-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let refresh = take_number();
+        let claim = take_number();
+        assert!(keep_for(&dir, claim, &PremiumFile { token: "new".into(), key: "k2".into() }).unwrap());
+        // The refresh started first, answered last (an old token, or "ended").
+        assert!(!keep_for(&dir, refresh, &PremiumFile { token: String::new(), key: "k1".into() }).unwrap());
+        assert_eq!(read_file(&dir).token, "new");
+        let later = take_number();
+        assert!(keep_for(&dir, later, &PremiumFile { token: "newer".into(), key: "k2".into() }).unwrap());
+        assert_eq!(read_file(&dir).token, "newer");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 // ---- Welcome Premium and referrals ----
@@ -677,8 +747,12 @@ pub fn referral_status(dir: &Path) -> String {
     if g.status.is_null() { "{}".into() } else { g.status.to_string() }
 }
 
-/// Keeps the server's answer: its token (checked) apart, the figures for the screen.
+/// Keeps the server's answer: its token (checked) apart, the figures for the screen. An answer
+/// that isn't one (cut short, another page) keeps what is here, and the day's call is due again.
 fn keep_gift(dir: &Path, mut v: serde_json::Value, device: &str) -> Result<String, String> {
+    if v["code"].as_str().is_none_or(str::is_empty) || !v["until"].is_number() {
+        return Err("the licence server's answer did not read: try again".into());
+    }
     let token = v["token"].as_str().unwrap_or_default().to_string();
     if !token.is_empty() && key().is_some() {
         let c = verify(&token)?;
@@ -717,7 +791,7 @@ pub async fn invite(dir: &Path, device: &str, code: &str, ticket: &str) -> Resul
     let body = json!({ "install": install_id(dir), "device": device, "code": code, "ticket": ticket,
         "christmasPrivacy": true, "version": crate::client_id::app_version(), "locale": crate::client_id::locale() });
     match post_status("/invite", body).await? {
-        (428, v) => Ok(json!({ "page": v["page"] }).to_string()),
+        (428, v) if v["page"].as_str().is_some_and(|p| !p.is_empty()) => Ok(json!({ "page": v["page"] }).to_string()),
         (200, v) => keep_gift(dir, v, device),
         (_, v) => Err(v["error"].as_str().unwrap_or("invitation refused").to_string()),
     }

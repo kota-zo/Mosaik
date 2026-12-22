@@ -1,6 +1,7 @@
 //! Native Rust Bolt media upload + CreateContentMessage builders for Snapchat Snaps (photo/video
 //! with timer or unlimited), Chat media (photo/video), and Voice notes — zero WebView.
 
+use super::fidelius::{Seal, Sealed};
 use super::wire::{Fields, Value, WireResult, bytes, packet, put_bytes, put_id, put_num, unary};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
@@ -83,96 +84,130 @@ pub(crate) enum MediaKind {
     Sticker { width: u32, height: u32 },
 }
 
-/// Encodes `MediaMetadata` protobuf for SnapDoc / ExternalMedia / VoiceNote.
-fn encode_media_metadata(
-    media_type: u64, // 0=IMAGE, 1=VIDEO, 2=VIDEO_NO_SOUND, 4=AUDIO
-    key: &[u8; 32],
-    iv: &[u8; 16],
-    width: u32,
-    height: u32,
-    duration_ms: u64,
-    has_sound: bool,
-    media_list_id: u64,
-) -> Vec<u8> {
-    let mut enc_v1 = Vec::new();
-    put_bytes(&mut enc_v1, 1, B64.encode(key).as_bytes());
-    put_bytes(&mut enc_v1, 2, B64.encode(iv).as_bytes());
+/// Snapchat's media types in a `MediaReference` (its `MediaType`). They are not the ones of the
+/// media's own metadata (0 a picture, 1 a video, 2 a GIF).
+const REF_IMAGE: u64 = 2;
+const REF_VIDEO: u64 = 3;
+const REF_AUDIO: u64 = 5;
+const REF_VIDEO_NO_AUDIO: u64 = 9;
 
-    let mut enc_v2 = Vec::new();
-    put_bytes(&mut enc_v2, 1, key);
-    put_bytes(&mut enc_v2, 2, iv);
-
-    let mut m = Vec::new();
-    if media_type > 0 {
-        put_num(&mut m, 2, media_type);
-    }
-    put_bytes(&mut m, 4, &enc_v1);
-    if width > 0 && height > 0 {
-        let mut dim = Vec::new();
-        put_num(&mut dim, 1, u64::from(width));
-        put_num(&mut dim, 2, u64::from(height));
-        put_bytes(&mut m, 5, &dim);
-    }
-    if has_sound {
-        put_num(&mut m, 12, 1);
-    }
-    if duration_ms > 0 {
-        put_num(&mut m, 15, duration_ms);
-    }
-    if media_list_id > 0 {
-        let mut mid = Vec::new();
-        put_num(&mut mid, 1, media_list_id);
-        put_bytes(&mut m, 18, &mid);
-    }
-    put_bytes(&mut m, 19, &enc_v2);
-    put_num(&mut m, 20, 3); // assetType = RAW_MEDIA (3)
-    m
+/// The media's key and IV as base64 text, `{1, 2}`.
+fn base64_key(key: &[u8; 32], iv: &[u8; 16]) -> Vec<u8> {
+    let mut enc = Vec::new();
+    put_bytes(&mut enc, 1, B64.encode(key).as_bytes());
+    put_bytes(&mut enc, 2, B64.encode(iv).as_bytes());
+    enc
 }
 
-/// Encodes a `SnapDoc` protobuf containing a single media playback layer.
-fn encode_snapdoc(
-    media_type: u64,
-    ref_media_type: u64, // MediaReference.MediaType: 1=IMAGE, 2=VIDEO, 3=AUDIO
-    content_object: &[u8],
-    key: &[u8; 32],
-    iv: &[u8; 16],
+/// A picture or a video as Snapchat Web's `SnapDoc` holds it: Snaps and the chat's photos and
+/// videos differ only by their timer.
+struct Doc {
+    is_video: bool,
+    has_sound: bool,
     width: u32,
     height: u32,
     duration_ms: u64,
-    has_sound: bool,
-    timer_secs: Option<u32>, // None = playOnce (chat media), Some(0) = infinite, Some(n) = n seconds
-) -> Vec<u8> {
-    let media_meta = encode_media_metadata(media_type, key, iv, width, height, duration_ms, has_sound, 1);
+    /// `None` = played once, `Some(0)` = no time limit, `Some(n)` = n seconds.
+    timer_secs: Option<u32>,
+}
+
+/// Encodes a `SnapDoc` with one media layer, with the fields Snapchat Web gives it (14.33.0).
+/// The media's file is not in it: its `mediaId` (18) is the place of its reference in the
+/// envelope's media lists, 0 for the only one, which isn't written.
+fn encode_snapdoc(doc: &Doc, key: &[u8; 32], iv: &[u8; 16], now_ms: i64) -> Vec<u8> {
+    let mut media = Vec::new();
+    if doc.is_video {
+        put_num(&mut media, 2, 1); // type: VIDEO, with or without sound (2 is a GIF)
+    }
+    put_bytes(&mut media, 4, &base64_key(key, iv));
+    if doc.width > 0 && doc.height > 0 {
+        let mut dim = Vec::new();
+        put_num(&mut dim, 1, u64::from(doc.width));
+        put_num(&mut dim, 2, u64::from(doc.height));
+        put_bytes(&mut media, 5, &dim);
+    }
+    if doc.has_sound {
+        put_num(&mut media, 12, 1);
+    }
+    if doc.duration_ms > 0 {
+        put_num(&mut media, 15, doc.duration_ms);
+    }
+    put_bytes(&mut media, 18, &[]); // mediaId
+    let mut raw_key = Vec::new();
+    put_bytes(&mut raw_key, 1, key);
+    put_bytes(&mut raw_key, 2, iv);
+    put_bytes(&mut media, 19, &raw_key);
+    put_num(&mut media, 20, 3); // assetType = RAW_MEDIA
+    put_num(&mut media, 22, 1); // displayOrientation = UP
     let mut layer = Vec::new();
-    put_bytes(&mut layer, 1, &media_meta); // PlaybackLayer.media
+    put_bytes(&mut layer, 1, &media); // PlaybackLayer.media
 
     let mut characteristics = Vec::new();
-    match timer_secs {
-        Some(0) => put_bytes(&mut characteristics, 1, &[]), // infinite
-        Some(n) => put_num(&mut characteristics, 3, u64::from(n.clamp(1, 10))), // durationSeconds
-        None => put_bytes(&mut characteristics, 2, &[]), // playOnce
+    if doc.has_sound {
+        put_num(&mut characteristics, 5, 1);
     }
-    if has_sound {
-        put_num(&mut characteristics, 4, 1);
+    match doc.timer_secs {
+        Some(0) => put_bytes(&mut characteristics, 6, &[]),
+        None => put_bytes(&mut characteristics, 7, &[]),
+        Some(n) => put_num(&mut characteristics, 8, u64::from(n.clamp(1, 10))),
     }
 
     let mut playback = Vec::new();
     put_bytes(&mut playback, 1, &layer); // playbackLayers
     put_bytes(&mut playback, 2, &characteristics); // playbackCharacteristics
 
-    let mut media_ref = Vec::new();
-    put_bytes(&mut media_ref, 3, content_object);
-    put_num(&mut media_ref, 6, 1); // mediaListId = 1
-    put_num(&mut media_ref, 8, ref_media_type);
-
     let mut snapdoc = Vec::new();
-    put_bytes(&mut snapdoc, 4, &media_ref); // mediaReferences (tag 34)
-    put_bytes(&mut snapdoc, 5, &playback); // playback (tag 42)
-    put_num(&mut snapdoc, 8, 2); // mediaListIdCounter = 2 (tag 64)
+    let ref_type = if doc.is_video { REF_VIDEO } else { REF_IMAGE };
+    let mut own_ref = Vec::new();
+    put_num(&mut own_ref, 6, 1);
+    put_num(&mut own_ref, 8, ref_type);
+    put_bytes(&mut snapdoc, 4, &own_ref); // mediaReferences
+    put_bytes(&mut snapdoc, 5, &playback);
+    put_num(&mut snapdoc, 8, 2); // mediaListIdCounter
+    put_bytes(&mut snapdoc, 13, &[]); // attachments: none
+    if let Ok(now) = u64::try_from(now_ms)
+        && now > 0
+    {
+        let mut timing = Vec::new();
+        put_num(&mut timing, 4, now); // sendStartTimestampMs
+        put_bytes(&mut snapdoc, 17, &timing);
+    }
+    let mut provenance = Vec::new();
+    put_num(&mut provenance, 1, 7); // sourceSystem = SNAPCHAT_WEB_APP
+    put_bytes(&mut snapdoc, 22, &provenance);
     snapdoc
 }
 
-/// Builds `CreateContentMessageRequest` for sending a Snap, Chat Media, or Voice Note.
+/// The message's file in the envelope, `{3: Bolt object, 8: type}`. A second one would say its
+/// place (6: 1).
+fn media_reference(content_object: &[u8], media_type: u64) -> Vec<u8> {
+    let mut media_ref = Vec::new();
+    put_bytes(&mut media_ref, 3, content_object);
+    put_num(&mut media_ref, 8, media_type);
+    media_ref
+}
+
+/// `Note.audio.note`: an older metadata message than the SnapDoc's, with other numbers (the
+/// length is field 13 here, 15 there).
+fn encode_voice_note(key: &[u8; 32], iv: &[u8; 16], duration_ms: u64) -> Vec<u8> {
+    let mut meta = Vec::new();
+    put_num(&mut meta, 2, 4); // type: AUDIO
+    put_bytes(&mut meta, 4, &base64_key(key, iv));
+    put_num(&mut meta, 8, 1); // hasSound
+    let mut display = Vec::new();
+    put_num(&mut display, 3, duration_ms / 1000); // durationSeconds
+    put_bytes(&mut meta, 12, &display);
+    put_num(&mut meta, 13, duration_ms);
+    let mut audio = Vec::new();
+    put_bytes(&mut audio, 1, &meta);
+    let mut note = Vec::new();
+    put_bytes(&mut note, 1, &audio);
+    note
+}
+
+/// Builds `CreateContentMessageRequest` for sending a Snap, Chat Media, or Voice Note. Only a Snap
+/// is encrypted for `recipients`: Snapchat Web sends a chat's photo in clear, and doesn't send
+/// voice notes nor stickers, so how those would be encrypted wasn't seen.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn media_message_request(
     sender: &str,
@@ -184,6 +219,7 @@ pub(crate) fn media_message_request(
     kind: MediaKind,
     resolution: u64,
     attempt: [u8; 16],
+    recipients: Option<&dyn Seal>,
 ) -> WireResult<Vec<u8>> {
     if resolution == 0 {
         return Err("empty Snapchat send request ID");
@@ -195,22 +231,22 @@ pub(crate) fn media_message_request(
     {
         put_num(&mut room, 2, v);
     }
-    let mut fidelius = Vec::new();
-    put_bytes(&mut fidelius, 3, &[]);
-    let mut destination = Vec::new();
-    put_bytes(&mut destination, 1, &room);
-    put_bytes(&mut destination, 99, &fidelius);
+    // Snapchat Web says nothing of encryption for a chat's photo, which it sends in clear.
+    let plain = matches!(kind, MediaKind::ChatMedia { .. });
 
-    let (content_type, save_policy, has_audio, ref_media_type, contents, feed_display_info) = match kind {
+    let now_ms = crate::inbox::now_ms();
+    // `reference`: the picture's, video's or sound's own entry in the envelope's media list.
+    let (content_type, save_policy, snap_sound, reference, contents, feed_display_info) = match kind {
         MediaKind::Snap { is_video, has_audio, duration_secs, duration_ms, width, height } => {
-            let mt = if is_video { if has_audio { 1 } else { 2 } } else { 0 };
-            let rmt = if is_video { 2 } else { 1 };
-            let timer = if is_video {
-                if duration_secs == 0 { Some(0) } else { None }
-            } else {
-                Some(duration_secs)
+            let has_audio = is_video && has_audio;
+            let timer = if is_video && duration_secs > 0 { None } else { Some(duration_secs) };
+            let doc = Doc { is_video, has_sound: has_audio, width, height, duration_ms, timer_secs: timer };
+            let snapdoc = encode_snapdoc(&doc, key, iv, now_ms);
+            let ref_type = match (is_video, has_audio) {
+                (false, _) => REF_IMAGE,
+                (true, true) => REF_VIDEO,
+                (true, false) => REF_VIDEO_NO_AUDIO,
             };
-            let snapdoc = encode_snapdoc(mt, rmt, content_object, key, iv, width, height, duration_ms, has_audio, timer);
             let mut contents = Vec::new();
             put_bytes(&mut contents, 11, &snapdoc); // Contents.snapDoc
             let mut snap_disp = Vec::new();
@@ -219,27 +255,22 @@ pub(crate) fn media_message_request(
             }
             let mut fdi = Vec::new();
             put_bytes(&mut fdi, 1, &snap_disp); // FeedDisplayInfo.snapDisplayInfo
-            (0u64, 3u64, has_audio, rmt, contents, Some(fdi))
+            (0u64, 3u64, has_audio, Some(media_reference(content_object, ref_type)), contents, Some(fdi))
         }
         MediaKind::ChatMedia { is_video, width, height, duration_ms } => {
-            let mt = if is_video { 1 } else { 0 };
-            let rmt = if is_video { 2 } else { 1 };
-            let snapdoc = encode_snapdoc(mt, rmt, content_object, key, iv, width, height, duration_ms, is_video, None);
+            let doc = Doc { is_video, has_sound: is_video, width, height, duration_ms, timer_secs: None };
+            let snapdoc = encode_snapdoc(&doc, key, iv, now_ms);
+            let ref_type = if is_video { REF_VIDEO } else { REF_IMAGE };
             let mut ext_media = Vec::new();
-            put_bytes(&mut ext_media, 1, &snapdoc); // ExternalMedia.snapdoc (repeated)
+            put_bytes(&mut ext_media, 3, &snapdoc); // ExternalMedia.snapdoc (repeated)
             let mut contents = Vec::new();
             put_bytes(&mut contents, 3, &ext_media); // Contents.externalMedia
-            (2u64, 2u64, is_video, rmt, contents, None)
+            (2u64, 2u64, false, Some(media_reference(content_object, ref_type)), contents, None)
         }
         MediaKind::VoiceNote { duration_ms } => {
-            let meta = encode_media_metadata(4, key, iv, 0, 0, duration_ms, true, 1);
-            let mut audio_note = Vec::new();
-            put_bytes(&mut audio_note, 1, &meta); // AudioNote.note
-            let mut note = Vec::new();
-            put_bytes(&mut note, 1, &audio_note); // Note.audio
             let mut contents = Vec::new();
-            put_bytes(&mut contents, 6, &note); // Contents.note
-            (4u64, 2u64, true, 3u64, contents, None)
+            put_bytes(&mut contents, 6, &encode_voice_note(key, iv, duration_ms)); // Contents.note
+            (4u64, 2u64, false, Some(media_reference(content_object, REF_AUDIO)), contents, None)
         }
         MediaKind::Sticker { width, height } => {
             let mut random = [0u8; 28];
@@ -270,43 +301,47 @@ pub(crate) fn media_message_request(
             put_bytes(&mut sticker, 2, &inner);
             let mut contents = Vec::new();
             put_bytes(&mut contents, 14, &sticker);
-            (5u64, 2u64, false, 1u64, contents, None)
+            // A sticker's picture is only referenced inside it.
+            (5u64, 2u64, false, None, contents, None)
         }
     };
 
-    // ContentEnvelope.mediaReferenceLists (field 5)
-    let mut media_ref = Vec::new();
-    put_bytes(&mut media_ref, 3, content_object);
-    put_num(&mut media_ref, 6, 1); // mediaListId = 1
-    put_num(&mut media_ref, 8, ref_media_type);
-    let mut ref_list = Vec::new();
-    put_bytes(&mut ref_list, 1, &media_ref);
-
-    let mut none = Vec::new();
-    put_bytes(&mut none, 1, &[]);
-
+    let Sealed { encryption, keys, contents } = match recipients.filter(|_| matches!(kind, MediaKind::Snap { .. })) {
+        Some(r) => r.seal(&contents)?,
+        None => Sealed::clear(contents),
+    };
+    let mut destination = Vec::new();
+    put_bytes(&mut destination, 1, &room);
+    if !plain {
+        put_bytes(&mut destination, 99, &keys);
+    }
     let mut envelope = Vec::new();
     if content_type > 0 {
         put_num(&mut envelope, 2, content_type);
     }
-    put_bytes(&mut envelope, 3, &none);
+    if !plain {
+        put_bytes(&mut envelope, 3, &encryption);
+    }
     put_bytes(&mut envelope, 4, &contents);
-    // A sticker's picture is only referenced inside it.
-    let sticker = matches!(kind, MediaKind::Sticker { .. });
-    if !sticker {
-        put_bytes(&mut envelope, 5, &ref_list);
+    if let Some(reference) = reference {
+        let mut ref_list = Vec::new();
+        put_bytes(&mut ref_list, 1, &reference);
+        put_bytes(&mut envelope, 5, &ref_list); // mediaReferenceLists
     }
-    if sticker {
-        put_bytes(&mut envelope, 6, &[]);
-    }
-    if has_audio {
-        let mut display = Vec::new();
+    // Empty but for a Snap with sound.
+    let mut display = Vec::new();
+    if snap_sound {
         put_num(&mut display, 1, 1);
-        put_bytes(&mut envelope, 6, &display);
     }
+    put_bytes(&mut envelope, 6, &display);
     put_num(&mut envelope, 7, save_policy);
     if let Some(fdi) = feed_display_info {
         put_bytes(&mut envelope, 9, &fdi);
+    }
+    if matches!(kind, MediaKind::VoiceNote { .. }) {
+        let mut transcription = Vec::new();
+        put_num(&mut transcription, 1, 1);
+        put_bytes(&mut envelope, 11, &transcription); // may be written down by Snapchat, as every voice note
     }
 
     let mut attempt_id = Vec::new();
@@ -327,17 +362,115 @@ pub(crate) fn media_message_request(
 mod tests {
     use super::*;
 
-    /// The timer Mosaik sends (∞, seconds, a video played once) reads back from the Snap.
+    const ME: &str = "aabbccdd-0000-4000-8000-000000000001";
+    const ROOM: &str = "11557799-abcd-43ff-a4ab-010203040506";
+    const KEY: [u8; 32] = [7; 32];
+    const IV: [u8; 16] = [9; 16];
+
+    /// The envelope of a request, with its contents.
+    fn sent(kind: MediaKind) -> (Vec<u8>, Vec<u8>) {
+        let mut object = Vec::new();
+        put_bytes(&mut object, 2, b"abcdefghijklmnopqrstu");
+        let mut wrapped = Vec::new();
+        put_bytes(&mut wrapped, 2, &object);
+        let raw = media_message_request(ME, ROOM, 4, &wrapped, &KEY, &IV, kind, 11, [1; 16], None).unwrap();
+        let (_, body) = super::super::wire::frame(&mut raw.as_slice()).unwrap();
+        let envelope = bytes(body, 4).unwrap().unwrap().to_vec();
+        let contents = bytes(&envelope, 4).unwrap().unwrap().to_vec();
+        (envelope, contents)
+    }
+
+    fn at<'a>(mut data: &'a [u8], path: &[u32]) -> Option<&'a [u8]> {
+        for tag in path {
+            data = bytes(data, *tag).unwrap()?;
+        }
+        Some(data)
+    }
+
+    fn num(data: &[u8], path: &[u32], tag: u32) -> Option<u64> {
+        match super::super::wire::only(at(data, path)?, tag).unwrap() {
+            Some(Value::Varint(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    fn read(envelope: &[u8]) -> super::super::wire::ChatBody {
+        super::super::chat_text::decode_envelope(envelope).unwrap().unwrap()
+    }
+
+    /// The timer Mosaik sends (∞, seconds, a video played once) is where Snapchat reads it, and
+    /// reads back from the Snap.
     #[test]
-    fn snap_timer_reads_back() {
-        let (key, iv) = ([7u8; 32], [9u8; 16]);
-        for (timer, read) in [(Some(0), Some(0)), (Some(5), Some(5)), (Some(30), Some(10)), (None, None)] {
-            let doc = encode_snapdoc(0, 1, b"content-object", &key, &iv, 0, 0, 0, false, timer);
-            let mut contents = Vec::new();
-            put_bytes(&mut contents, 11, &doc);
-            assert_eq!(super::super::chat_text::snap_timer(&contents), read, "{timer:?}");
+    fn a_snaps_timer_is_written_as_snapchat_web_does() {
+        let snap = |is_video, has_audio, duration_secs| MediaKind::Snap { is_video, has_audio, duration_secs, duration_ms: 0, width: 720, height: 1280 };
+        let traits: &[u32] = &[11, 5, 2];
+        for (kind, field, timer) in [
+            (snap(false, false, 0), 6, Some(0)),
+            (snap(false, false, 5), 8, Some(5)),
+            (snap(false, false, 30), 8, Some(10)),
+            (snap(true, true, 0), 6, Some(0)),
+            (snap(true, true, 5), 7, None),
+        ] {
+            let (_, contents) = sent(kind);
+            for tag in [1, 2, 3, 4, 6, 7, 8] {
+                let there = super::super::wire::only(at(&contents, traits).unwrap(), tag).unwrap().is_some();
+                assert_eq!(there, tag == field, "field {tag}, {timer:?}");
+            }
+            assert_eq!(super::super::chat_text::snap_timer(&contents), timer);
         }
         assert_eq!(super::super::chat_text::snap_timer(b""), None);
+    }
+
+    /// The types and marks of the Snaps Snapchat gives back: a video is of type 1 with or without
+    /// sound, its reference 3 or 9, a picture's 2.
+    #[test]
+    fn a_snaps_media_types_are_snapchats() {
+        for (is_video, has_audio, meta, own, listed) in [(false, false, None, 2, 2), (true, true, Some(1), 3, 3), (true, false, Some(1), 3, 9)] {
+            let (envelope, contents) = sent(MediaKind::Snap { is_video, has_audio, duration_secs: 0, duration_ms: 0, width: 1, height: 1 });
+            assert_eq!(num(&contents, &[11, 5, 1, 1], 2), meta);
+            assert_eq!(num(&contents, &[11, 4], 8), Some(own));
+            assert_eq!(num(&envelope, &[5, 1], 8), Some(listed));
+            let sound = has_audio.then_some(1);
+            assert_eq!((num(&envelope, &[6], 1), num(&envelope, &[9, 1], 1), num(&contents, &[11, 5, 2], 5)), (sound, sound, sound));
+            assert_eq!(num(&envelope, &[], 7), Some(3));
+            assert_eq!((num(&contents, &[11, 22], 1), num(&contents, &[11], 8)), (Some(7), Some(2)));
+            let super::super::wire::ChatBody::Snap { is_video: v, has_audio: a, viewable: true, .. } = read(&envelope) else { panic!() };
+            assert_eq!((v, a), (is_video, has_audio));
+        }
+    }
+
+    /// A chat's photo or video is in `ExternalMedia` field 3 (it was sent in 1, which nothing reads).
+    #[test]
+    fn a_chat_photo_is_where_snapchat_reads_it() {
+        for (is_video, listed) in [(false, 2), (true, 3)] {
+            let (envelope, contents) = sent(MediaKind::ChatMedia { is_video, width: 720, height: 1280, duration_ms: 0 });
+            assert!(at(&contents, &[3, 1]).is_none());
+            assert_eq!(at(&contents, &[3, 3, 5, 1, 1, 19, 1]), Some(&KEY[..]));
+            // Paired by place, as captured: `18: {}` in the media, no place in its reference, and
+            // the file only in the envelope. Nothing said of encryption.
+            assert_eq!(at(&contents, &[3, 3, 5, 1, 1, 18]), Some(&[][..]));
+            assert_eq!((at(&contents, &[3, 3, 4, 3]), num(&contents, &[3, 3, 4], 6), at(&contents, &[3, 3, 13])), (None, Some(1), Some(&[][..])));
+            assert_eq!((num(&envelope, &[5, 1], 6), at(&envelope, &[5, 1, 3]).is_some(), at(&envelope, &[3])), (None, true, None));
+            assert_eq!(at(&contents, &[3, 3, 5, 2, 7]), Some(&[][..]));
+            assert_eq!(num(&envelope, &[5, 1], 8), Some(listed));
+            assert_eq!((num(&envelope, &[], 2), num(&envelope, &[], 7), at(&envelope, &[6])), (Some(2), Some(2), Some(&[][..])));
+            let super::super::wire::ChatBody::Media { is_video: v, width: 720, height: 1280, .. } = read(&envelope) else { panic!() };
+            assert_eq!(v, is_video);
+        }
+    }
+
+    /// A voice note's metadata has its own numbers: sound 8, length 12 (seconds) and 13 (ms).
+    #[test]
+    fn a_voice_note_carries_its_length_where_snapchat_reads_it() {
+        let (envelope, contents) = sent(MediaKind::VoiceNote { duration_ms: 3458 });
+        let note: &[u32] = &[6, 1, 1];
+        assert_eq!((num(&contents, note, 2), num(&contents, note, 8), num(&contents, note, 13)), (Some(4), Some(1), Some(3458)));
+        assert_eq!(num(&contents, &[6, 1, 1, 12], 3), Some(3));
+        assert_eq!(num(&contents, note, 15), None);
+        assert_eq!((num(&envelope, &[5, 1], 8), num(&envelope, &[5, 1], 6)), (Some(5), None));
+        assert_eq!((num(&envelope, &[], 7), at(&envelope, &[6]), num(&envelope, &[11], 1)), (Some(2), Some(&[][..]), Some(1)));
+        let super::super::wire::ChatBody::VoiceNote { duration_ms, key, .. } = read(&envelope) else { panic!() };
+        assert_eq!((duration_ms, key), (3458, KEY.to_vec()));
     }
 
     #[test]

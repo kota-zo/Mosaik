@@ -2,13 +2,13 @@
 // unwatched first), each snap's photo or video (downloaded and decrypted when shown), and
 // "watched" told to Snapchat only when a snap is shown, unless ghost mode or the seen
 // receipts setting say not to. Behind `snap::stories_enabled()` (off until tested live).
-// Posting a story from Mosaik is not there ("post_story": false). Snapchat Web posts through
-// StoryManagementGatewayService/PostContent to one destination only, "My Story", whose audience
-// is the account's story setting (the request can only narrow it to "friends" or the account's
-// own custom list, never name people). A private story is a custom story group made with
-// GroupManagementService/CreateCustomStoryGroup, which the web client never calls, and the web
-// client has no way to delete a story snap. So a story for exactly one chosen friend, deleted
-// right after, cannot be done the way Snapchat Web does things; nothing was posted.
+// Posting a story from Mosaik is not there ("post_story": false). Snapchat Web's camera posts
+// to one destination only, "My Story", with the same request as a Snap (docs/dev/
+// snapchat-duplex.md, "Posting a story"), whose audience is the account's story setting (the
+// request can only narrow it to "friends" or the account's own custom list, never name people).
+// A private story is a custom story group made with GroupManagementService/CreateCustomStoryGroup,
+// which the web client never calls, and the web client has no way to delete a story snap. So a
+// story for exactly one chosen friend, deleted right after, cannot be done the way Snapchat Web does things; nothing was posted.
 
 use rusqlite::params;
 use serde_json::{Value, json};

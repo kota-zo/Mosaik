@@ -73,8 +73,8 @@ pub(crate) fn tier_of(key: &str) -> Option<Tier> {
 /// Whether a setting means something in a chat of this network.
 pub(crate) fn applies(key: &str, network: &str) -> bool {
     match key {
-        // Discord tells no one what is read; SMS has no receipts nor typing.
-        "ghost_read" => !matches!(network, "sms" | "discord"),
+        // Discord and Slack tell no one what is read; SMS has no receipts nor typing.
+        "ghost_read" => !matches!(network, "sms" | "discord" | "slack"),
         "ghost_typing" | "keep_deleted" => network != "sms",
         "ghost_view_once" => matches!(network, "snapchat" | "whatsapp" | "telegram" | "signal" | "instagram"),
         "snap_save" => network == "snapchat",
@@ -305,6 +305,9 @@ pub(crate) fn unsaved_key(event_id: &str) -> String {
 /// Where the keeper was in the whole inbox when the app's save in chat was turned on
 /// (`{seq, ts}`): where a chat it first sees afterwards starts.
 const APP_SINCE: &str = "snap_auto_save.since";
+
+/// Held while a chat's keeper state is read, compared and written.
+static STORING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Marks the messages of a chat's list that changed in place and wait for a change (a Snap
 /// not opened yet, a message still encrypted or still being sent): looked at at the next step
@@ -618,9 +621,14 @@ impl Engine {
         snap_save_options(&self.inbox.setting("snap_auto_save").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({})))
     }
 
-    /// Whether `key` is on in this chat: its own choice, else the app's, and never without the plan.
+    /// Whether `key` is on in this chat: its own choice, else the app's, and never without the
+    /// plan. Saving in Snapchat chats writes to Snapchat, where the others see it: turned off for
+    /// the app, no chat does it (a chat can only leave it out).
     pub(crate) fn chat_on(&self, room_id: &str, key: &str) -> bool {
         let Some(tier) = tier_of(key) else { return false };
+        if key == "snap_save" && !self.app_setting(key) {
+            return false;
+        }
         resolve(tier, crate::premium::plus(&self.dir), crate::premium::premium(&self.dir), self.inbox.chat_choice(room_id, key), self.app_setting(key))
     }
 
@@ -649,7 +657,10 @@ impl Engine {
 
     /// Starts the keeper over a chat's whole history (a keeping setting was turned on there).
     fn keeper_restart(&self, room_id: &str) {
-        let state = json!({ "v": STATE_V, "seq": 0, "floor": null, "started": now_ms(), "from": "chat" });
+        let _one = STORING.lock().unwrap_or_else(|e| e.into_inner());
+        // Never the same start twice, even turned off and on within a millisecond.
+        let last = self.keeper_state(room_id).and_then(|s| s["started"].as_i64()).unwrap_or(0);
+        let state = json!({ "v": STATE_V, "seq": 0, "floor": null, "started": now_ms().max(last + 1), "from": "chat" });
         self.inbox.set_setting(&keeper_key(room_id), &state.to_string());
         log::info!("chat keeper {}: going over the whole history", short(room_id));
         wake();
@@ -841,6 +852,8 @@ impl Engine {
     }
 
     fn keeper_store(&self, room: &str, st: &Value, tell: bool) {
+        // Compared and written as one step (`keeper_restart` may run on another thread).
+        let one = STORING.lock().unwrap_or_else(|e| e.into_inner());
         // Started over meanwhile (keeping turned on again in the chat while a step ran): the
         // new start stays, this step's place is dropped.
         if self.keeper_state(room).is_some_and(|cur| cur["started"] != st["started"]) {
@@ -848,6 +861,7 @@ impl Engine {
             return;
         }
         self.inbox.set_setting(&keeper_key(room), &st.to_string());
+        drop(one);
         if tell {
             self.inbox.emit("chat_keeper", room, "", "", None);
         }
@@ -915,7 +929,7 @@ impl Engine {
     /// One page of the chat's older messages from Snapchat, before the walk.
     fn keeper_back(&self, room: &str, portal: &str, st: &mut Value) -> Walk {
         let pages = st["back"].as_i64().unwrap_or(0);
-        let oldest = || crate::older::oldest_here(&self.inbox, room).and_then(|(id, _, _)| id.parse::<i64>().ok()).unwrap_or(0);
+        let oldest = || crate::older::oldest_here(&self.inbox, room).and_then(|(id, _, _)| crate::snap::message_id(&id)).unwrap_or(0);
         let before = oldest();
         if pages >= BACK_PAGES || before <= 1 {
             st["back"] = json!("done");
@@ -1079,9 +1093,12 @@ impl Engine {
                 SaveStep::Encrypted => return One::Later("encrypted", reached),
                 SaveStep::Unopened => return One::Later("unopened", reached),
                 SaveStep::Save => {
-                    let numeric = self.inbox.remote_of(event_id).is_some_and(|(_, r, _)| r.parse::<i64>().is_ok_and(|n| n > 0));
+                    let remote = self.inbox.remote_of(event_id).map(|r| r.1).unwrap_or_default();
+                    let numeric = remote.parse::<i64>().is_ok_and(|n| n > 0);
                     if self.inbox.setting(&unsaved_key(event_id)).is_some() {
                         // Taken out of the saves by the user: left so.
+                    } else if remote.contains('#') {
+                        // Another photo of a message saved whole with its first one.
                     } else if !numeric {
                         // Still being sent: no Snapchat ID yet.
                         return if mine { One::Later("pending", reached) } else { One::Local };
@@ -1418,6 +1435,9 @@ impl Engine {
         let was = self.chat_on(&room_id, &key);
         if value == Some(true) && !self.plan_allows(tier) {
             return Err(EngineError::msg("premium feature"));
+        }
+        if value == Some(true) && key == "snap_save" && !self.app_setting(&key) {
+            return Err(EngineError::msg("Turn on saving in chat in Mosaik's Snapchat settings first."));
         }
         self.set_choice(&room_id, &key, value)?;
         let now_on = self.chat_on(&room_id, &key);
@@ -1810,6 +1830,11 @@ mod tests {
             .add_message("snapchat", NewMessage { room: &room, remote_id: "7", remote_sender: "bob", mine: false, ts: 1000, content: json!({ "msgtype": "m.text", "body": "x", "com.omnichat.snap": {} }), status: "", live: true })
             .unwrap();
         e.set_chat_setting(room.clone(), "keep_media".into(), "on".into()).unwrap();
+        // Off for the app: no chat saves, whatever its own choice says.
+        assert!(e.set_chat_setting(room.clone(), "snap_save".into(), "on".into()).is_err());
+        e.set_choice(&room, "snap_save", Some(true)).unwrap();
+        assert!(!e.chat_on(&room, "snap_save") && !e.keeper_tasks(&room).1);
+        e.set_snap_auto_save(json!({ "on": true }).to_string()).unwrap();
         e.set_chat_setting(room.clone(), "snap_save".into(), "on".into()).unwrap();
         assert!(e.keeper_tick().is_none());
         let k = e.keeper_state(&room).unwrap();

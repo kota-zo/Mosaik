@@ -131,7 +131,7 @@ impl<'a> R<'a> {
             0 => V::Varint(self.varint()?),
             1 => V::Fixed64(u64::from_le_bytes(self.take(8)?.try_into().unwrap())),
             2 => {
-                let n = self.varint()? as usize;
+                let n = usize::try_from(self.varint()?).map_err(|_| PbError("truncated field"))?;
                 V::Bytes(self.take(n)?)
             }
             5 => V::Fixed32(u32::from_le_bytes(self.take(4)?.try_into().unwrap())),

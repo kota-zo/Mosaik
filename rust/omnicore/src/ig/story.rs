@@ -99,6 +99,8 @@ pub(crate) struct StoryMusic {
     pub start_ms: i64,
     pub clip_ms: i64,
     pub session: String,
+    /// Instagram marks the song explicit: its sticker says so as the app's does.
+    pub explicit: bool,
 }
 
 impl StoryMusic {
@@ -116,6 +118,7 @@ impl StoryMusic {
             start_ms: num("start_ms").unwrap_or(0).max(0),
             clip_ms: num("clip_ms").filter(|n| *n > 0).unwrap_or(CLIP_MS).clamp(5_000, 60_000),
             session: s(v, "session"),
+            explicit: v.get("explicit").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 }
@@ -166,7 +169,7 @@ pub(crate) fn story_fields(mentions: &[StoryMention], music: Option<&StoryMusic>
             "audio_asset_id": m.asset_id, "audio_cluster_id": m.cluster_id, "song_name": m.title, "artist_name": m.artist,
             "audio_asset_start_time_in_ms": m.start_ms, "derived_content_start_time_in_ms": 0, "overlap_duration_in_ms": m.clip_ms,
             "product": "story_camera_music_overlay_post_capture", "alacorn_session_id": m.session, "browse_session_id": browse_session(),
-            "hide_lyrics": true, "is_explicit": false,
+            "hide_lyrics": true, "is_explicit": m.explicit,
         });
         out.push(("story_music_stickers".into(), json!([sticker.clone()]).to_string()));
         out.push((
@@ -303,5 +306,11 @@ mod tests {
         assert_eq!(taps.as_array().unwrap().len(), 2);
         assert_eq!(get("audience"), "besties");
         assert!(StoryMusic::from_json(&json!({ "title": "x" })).is_none());
+        assert_eq!(sticker[0]["is_explicit"], false);
+        // A song Instagram marks explicit keeps its mark on the sticker.
+        let explicit = StoryMusic::from_json(&json!({ "id": "1", "explicit": true })).unwrap();
+        let f = story_fields(&[], Some(&explicit), false);
+        let sticker: Value = serde_json::from_str(&f.iter().find(|(k, _)| k == "story_music_stickers").unwrap().1).unwrap();
+        assert_eq!(sticker[0]["is_explicit"], true);
     }
 }

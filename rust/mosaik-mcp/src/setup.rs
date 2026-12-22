@@ -151,7 +151,7 @@ fn launcher(exe: &Path, data: &Path) -> String {
     // Its settings once more as JSON, read back by an update (never parsed out of shell quoting).
     let conf = json!({ "exe": exe.to_string_lossy(), "data": data.to_string_lossy() });
     format!(
-        "#!/bin/sh\n{MARK}\n# {CONF}{conf}\nexe={}\n[ -x \"$exe\" ] && exec \"$exe\"{dd} \"$@\"\n# The program isn't there any more: npm's copy.\nexec npx -y mosaik-mcp{dd} \"$@\"\n",
+        "#!/bin/sh\n{MARK}\n# {CONF}{conf}\nexe={}\nfor arg do\n  if [ \"$arg\" = --data-dir ]; then\n    [ -x \"$exe\" ] && exec \"$exe\" \"$@\"\n    exec npx -y mosaik-mcp \"$@\"\n  fi\ndone\n[ -x \"$exe\" ] && exec \"$exe\"{dd} \"$@\"\n# The program isn't there any more: npm's copy.\nexec npx -y mosaik-mcp{dd} \"$@\"\n",
         quote(&exe.to_string_lossy())
     )
 }
@@ -177,9 +177,14 @@ pub fn install_command(data: &Path) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.canonicalize().unwrap_or(exe);
     let file = command_file();
-    if file.exists() && !std::fs::read_to_string(&file).is_ok_and(|b| b.contains(MARK)) {
-        return Err(format!("{} is another program: left as it is", file.display()));
-    }
+    let existing_data = match std::fs::read_to_string(&file) {
+        Ok(body) if body.contains(MARK) => launcher_conf(&body).map(|(_, data)| data),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => return Err(format!("{} is another program: left as it is", file.display())),
+    };
+    // Existing desktop entries may rely on this default. A setup for another profile
+    // must update the program without changing the data they already use.
+    let data = existing_data.as_deref().unwrap_or(data);
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     // A new file of its own (never one planted under that name), executable, then put in place.
     let tmp = file.with_extension(format!("{}.{}.tmp", std::process::id(), crate::text::now_ms()));
@@ -243,12 +248,9 @@ pub fn launch_for_app(data: &Path, tools: &str) -> (String, Vec<String>) {
     }
     let file = command_file();
     if std::fs::read_to_string(&file).is_ok_and(|b| b.contains(MARK)) {
-        // The launcher already names its data folder: not given twice.
-        let mut rest: Vec<String> = args.into_iter().skip(2).collect();
-        if let Some(i) = rest.iter().position(|a| a == "--data-dir") {
-            rest.drain(i..(i + 2).min(rest.len()));
-        }
-        return (file.to_string_lossy().into_owned(), rest);
+        // Keep each client's profile explicit; the launcher uses its default only for
+        // calls that do not supply a data folder.
+        return (file.to_string_lossy().into_owned(), args.into_iter().skip(2).collect());
     }
     (cmd, args)
 }
@@ -278,6 +280,41 @@ enum Entry {
     Own,
 }
 
+/// Whether an entry's arguments are only what setup itself writes (the package, --data-dir,
+/// --tools). Any other argument is the user's own: such an entry isn't rewritten by default.
+fn plain_args(e: &Value) -> bool {
+    let Some(args) = e["args"].as_array() else { return e["args"].is_null() };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let Some(a) = a.as_str() else { return false };
+        match a {
+            "-y" | "--yes" | "/c" | "npx" => {}
+            "--data-dir" | "--tools" => {
+                if !it.next().is_some_and(Value::is_string) {
+                    return false;
+                }
+            }
+            a if a == "mosaik-mcp" || a.starts_with("mosaik-mcp@") => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// How an entry starts mosaik-mcp now, to put it back as it was if replacing it fails. A
+/// profile given through MOSAIK_MCP_TOOLS goes back as --tools (a client's command can't set
+/// variables here).
+fn launch_of(e: &Value) -> Option<(String, Vec<String>)> {
+    let cmd = e["command"].as_str()?.to_string();
+    let mut args: Vec<String> = e["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    if !args.iter().any(|a| a == "--tools") {
+        if let Some(t) = e["env"]["MOSAIK_MCP_TOOLS"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+            args.extend(["--tools".to_string(), t.to_string()]);
+        }
+    }
+    Some((cmd, args))
+}
+
 /// The tool profile an entry gives the AI: `--tools` in its arguments, else MOSAIK_MCP_TOOLS.
 fn entry_tools(e: &Value) -> String {
     let args: Vec<&str> = e["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -297,51 +334,54 @@ fn json_entry(file: &Path) -> Entry {
     let Ok(v) = serde_json::from_str::<Value>(&s) else { return Entry::Own };
     match &v["mcpServers"]["mosaik"] {
         Value::Null => Entry::Absent,
-        e if e["command"].is_string() => Entry::Tools(entry_tools(e)),
+        e if e["command"].is_string() && plain_args(e) => Entry::Tools(entry_tools(e)),
         _ => Entry::Own,
     }
 }
 
+/// How an entry already there starts, to put it back if replacing it fails.
+type Launch = Option<(String, Vec<String>)>;
+
 /// Claude Code's entry (user scope). Replaced through its command, which can't put back the
 /// entry's variables: one that has some stays as it is.
-fn claude_entry() -> Entry {
+fn claude_entry() -> (Entry, Launch) {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(home);
     let file = dir.join(".claude.json");
     match json_entry(&file) {
         Entry::Tools(t) => {
             let v: Value = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-            let env = &v["mcpServers"]["mosaik"]["env"];
-            if env.as_object().is_some_and(|o| o.keys().any(|k| k != "MOSAIK_MCP_TOOLS")) { Entry::Own } else { Entry::Tools(t) }
+            let e = &v["mcpServers"]["mosaik"];
+            if e["env"].as_object().is_some_and(|o| o.keys().any(|k| k != "MOSAIK_MCP_TOOLS")) { (Entry::Own, None) } else { (Entry::Tools(t), launch_of(e)) }
         }
-        e => e,
+        e => (e, None),
     }
 }
 
 /// Codex's entry, as `codex mcp get mosaik --json` gives it.
-fn codex_entry(codex: &Path) -> Entry {
+fn codex_entry(codex: &Path) -> (Entry, Launch) {
     let dir = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"));
     match std::fs::read_to_string(dir.join("config.toml")) {
-        Ok(s) if !s.contains("mosaik") => return Entry::Absent,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Entry::Absent,
+        Ok(s) if !s.contains("mosaik") => return (Entry::Absent, None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Entry::Absent, None),
         _ => {}
     }
-    let Ok(o) = std::process::Command::new(codex).args(["mcp", "get", "mosaik", "--json"]).stdin(std::process::Stdio::null()).output() else { return Entry::Own };
+    let Ok(o) = std::process::Command::new(codex).args(["mcp", "get", "mosaik", "--json"]).stdin(std::process::Stdio::null()).output() else { return (Entry::Own, None) };
     if !o.status.success() {
         // Another line of the file names mosaik (a project's folder): no such server.
-        return if String::from_utf8_lossy(&o.stderr).contains("No MCP server named") { Entry::Absent } else { Entry::Own };
+        return (if String::from_utf8_lossy(&o.stderr).contains("No MCP server named") { Entry::Absent } else { Entry::Own }, None);
     }
     codex_json(&String::from_utf8_lossy(&o.stdout))
 }
 
-fn codex_json(s: &str) -> Entry {
-    let Some(v) = s.find('{').and_then(|i| serde_json::from_str::<Value>(&s[i..]).ok()) else { return Entry::Own };
+fn codex_json(s: &str) -> (Entry, Launch) {
+    let Some(v) = s.find('{').and_then(|i| serde_json::from_str::<Value>(&s[i..]).ok()) else { return (Entry::Own, None) };
     let t = &v["transport"];
     let empty = |x: &Value| x.is_null() || x.as_array().is_some_and(Vec::is_empty) || x.as_object().is_some_and(|o| o.keys().all(|k| k == "MOSAIK_MCP_TOOLS"));
     // Settings `codex mcp add` can't put back (its variables, its own lists of tools, switched off).
-    if t["command"].is_null() || v["enabled"] == false || !["env", "env_vars", "cwd"].iter().all(|k| empty(&t[*k])) || !["enabled_tools", "disabled_tools"].iter().all(|k| v[*k].is_null()) {
-        return Entry::Own;
+    if !t["command"].is_string() || !plain_args(t) || v["enabled"] == false || !["env", "env_vars", "cwd"].iter().all(|k| empty(&t[*k])) || !["enabled_tools", "disabled_tools"].iter().all(|k| v[*k].is_null()) {
+        return (Entry::Own, None);
     }
-    Entry::Tools(entry_tools(t))
+    (Entry::Tools(entry_tools(t)), launch_of(t))
 }
 
 /// The tools an entry gets. `chosen`: what the user picked now (the advanced questions,
@@ -412,38 +452,53 @@ pub fn add_to_json(file: &Path, cmd: &str, args: &[String]) -> Result<(), String
 }
 
 /// Adds the "mosaik" server through a client's own command (`claude mcp add …`). An entry
-/// already there is replaced only once the new one is known to be accepted: added under a
-/// temporary name first, so a failure leaves the old one in place.
-fn add_with(client: &Path, remove: &[&str], add: &[&str], cmd: &str, args: &[String]) -> Result<(), String> {
-    let run = |a: &[&str], name: &str| {
+/// already there (`old`, how it starts now) is replaced only once the new one is known to be
+/// accepted: added under a temporary name first. If the last step fails, the old entry is put
+/// back and that is checked; an entry that couldn't be read back is never removed.
+fn add_with(client: &Path, remove: &[&str], add: &[&str], cmd: &str, args: &[String], old: Launch) -> Result<(), String> {
+    let run = |name: &str, cmd: &str, args: &[String]| {
         let mut c = std::process::Command::new(client);
-        c.args(a).arg(name).arg("--").arg(cmd).args(args).stdin(std::process::Stdio::null());
+        c.args(add).arg(name).arg("--").arg(cmd).args(args).stdin(std::process::Stdio::null());
         c.output()
     };
+    let ok = |o: &std::io::Result<std::process::Output>| o.as_ref().is_ok_and(|o| o.status.success());
     let rm = |name: &str| std::process::Command::new(client).args(remove).arg(name).stdin(std::process::Stdio::null()).output();
-    let err = |o: &std::process::Output| {
-        let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
-        if e.is_empty() { String::from_utf8_lossy(&o.stdout).trim().to_string() } else { e }
-    };
-    match run(add, "mosaik") {
-        Ok(o) if o.status.success() => Ok(()),
+    let err = |o: &std::io::Result<std::process::Output>| match o {
         Ok(o) => {
-            let first = err(&o);
-            // Probably there already: try the new entry aside, then swap.
-            match run(add, "mosaik-new") {
-                Ok(o2) if o2.status.success() => {
-                    let _ = rm("mosaik-new");
-                    let _ = rm("mosaik");
-                    match run(add, "mosaik") {
-                        Ok(o3) if o3.status.success() => Ok(()),
-                        Ok(o3) => Err(err(&o3)),
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-                _ => Err(first),
-            }
+            let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            if e.is_empty() { String::from_utf8_lossy(&o.stdout).trim().to_string() } else { e }
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => e.to_string(),
+    };
+    let first = run("mosaik", cmd, args);
+    if ok(&first) {
+        return Ok(());
+    }
+    // Probably there already. Without a way to put the old entry back, it stays.
+    let Some((old_cmd, old_args)) = old else { return Err(err(&first)) };
+    // The new entry aside first (a leftover of an earlier run is ours: gone first).
+    let _ = rm("mosaik-new");
+    let aside = run("mosaik-new", cmd, args);
+    if !ok(&aside) {
+        return Err(err(&first));
+    }
+    let gone = rm("mosaik");
+    if !ok(&gone) {
+        let _ = rm("mosaik-new");
+        return Err(err(&gone));
+    }
+    let last = run("mosaik", cmd, args);
+    if ok(&last) {
+        let _ = rm("mosaik-new");
+        return Ok(());
+    }
+    let why = err(&last);
+    if ok(&run("mosaik", &old_cmd, &old_args)) {
+        let _ = rm("mosaik-new");
+        Err(i18n::tf("{} (the previous entry was put back)", &[&why]))
+    } else {
+        // The working new entry stays under its temporary name rather than nothing at all.
+        Err(i18n::tf("{} (the previous entry couldn't be put back: Mosaik is there as \"mosaik-new\")", &[&why]))
     }
 }
 
@@ -577,7 +632,9 @@ pub fn run(data: &Path, auto: bool, profile: &str, login: &dyn Fn(&str, &str) ->
             }
         }
         if voice != "later" {
-            if let Err(e) = crate::voice::Settings::update(data, Some(s.speech_to_text.clone()), Some(s.text_to_speech.clone()), true) {
+            // Gemini was chosen for the answers too; another choice leaves the model set as it is.
+            let ai = (voice == "gemini").then(|| s.ai.clone());
+            if let Err(e) = crate::voice::Settings::update_all(data, Some(s.speech_to_text.clone()), Some(s.text_to_speech.clone()), ai, true) {
                 eprintln!("{}", i18n::tf("  voices not saved: {}", &[&e.to_string()]));
                 failed.push("settings");
             }
@@ -590,6 +647,8 @@ pub fn run(data: &Path, auto: bool, profile: &str, login: &dyn Fn(&str, &str) ->
     println!();
     let (cmd, args) = launch(data, &tools);
     let mut added = vec![];
+    // Entries of the user's own, left as they are: neither added nor failed.
+    let mut kept: Vec<&str> = vec![];
     // Found here, but not chosen: said apart from "none found" and "failed".
     let mut declined = vec![];
     // Claude Code and Codex on Windows start npx through cmd too (it is a .cmd file).
@@ -606,8 +665,10 @@ pub fn run(data: &Path, auto: bool, profile: &str, login: &dyn Fn(&str, &str) ->
     };
     if let Some(claude) = on_path("claude") {
         if auto || yes(&i18n::tf("Add it to {}?", &["Claude Code"]), true) {
-            match decide("Claude Code", &claude_entry()).map(|t| for_cli(&t)).map(|(c, a)| add_with(&claude, &["mcp", "remove", "-s", "user"], &["mcp", "add", "-s", "user"], &c, &a)) {
-                None | Some(Ok(())) => added.push("Claude Code"),
+            let (entry, old) = claude_entry();
+            match decide("Claude Code", &entry).map(|t| for_cli(&t)).map(|(c, a)| add_with(&claude, &["mcp", "remove", "-s", "user"], &["mcp", "add", "-s", "user"], &c, &a, old)) {
+                None => kept.push("Claude Code"),
+                Some(Ok(())) => added.push("Claude Code"),
                 Some(Err(e)) => {
                     println!("{}", i18n::tf("  Claude Code: not added ({})", &[&e]));
                     failed.push("Claude Code");
@@ -619,8 +680,10 @@ pub fn run(data: &Path, auto: bool, profile: &str, login: &dyn Fn(&str, &str) ->
     }
     if let Some(codex) = on_path("codex") {
         if auto || yes(&i18n::tf("Add it to {}?", &["Codex"]), true) {
-            match decide("Codex", &codex_entry(&codex)).map(|t| for_cli(&t)).map(|(c, a)| add_with(&codex, &["mcp", "remove"], &["mcp", "add"], &c, &a)) {
-                None | Some(Ok(())) => added.push("Codex"),
+            let (entry, old) = codex_entry(&codex);
+            match decide("Codex", &entry).map(|t| for_cli(&t)).map(|(c, a)| add_with(&codex, &["mcp", "remove"], &["mcp", "add"], &c, &a, old)) {
+                None => kept.push("Codex"),
+                Some(Ok(())) => added.push("Codex"),
                 Some(Err(e)) => {
                     println!("{}", i18n::tf("  Codex: not added ({})", &[&e]));
                     failed.push("Codex");
@@ -636,7 +699,7 @@ pub fn run(data: &Path, auto: bool, profile: &str, login: &dyn Fn(&str, &str) ->
             let broken = std::fs::read_to_string(&file).is_ok_and(|s| !s.trim().is_empty() && serde_json::from_str::<Value>(&s).is_err());
             let t = if broken { Some(tools.clone()) } else { decide(name, &json_entry(&file)) };
             let Some(t) = t else {
-                added.push(name);
+                kept.push(name);
                 continue;
             };
             let (app_cmd, app_args) = launch_for_app(data, &t);
@@ -651,11 +714,14 @@ pub fn run(data: &Path, auto: bool, profile: &str, login: &dyn Fn(&str, &str) ->
             declined.push(name);
         }
     }
-    if added.is_empty() && declined.is_empty() && failed.is_empty() {
+    if !kept.is_empty() {
+        println!("{}", i18n::tf("Kept as they were (settings of your own): {}", &[&kept.join(", ")]));
+    }
+    if added.is_empty() && kept.is_empty() && declined.is_empty() && failed.is_empty() {
         println!("{}", i18n::tf("No AI app found to add it to. Add it by hand:\n  command: {}\n  args: {}", &[&cmd, &args.join(" ")]));
     } else if !added.is_empty() {
         println!("\x1b[32m✓\x1b[0m {}", i18n::tf("Added to {} (restart them to see Mosaik).", &[&added.join(", ")]));
-    } else {
+    } else if kept.is_empty() {
         // None added (declined or failed): how to add it by hand all the same.
         println!("{}", i18n::tf("No AI app found to add it to. Add it by hand:\n  command: {}\n  args: {}", &[&cmd, &args.join(" ")]));
     }
@@ -729,7 +795,8 @@ pub fn run(data: &Path, auto: bool, profile: &str, login: &dyn Fn(&str, &str) ->
     // What is done, what isn't.
     println!("\n\x1b[1m{}\x1b[0m", i18n::t("Summary"));
     let line = |ok: bool, what: String| println!("  {} {what}", if ok { "\x1b[32m✓\x1b[0m" } else { "\x1b[33m•\x1b[0m" });
-    line(!added.is_empty(), if added.is_empty() { i18n::t("no AI app set up (see above how to add it by hand)").to_string() } else { i18n::tf("in {} (restart them)", &[&added.join(", ")]) });
+    let in_apps: Vec<&str> = added.iter().chain(&kept).copied().collect();
+    line(!in_apps.is_empty(), if in_apps.is_empty() { i18n::t("no AI app set up (see above how to add it by hand)").to_string() } else { i18n::tf("in {} (restart them)", &[&in_apps.join(", ")]) });
     line(service, if service { i18n::t("runs in the background, with your computer").to_string() } else { i18n::t("not in the background: runs while an AI app uses it (mosaik-mcp daemon install to change)").to_string() });
     // Every account here, with its name (from the running engine); else those connected now.
     let have = accounts(data);
@@ -744,7 +811,7 @@ pub fn run(data: &Path, auto: bool, profile: &str, login: &dyn Fn(&str, &str) ->
         println!("\n\x1b[1m{}\x1b[0m", i18n::tf("Not quite ready: {} didn't work (see above). mosaik-mcp doctor shows what's left.", &[&failed.join(", ")]));
         return 1;
     }
-    if added.is_empty() {
+    if in_apps.is_empty() {
         println!("\n\x1b[1m{}\x1b[0m", i18n::t("Almost ready: add Mosaik to your AI app (see above), then ask it \"What did I miss today?\"."));
         return 0;
     }
@@ -789,6 +856,7 @@ fn choose_strict(q: &str, options: &[(&str, &str)], default: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     #[test]
     fn a_launcher_reads_back_any_path() {
         let exe = std::path::Path::new("/home/x/Jean d'Arc/.cache/mosaik-mcp/0.1.0-linux-x64/mosaik-mcp");
@@ -799,9 +867,86 @@ mod tests {
         let script = body.replace(&super::quote(&exe.to_string_lossy()), "/bin/echo");
         let out = std::process::Command::new("sh").arg("-c").arg(&script).arg("sh").arg("a b").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("--data-dir {} a b", data.display()));
+        let other = "/home/x/Other profile";
+        let out = std::process::Command::new("sh").arg("-c").arg(&script).args(["sh", "--data-dir", other, "--tools", "read"]).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("--data-dir {other} --tools read"));
     }
 
     use super::*;
+
+    /// A client's `mcp add/remove` (a shell stub): an entry is a file; adding a name already
+    /// there fails; a `fail-<name>-<cmd>` file refuses that add.
+    #[cfg(unix)]
+    #[test]
+    fn cli_entry_never_lost() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mosaik-setup-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let client = dir.join("client");
+        std::fs::write(&client, format!(
+            "#!/bin/sh\nd='{}'\ncase \"$2\" in\nadd) n=$3; [ -e \"$d/$n\" ] && {{ echo exists >&2; exit 1; }}; shift 4; [ -e \"$d/fail-$n-$1\" ] && {{ echo refused >&2; exit 1; }}; echo \"$@\" > \"$d/$n\";;\nremove) rm \"$d/$3\" 2>/dev/null || exit 1;;\nesac\n",
+            state.display()
+        )).unwrap();
+        std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A program another test starts at this moment inherits the file still open for writing,
+        // and the stub can't run until that one has started ("text file busy").
+        for _ in 0..200 {
+            match std::process::Command::new(&client).output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(std::time::Duration::from_millis(10)),
+                r => {
+                    assert!(r.unwrap().status.success());
+                    break;
+                }
+            }
+        }
+        let entry = |n: &str| std::fs::read_to_string(state.join(n)).ok().map(|s| s.trim().to_string());
+        let add = |old: Launch| add_with(&client, &["mcp", "remove"], &["mcp", "add"], "new", &["--tools".into(), "read".into()], old);
+        let old = || Some(("old".to_string(), vec!["-y".to_string(), "mosaik-mcp".to_string()]));
+
+        // Nothing there: added.
+        assert_eq!(add(None), Ok(()));
+        assert_eq!(entry("mosaik").as_deref(), Some("new --tools read"));
+        // There, and the new one accepted: replaced, nothing left aside.
+        std::fs::write(state.join("mosaik"), "old -y mosaik-mcp").unwrap();
+        assert_eq!(add(old()), Ok(()));
+        assert_eq!(entry("mosaik").as_deref(), Some("new --tools read"));
+        assert_eq!(entry("mosaik-new"), None);
+        // The last add refused: the old entry is put back.
+        std::fs::write(state.join("mosaik"), "old -y mosaik-mcp").unwrap();
+        std::fs::write(state.join("fail-mosaik-new"), "").unwrap();
+        assert!(add(old()).is_err());
+        assert_eq!(entry("mosaik").as_deref(), Some("old -y mosaik-mcp"));
+        assert_eq!(entry("mosaik-new"), None);
+        // And when even that fails, the new one stays aside: never no entry at all.
+        std::fs::write(state.join("fail-mosaik-old"), "").unwrap();
+        assert!(add(old()).is_err());
+        assert_eq!(entry("mosaik"), None);
+        assert_eq!(entry("mosaik-new").as_deref(), Some("new --tools read"));
+        // An entry that can't be read back is never removed.
+        let _ = std::fs::remove_file(state.join("mosaik-new"));
+        std::fs::write(state.join("mosaik"), "mine").unwrap();
+        assert!(add(None).is_err());
+        assert_eq!(entry("mosaik").as_deref(), Some("mine"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn own_arguments_are_kept() {
+        let e = |args: &str| json_like(&format!(r#"{{"command":"npx","args":{args}}}"#));
+        fn json_like(s: &str) -> bool {
+            plain_args(&serde_json::from_str::<Value>(s).unwrap())
+        }
+        assert!(e(r#"["-y","mosaik-mcp","--data-dir","/d","--tools","read"]"#));
+        assert!(e(r#"["/c","npx","-y","mosaik-mcp@1.2.0"]"#));
+        assert!(!e(r#"["-y","mosaik-mcp","--no-limits"]"#), "an argument of the user's own");
+        assert!(!e(r#"["-y","mosaik-mcp","--tools"]"#));
+        // The env profile goes back as --tools.
+        let v: Value = serde_json::from_str(r#"{"command":"npx","args":["-y","mosaik-mcp"],"env":{"MOSAIK_MCP_TOOLS":"read"}}"#).unwrap();
+        assert_eq!(launch_of(&v), Some(("npx".into(), vec!["-y".into(), "mosaik-mcp".into(), "--tools".into(), "read".into()])));
+    }
 
     #[test]
     fn json_config_kept() {
@@ -871,8 +1016,9 @@ mod tests {
 
         let codex = |t: &str, x: &str| codex_json(&format!(r#"WARNING x
 {{"enabled":true,"transport":{{"type":"stdio","command":"npx","args":["-y","mosaik-mcp"{t}],"env":null,"env_vars":[],"cwd":null}},"enabled_tools":{x},"disabled_tools":null}}"#));
-        assert_eq!(codex(r#","--tools","read""#, "null"), Entry::Tools("read".into()));
-        assert_eq!(codex("", "null"), Entry::Tools("full".into()));
-        assert_eq!(codex("", r#"["list_chats"]"#), Entry::Own);
+        assert_eq!(codex(r#","--tools","read""#, "null").0, Entry::Tools("read".into()));
+        assert_eq!(codex("", "null").0, Entry::Tools("full".into()));
+        assert_eq!(codex("", r#"["list_chats"]"#).0, Entry::Own);
+        assert_eq!(codex(r#","--no-limits""#, "null").0, Entry::Own, "an argument of the user's own");
     }
 }

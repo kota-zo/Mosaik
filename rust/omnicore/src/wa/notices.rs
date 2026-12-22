@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 use wacore::types::events::{DecryptFailMode, UndecryptableMessage, UnavailableType};
 use wacore::types::message::{BotEditType, MessageCategory};
 
+use whatsapp_rust::prelude::wa;
+
 use super::{Incoming, NET, Wa};
-use crate::inbox::NewMessage;
+use crate::inbox::{Inbox, NewMessage};
 
 /// Meta AI's own account (WhatsApp's "muse" bot): the answers it writes in a chat with it are
 /// encrypted for the phone only.
@@ -76,6 +78,7 @@ impl Wa {
     }
 
     fn unreadable_in(&self, chat: &str, id: &str, sender: &str, from_me: bool, group: bool, ts: i64, content: Value) {
+        let (chat, group) = super::chat_shown(chat, sender, from_me, group);
         let Some(room) = self.room(chat, group, "") else { return };
         // Already here (read, or already waiting): nothing to add.
         if self.inbox.event_of(&room, id).is_some() {
@@ -91,6 +94,37 @@ impl Wa {
             status: "sent",
             live: false, // the message itself notifies when it comes
         });
+    }
+
+    /// "Shared the recent messages with Ana, Bo": the people the group's history was sent to,
+    /// five at most by name (as mautrix-whatsapp), by the name known here, else their number.
+    pub(super) fn history_notice(&self, n: &wa::message::MessageHistoryNotice) -> Value {
+        let to = n.message_history_metadata.as_option().map(|m| m.history_receivers.as_slice()).unwrap_or_default();
+        let names: Vec<String> = to.iter().take(5).filter_map(|jid| self.person(jid)).collect();
+        let more = to.len() - names.len();
+        if names.is_empty() {
+            return json!({ "msgtype": "m.notice", "body": "Shared the recent messages with new members" });
+        }
+        let names = names.join(", ");
+        if more == 0 {
+            crate::said::notice("Shared the recent messages with %1$s", &[&names])
+        } else {
+            crate::said::notice("Shared the recent messages with %1$s and %2$s more", &[&names, &more.to_string()])
+        }
+    }
+
+    /// A person's name: the address book's, else the one they gave, else their phone number.
+    fn person(&self, jid: &str) -> Option<String> {
+        let jid = super::identity::bare_jid(jid);
+        let other = self.alias(&jid);
+        let ids = || std::iter::once(jid.as_str()).chain(other.as_deref());
+        let known = Some(self.best_name(&jid, "")).filter(|n| !n.is_empty()).or_else(|| {
+            let db = self.inbox.db();
+            ids().find_map(|j| {
+                db.query_row("SELECT displayname FROM profile WHERE user_id=?", [Inbox::user_id(NET, j)], |r| r.get::<_, String>(0)).ok().filter(|n| !n.is_empty())
+            })
+        });
+        known.or_else(|| ids().find_map(|j| j.strip_suffix("@s.whatsapp.net")).map(|n| format!("+{n}")))
     }
 
     /// The message a stand-in was waiting for came: the stand-in goes, so that the message
@@ -213,6 +247,57 @@ mod tests {
         msg.protocol_message = p.into();
         wa.ingest(Incoming { chat, id: "3EB0CCCC", sender: chat, from_me: false, group: false, push_name: "", ts: 1_700_000_002_000, message: &msg, live: true });
         assert_eq!(shown(&inbox), vec!["salut".to_string(), "Disappearing messages set to 1 week".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Messages to a broadcast list: the user's own in the list's chat, someone else's in the
+    /// chat with them. And who a group's history was shared with.
+    #[test]
+    fn broadcast_lists_and_shared_history() {
+        struct Quiet;
+        impl crate::inbox::ChangeListener for Quiet {
+            fn on_change(&self, _: String) {}
+        }
+        let dir = std::env::temp_dir().join(format!("omnicore-wa-lists-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inbox = Arc::new(Inbox::open(&dir, Arc::new(Quiet)).unwrap());
+        let me = "33600000000@s.whatsapp.net";
+        inbox.set_setting("wa.me", me);
+        let wa = Wa::new(inbox.clone(), dir.clone(), 0);
+        let (list, ana) = ("1700000000@broadcast", "41790000001@s.whatsapp.net");
+        let mut msg = wa::Message::default();
+        msg.conversation = Some("bonne année".into());
+        let to_list = |id: &'static str, sender: &'static str, from_me: bool| Incoming { chat: list, id, sender, from_me, group: true, push_name: "", ts: 1_700_000_000_000, message: &msg, live: true };
+        wa.ingest(to_list("3EB0AAAA", me, true));
+        let own = wa.room_of(list).unwrap();
+        assert!(inbox.event_of(&own, "3EB0AAAA").is_some());
+        let row: (String, bool, i64) = inbox.db().query_row("SELECT name, is_dm, unread FROM room WHERE room_id=?", [&own], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(row, ("Broadcast list".into(), false, 0));
+        // Its name on the phone, then kept.
+        assert_eq!(wa.room(list, false, "Famille"), Some(own.clone()));
+        assert_eq!(wa.room(list, false, ""), Some(own.clone()));
+        let name: String = inbox.db().query_row("SELECT name FROM room WHERE room_id=?", [&own], |r| r.get(0)).unwrap();
+        assert_eq!(name, "Famille");
+        wa.ingest(to_list("3EB0BBBB", ana, false));
+        assert!(inbox.event_of(&own, "3EB0BBBB").is_none());
+        let dm = wa.room_of(ana).unwrap();
+        assert!(inbox.event_of(&dm, "3EB0BBBB").is_some() && inbox.is_dm(&dm));
+        assert!(Wa::jid(list).is_err() && Wa::jid("status@broadcast").is_ok(), "nothing is sent to a list");
+        assert_eq!(wa.room("location@broadcast", false, ""), None);
+
+        let notice = |to: &[&str]| {
+            let mut d = wa::message::MessageHistoryMetadata::default();
+            d.history_receivers = to.iter().map(|j| j.to_string()).collect();
+            let mut n = wa::message::MessageHistoryNotice::default();
+            n.message_history_metadata = d.into();
+            wa.history_notice(&n)["body"].as_str().unwrap().to_string()
+        };
+        inbox.db().execute("INSERT INTO wa_contact (slot, jid, name) VALUES (0, ?, 'Ana')", [ana]).unwrap();
+        assert_eq!(notice(&[ana, "41790000002@s.whatsapp.net"]), "Shared the recent messages with Ana, +41790000002");
+        // Someone known by neither a name nor a number is only counted.
+        assert_eq!(notice(&[ana, "123456@lid"]), "Shared the recent messages with Ana and 1 more");
+        assert_eq!(notice(&["123456@lid"]), "Shared the recent messages with new members");
+        assert_eq!(notice(&[]), "Shared the recent messages with new members");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

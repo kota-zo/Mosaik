@@ -18,14 +18,20 @@ pub(super) enum Endpoint {
     Delta,
     DeltaBatch,
     PublicNames,
+    Friends,
     Send,
     UpdateMessage,
     BatchUpdateMessages,
+    CreateConversation,
     UpdateConversation,
     SendTyping,
     QueryMessageWindow,
     InitializeWebKey,
     GetUploadLocations,
+    /// The account's own core data and Snapchat Web's settings: for the terms (snap/terms.rs).
+    CoreData,
+    Settings,
+    AcceptTerms,
 }
 
 impl Endpoint {
@@ -38,12 +44,16 @@ impl Endpoint {
             Self::Feed => "https://web.snapchat.com/messagingcoreservice.MessagingCoreService/SyncConversations",
             Self::DeltaBatch => "https://web.snapchat.com/messagingcoreservice.MessagingCoreService/BatchDeltaSync",
             Self::PublicNames => "https://web.snapchat.com/com.snapchat.atlas.gw.AtlasGw/GetSnapchatterPublicInfo",
+            Self::Friends => "https://web.snapchat.com/com.snapchat.atlas.gw.AtlasGw/SyncFriendData",
             Self::Send => "https://web.snapchat.com/messagingcoreservice.MessagingCoreService/CreateContentMessage",
             Self::UpdateMessage => {
                 "https://web.snapchat.com/messagingcoreservice.MessagingCoreService/UpdateContentMessage"
             }
             Self::BatchUpdateMessages => {
                 "https://web.snapchat.com/messagingcoreservice.MessagingCoreService/BatchUpdateContentMessages"
+            }
+            Self::CreateConversation => {
+                "https://web.snapchat.com/messagingcoreservice.MessagingCoreService/CreateConversation"
             }
             Self::UpdateConversation => {
                 "https://web.snapchat.com/messagingcoreservice.MessagingCoreService/UpdateConversation"
@@ -57,6 +67,9 @@ impl Endpoint {
             Self::InitializeWebKey => {
                 "https://web.snapchat.com/snapchat.fidelius.FideliusIdentityService/InitializeWebKey"
             }
+            Self::CoreData => "https://web.snapchat.com/com.snapchat.deltaforce.external.DeltaForce/DeltaSync",
+            Self::Settings => "https://web.snapchat.com/snapchat.cdp.cof.CircumstancesService/targetingQuery",
+            Self::AcceptTerms => "https://web.snapchat.com/com.snapchat.atlas.gw.AtlasGw/AcceptTermsOfUse",
             Self::GetUploadLocations => {
                 "https://web.snapchat.com/snapchat.content.v2.MediaDeliveryService/getUploadLocations"
             }
@@ -71,6 +84,7 @@ pub(super) async fn put_upload(http: &Client, url: &str, data: Vec<u8>) -> Resul
     // The web client's upload: a cross-site request without cookies to the media service.
     let response = crate::chrome_net::fetch_without_cookies(http.put(url), &http::Method::PUT, url, PAGE)
         .header(header::CONTENT_TYPE, "application/octet-stream")
+        .timeout(upload_time(data.len()))
         .body(data)
         .send()
         .await
@@ -117,7 +131,7 @@ async fn fetch_media(http: &Client, url: &str, script: bool) -> Result<Vec<u8>, 
     }
     // As the page's <img> (or <video>) loads it, or its script.
     let rb = if script {
-        crate::chrome_net::fetch_without_cookies(http.get(url), &http::Method::GET, url, PAGE)
+        patient(crate::chrome_net::fetch_without_cookies(http.get(url), &http::Method::GET, url, PAGE))
     } else {
         crate::chrome_net::subresource(http.get(url), url, PAGE, crate::chrome_net::Media::of(url))
     };
@@ -126,7 +140,7 @@ async fn fetch_media(http: &Client, url: &str, script: bool) -> Result<Vec<u8>, 
         .await
         .map_err(|_| Error::Offline)?;
     status(&response)?;
-    bounded(response, MAX_FRAME).await
+    bounded(response, if script { MAX_MEDIA } else { MAX_FRAME }).await
 }
 
 /// Fetches and caches Snapchat's public Bolt `network_mapping.bin` (mapping numeric `location_id`
@@ -134,12 +148,26 @@ async fn fetch_media(http: &Client, url: &str, script: bool) -> Result<Vec<u8>, 
 pub(super) async fn bolt_bucket(http: &Client, location_id: u64) -> String {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
     static MAP: OnceLock<Mutex<HashMap<u64, String>>> = OnceLock::new();
+    // When the list was last asked for: again after a day, or for a place it doesn't have
+    // (a new one), at most every ten minutes.
+    static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
     let cache = MAP.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&location_id).cloned() {
+    let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&location_id).cloned();
+    let ask = {
+        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        let every = Duration::from_secs(if hit.is_some() { 86_400 } else { 600 });
+        let due = asked.is_none_or(|t| t.elapsed() >= every);
+        if due {
+            *asked = Some(Instant::now());
+        }
+        due
+    };
+    if let Some(hit) = hit.clone().filter(|_| !ask) {
         return hit;
     }
-    if cache.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    if ask
         && let Ok(raw) = fetch_bolt(http, "https://bolt-gcdn.sc-cdn.net/sc-bolt-nm-prod/network_mapping.bin").await {
             let mut parsed = HashMap::new();
             for item in super::wire::Fields::new(&raw).flatten() {
@@ -186,6 +214,22 @@ pub(super) async fn bolt_bucket(http: &Client, location_id: u64) -> String {
     .to_string()
 }
 pub(super) const MAX_FRAME: usize = 16 * 1024 * 1024;
+/// The largest photo or video received or sent: held in memory, twice while it is decrypted.
+pub(super) const MAX_MEDIA: usize = 128 << 20;
+/// A video may take longer than the client's 30 s, which count to the end of the body: what is
+/// watched is that something still comes.
+const MEDIA_TIME: Duration = Duration::from_secs(600);
+const MEDIA_SILENCE: Duration = Duration::from_secs(30);
+
+fn patient(rb: wreq::RequestBuilder) -> wreq::RequestBuilder {
+    rb.timeout(MEDIA_TIME).read_timeout(MEDIA_SILENCE)
+}
+
+/// How long an upload may take: 30 s, and what its size needs at 64 KB/s. (No silence to watch:
+/// the server says nothing until it has the whole file.)
+fn upload_time(bytes: usize) -> Duration {
+    Duration::from_secs(30 + bytes as u64 / (64 << 10)).min(MEDIA_TIME)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
@@ -193,10 +237,18 @@ pub(super) enum Error {
     Auth,
     #[error("Snapchat requires verification in your browser.")]
     Verify,
+    /// One request refused with a session Snapchat had just accepted: not a sign that the
+    /// session itself is no longer good (a new authorization tells).
+    #[error("Snapchat refused the request.")]
+    Refused,
     #[error("Snapchat is temporarily rate limiting requests.")]
     Limited(u64),
     #[error("Could not reach Snapchat.")]
     Offline,
+    /// Larger than what is read here: another address would give the same (in the words of
+    /// chrome_net.rs, which say not to try again).
+    #[error("this file is too large to download here")]
+    TooLarge,
     #[error("{0}")]
     Protocol(&'static str),
 }
@@ -209,6 +261,40 @@ pub(super) struct Access {
     /// The web client's name with the account's browser. The messaging service refuses
     /// requests ("invalid user agent") without a web client's name.
     client_ua: String,
+    /// The account's rate limit (see [limit_left]).
+    gate: u64,
+}
+
+/// Until when each session asked to wait: Snapchat's delay holds for everything the account
+/// asks (history, media, writes), not only for the request that was refused.
+static LIMITED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u64, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+
+/// A session's key in [LIMITED] (its nonce, not kept in clear).
+fn gate_of(nonce: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    nonce.hash(&mut h);
+    h.finish()
+}
+
+/// Refused here, without a request, while the wait Snapchat asked for isn't over.
+fn limit_left(gate: u64) -> Result<(), Error> {
+    let until = LIMITED.lock().unwrap_or_else(|e| e.into_inner()).get(&gate).copied();
+    match until.map(|t| t.saturating_duration_since(std::time::Instant::now())) {
+        Some(left) if !left.is_zero() => Err(Error::Limited(left.as_secs_f64().ceil() as u64)),
+        _ => Ok(()),
+    }
+}
+
+/// An answer, its rate limit noted for the session's next requests.
+fn noted<T>(gate: u64, r: Result<T, Error>) -> Result<T, Error> {
+    if let Err(Error::Limited(seconds)) = &r {
+        let until = std::time::Instant::now() + Duration::from_secs(*seconds);
+        let mut all = LIMITED.lock().unwrap_or_else(|e| e.into_inner());
+        let e = all.entry(gate).or_insert(until);
+        *e = (*e).max(until);
+    }
+    r
 }
 
 impl Access {
@@ -304,12 +390,15 @@ fn uuid(raw: &str) -> bool {
 }
 
 async fn bounded(response: Response, limit: usize) -> Result<Vec<u8>, Error> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(Error::TooLarge);
+    }
     let mut body = Vec::new();
     let mut stream = std::pin::pin!(response.bytes_stream());
     while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
         let chunk = chunk.map_err(|_| Error::Offline)?;
         if chunk.len() > limit - body.len() {
-            return Err(Error::Protocol("Snapchat response exceeds the size limit."));
+            return Err(Error::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }
@@ -332,6 +421,14 @@ fn status(response: &Response) -> Result<(), Error> {
     }
 }
 
+/// A 403 to a request sent with a bearer: that request is refused, the session may be fine.
+fn refused(e: Error) -> Error {
+    match e {
+        Error::Verify => Error::Refused,
+        e => e,
+    }
+}
+
 /// The account's bearer from its session `cookies`; its requests then name `browser` (the one
 /// `http` was made with).
 pub(super) async fn authorize(http: &Client, cookies: &str, browser: crate::client_id::Browser) -> Result<Access, Error> {
@@ -339,6 +436,13 @@ pub(super) async fn authorize(http: &Client, cookies: &str, browser: crate::clie
         .split("; ")
         .find_map(|c| c.strip_prefix("__Host-sc-a-nonce="))
         .ok_or(Error::Auth)?;
+    let gate = gate_of(nonce);
+    limit_left(gate)?;
+    noted(gate, authorize_now(http, cookies, nonce, browser).await)
+}
+
+async fn authorize_now(http: &Client, cookies: &str, nonce: &str, browser: crate::client_id::Browser) -> Result<Access, Error> {
+    let gate = gate_of(nonce);
     let mut nonce = header::HeaderValue::from_str(&format!("sc-a-nonce={nonce}")).map_err(|_| Error::Auth)?;
     nonce.set_sensitive(true);
     let mut cookie = header::HeaderValue::from_str(cookies).map_err(|_| Error::Auth)?;
@@ -371,13 +475,26 @@ pub(super) async fn authorize(http: &Client, cookies: &str, browser: crate::clie
     }
     let mut bearer = header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::Auth)?;
     bearer.set_sensitive(true);
-    Ok(Access { me, bearer, nonce, client_ua: crate::client_id::snapchat_client_ua(browser) })
+    Ok(Access { me, bearer, nonce, client_ua: crate::client_id::snapchat_client_ua(browser), gate })
 }
 
 pub(super) async fn rpc(http: &Client, access: &Access, method: Endpoint, body: Vec<u8>) -> Result<Vec<u8>, Error> {
+    // A key registered can push another device of the account out of its list: never in a test.
+    if cfg!(test) && matches!(method, Endpoint::InitializeWebKey) {
+        return Err(Error::Protocol("No key is registered from a test."));
+    }
+    limit_left(access.gate)?;
+    noted(access.gate, rpc_now(http, access, method, body).await)
+}
+
+async fn rpc_now(http: &Client, access: &Access, method: Endpoint, body: Vec<u8>) -> Result<Vec<u8>, Error> {
     // The web client's gRPC-Web call: a fetch of its page to web.snapchat.com (same site).
+    let core_data = matches!(method, Endpoint::CoreData);
     let url = method.url();
-    let rb = crate::chrome_net::in_order(http.post(url), crate::chrome_net::Order::SnapRpc);
+    let mut rb = crate::chrome_net::in_order(http.post(url), crate::chrome_net::Order::SnapRpc);
+    if core_data {
+        rb = rb.header("caller-source", "WEB-ACCOUNTS");
+    }
     let response = crate::chrome_net::fetch(rb, &http::Method::POST, url, PAGE, Some("application/grpc-web+proto"))
         .header(header::AUTHORIZATION, access.bearer.clone())
         .header(header::COOKIE, access.nonce.clone())
@@ -389,12 +506,12 @@ pub(super) async fn rpc(http: &Client, access: &Access, method: Endpoint, body: 
         .send()
         .await
         .map_err(|_| Error::Offline)?;
-    status(&response)?;
+    status(&response).map_err(refused)?;
     if let Some(status) = response.headers().get("grpc-status") {
         match status.as_bytes() {
             b"0" => (),
             b"16" => return Err(Error::Auth),
-            b"7" => return Err(Error::Verify),
+            b"7" => return Err(Error::Refused),
             b"8" => return Err(Error::Limited(60)),
             _ => return Err(Error::Protocol("Snapchat refused the messaging request.")),
         }
@@ -425,7 +542,7 @@ pub(super) async fn rpc(http: &Client, access: &Access, method: Endpoint, body: 
                     && name.eq_ignore_ascii_case("grpc-status") {
                         match val.trim() {
                             "16" => return Err(Error::Auth),
-                            "7" => return Err(Error::Verify),
+                            "7" => return Err(Error::Refused),
                             "8" => return Err(Error::Limited(60)),
                             _ => (),
                         }
@@ -443,6 +560,11 @@ pub(super) async fn story_call(http: &Client, access: &Access, path: &str, body:
     if ![FEED_PATH, VIEW_HISTORY_PATH, READ_RECEIPTS_PATH].contains(&path) {
         return Err(Error::Protocol("Snapchat story request not allowed."));
     }
+    limit_left(access.gate)?;
+    noted(access.gate, story_now(http, access, path, body).await)
+}
+
+async fn story_now(http: &Client, access: &Access, path: &str, body: Vec<u8>) -> Result<Vec<u8>, Error> {
     let url = format!("https://web.snapchat.com{path}");
     let rb = crate::chrome_net::in_order(http.post(&url), crate::chrome_net::Order::SnapStory);
     let response = crate::chrome_net::fetch(rb, &http::Method::POST, &url, PAGE, None)
@@ -453,13 +575,68 @@ pub(super) async fn story_call(http: &Client, access: &Access, path: &str, body:
         .send()
         .await
         .map_err(|_| Error::Offline)?;
-    status(&response)?;
+    status(&response).map_err(refused)?;
     bounded(response, MAX_FRAME).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wait Snapchat asked for holds for the session's every request, and only for its own.
+    #[test]
+    fn a_rate_limit_holds_for_the_whole_session() {
+        let (a, b) = (gate_of("one"), gate_of("two"));
+        assert!(limit_left(a).is_ok());
+        assert!(noted::<()>(a, Err(Error::Limited(600))).is_err());
+        assert!(noted::<()>(a, Err(Error::Limited(5))).is_err());
+        assert!(matches!(limit_left(a), Err(Error::Limited(s)) if (590..=600).contains(&s)));
+        assert!(limit_left(b).is_ok());
+        assert!(matches!(refused(Error::Verify), Error::Refused));
+    }
+
+    /// A server that gives `chunks` pieces of a body, one every 100 ms.
+    async fn slow_server(chunks: usize) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let _ = s.read(&mut [0u8; 4096]).await;
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n").await;
+                    for _ in 0..chunks {
+                        if s.write_all(&[7u8; 100]).await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// A video still coming is not cut at the client's own time; it is at the size limit.
+    #[tokio::test]
+    async fn a_slow_video_comes_whole_and_a_huge_one_is_refused() {
+        let url = slow_server(10).await;
+        let http = Client::builder().no_proxy().timeout(Duration::from_millis(400)).build().unwrap();
+        let cut = bounded(http.get(&url).send().await.unwrap(), 5_000).await;
+        assert!(matches!(cut, Err(Error::Offline)));
+        let whole = bounded(patient(http.get(&url)).send().await.unwrap(), 5_000).await.unwrap();
+        assert_eq!(whole.len(), 1_000);
+        let huge = bounded(patient(http.get(&url)).send().await.unwrap(), 250).await;
+        assert!(matches!(huge, Err(Error::TooLarge)));
+    }
+
+    #[test]
+    fn an_upload_has_the_time_its_size_needs() {
+        assert_eq!(upload_time(300_000), Duration::from_secs(34));
+        assert_eq!(upload_time(20 << 20), Duration::from_secs(350));
+        assert_eq!(upload_time(MAX_MEDIA), MEDIA_TIME);
+    }
+
     #[test]
     fn scopes_credentials_and_rejects_ambiguous_headers() {
         assert_eq!(

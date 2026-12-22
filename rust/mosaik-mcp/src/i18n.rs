@@ -303,7 +303,7 @@ Options:
   --tools <profile>  the tools the AI gets, to keep its context small: read, reply, chat, calls, full (default),
                      or tool names (a,b,c); also MOSAIK_MCP_TOOLS, or /mcp?tools=… over HTTP
   --data-dir <dir>   where the engine keeps its data (default: your data folder / mosaik-mcp; or MOSAIK_MCP_DATA)
-  --experimental     also Snapchat, TikTok, LinkedIn, RCS and SMS (beta, off by default; or MOSAIK_MCP_EXPERIMENTAL=1)
+  --experimental     also Snapchat, TikTok, LinkedIn, Slack, RCS and SMS (beta, off by default; or MOSAIK_MCP_EXPERIMENTAL=1)
 
 Language: the system's language (English, French, German, Spanish, Italian, Portuguese); MOSAIK_MCP_LANG=en to choose.
 Add it to Claude Code:  claude mcp add mosaik -- mosaik-mcp
@@ -363,7 +363,7 @@ Options :
   --tools <profile>  les outils donnés à l'IA, pour garder son contexte léger : read, reply, chat, calls, full (par défaut),
                      ou des noms d'outils (a,b,c) ; aussi MOSAIK_MCP_TOOLS, ou /mcp?tools=… en HTTP
   --data-dir <dir>   où le moteur garde ses données (par défaut : votre dossier de données / mosaik-mcp ; ou MOSAIK_MCP_DATA)
-  --experimental     aussi Snapchat, TikTok, LinkedIn, RCS et SMS (bêta, désactivés par défaut ; ou MOSAIK_MCP_EXPERIMENTAL=1)
+  --experimental     aussi Snapchat, TikTok, LinkedIn, Slack, RCS et SMS (bêta, désactivés par défaut ; ou MOSAIK_MCP_EXPERIMENTAL=1)
 
 Langue : celle du système (anglais, français, allemand, espagnol, italien, portugais) ; MOSAIK_MCP_LANG=fr pour la choisir.
 L'ajouter à Claude Code :  claude mcp add mosaik -- mosaik-mcp
@@ -423,7 +423,7 @@ Optionen:
   --tools <profile>  die Werkzeuge der KI, damit ihr Kontext klein bleibt: read, reply, chat, calls, full (Standard),
                      oder Werkzeugnamen (a,b,c); auch MOSAIK_MCP_TOOLS, oder /mcp?tools=… über HTTP
   --data-dir <dir>   wo die Engine ihre Daten ablegt (Standard: dein Datenordner / mosaik-mcp; oder MOSAIK_MCP_DATA)
-  --experimental     auch Snapchat, TikTok, LinkedIn, RCS und SMS (Beta, standardmäßig aus; oder MOSAIK_MCP_EXPERIMENTAL=1)
+  --experimental     auch Snapchat, TikTok, LinkedIn, Slack, RCS und SMS (Beta, standardmäßig aus; oder MOSAIK_MCP_EXPERIMENTAL=1)
 
 Sprache: die des Systems (Englisch, Französisch, Deutsch, Spanisch, Italienisch, Portugiesisch); MOSAIK_MCP_LANG=de zum Wählen.
 Zu Claude Code hinzufügen:  claude mcp add mosaik -- mosaik-mcp
@@ -483,7 +483,7 @@ Opciones:
   --tools <profile>  las herramientas que recibe la IA, para mantener su contexto pequeño: read, reply, chat, calls, full (por defecto),
                      o nombres de herramientas (a,b,c); también MOSAIK_MCP_TOOLS, o /mcp?tools=… por HTTP
   --data-dir <dir>   dónde guarda el motor sus datos (por defecto: tu carpeta de datos / mosaik-mcp; o MOSAIK_MCP_DATA)
-  --experimental     también Snapchat, TikTok, LinkedIn, RCS y SMS (beta, desactivados por defecto; o MOSAIK_MCP_EXPERIMENTAL=1)
+  --experimental     también Snapchat, TikTok, LinkedIn, Slack, RCS y SMS (beta, desactivados por defecto; o MOSAIK_MCP_EXPERIMENTAL=1)
 
 Idioma: el del sistema (inglés, francés, alemán, español, italiano, portugués); MOSAIK_MCP_LANG=es para elegirlo.
 Añadirlo a Claude Code:  claude mcp add mosaik -- mosaik-mcp
@@ -543,7 +543,7 @@ Opzioni:
   --tools <profile>  gli strumenti dati all'IA, per tenere piccolo il suo contesto: read, reply, chat, calls, full (predefinito),
                      o nomi di strumenti (a,b,c); anche MOSAIK_MCP_TOOLS, o /mcp?tools=… via HTTP
   --data-dir <dir>   dove il motore tiene i suoi dati (predefinito: la tua cartella dati / mosaik-mcp; o MOSAIK_MCP_DATA)
-  --experimental     anche Snapchat, TikTok, LinkedIn, RCS e SMS (beta, disattivati per impostazione predefinita; o MOSAIK_MCP_EXPERIMENTAL=1)
+  --experimental     anche Snapchat, TikTok, LinkedIn, Slack, RCS e SMS (beta, disattivati per impostazione predefinita; o MOSAIK_MCP_EXPERIMENTAL=1)
 
 Lingua: quella del sistema (inglese, francese, tedesco, spagnolo, italiano, portoghese); MOSAIK_MCP_LANG=it per sceglierla.
 Aggiungerlo a Claude Code:  claude mcp add mosaik -- mosaik-mcp
@@ -603,7 +603,7 @@ Opções:
   --tools <profile>  as ferramentas que a IA recebe, para manter o contexto dela pequeno: read, reply, chat, calls, full (padrão),
                      ou nomes de ferramentas (a,b,c); também MOSAIK_MCP_TOOLS, ou /mcp?tools=… via HTTP
   --data-dir <dir>   onde o motor guarda os dados (padrão: sua pasta de dados / mosaik-mcp; ou MOSAIK_MCP_DATA)
-  --experimental     também Snapchat, TikTok, LinkedIn, RCS e SMS (beta, desativados por padrão; ou MOSAIK_MCP_EXPERIMENTAL=1)
+  --experimental     também Snapchat, TikTok, LinkedIn, Slack, RCS e SMS (beta, desativados por padrão; ou MOSAIK_MCP_EXPERIMENTAL=1)
 
 Idioma: o do sistema (inglês, francês, alemão, espanhol, italiano, português); MOSAIK_MCP_LANG=pt para escolher.
 Adicionar ao Claude Code:  claude mcp add mosaik -- mosaik-mcp
@@ -686,6 +686,8 @@ const TABLE: &[(&str, [&str; 5])] = &[
       "  Ambos: 7 días gratis (una vez por cliente), cancela cuando quieras; Mosaik App Premium incluido.",
       "  Entrambi: 7 giorni gratis (una volta per cliente), disdici quando vuoi; Mosaik App Premium incluso.",
       "  Ambos: 7 dias grátis (uma vez por cliente), cancele quando quiser; Mosaik App Premium incluído."]),
+    ("Live prices are unavailable. Stripe shows the final price before you confirm.", ["Les tarifs ne sont pas disponibles. Stripe affiche le prix final avant confirmation.", "Aktuelle Preise sind nicht verfügbar. Stripe zeigt den Endpreis vor der Bestätigung.", "Los precios actuales no están disponibles. Stripe muestra el precio final antes de confirmar.", "I prezzi attuali non sono disponibili. Stripe mostra il prezzo finale prima della conferma.", "Os preços atuais não estão disponíveis. A Stripe mostra o preço final antes da confirmação."]),
+    ("Mosaik App Premium is included with both paid MCP plans.", ["Mosaik App Premium est inclus dans les deux offres MCP payantes.", "Mosaik App Premium ist in beiden kostenpflichtigen MCP-Tarifen enthalten.", "Mosaik App Premium está incluido en ambos planes MCP de pago.", "Mosaik App Premium è incluso in entrambi i piani MCP a pagamento.", "Mosaik App Premium está incluído em ambos os planos MCP pagos."]),
     ("Offer:", ["Offre :", "Angebot:", "Oferta:", "Offerta:", "Oferta:"]),
     ("Which plan? [1] MCP Pro  [2] MCP Agent  (Enter: 1, q: quit)", ["Quelle offre ? [1] MCP Pro  [2] MCP Agent  (Entrée : 1, q : quitter)", "Welcher Tarif? [1] MCP Pro  [2] MCP Agent  (Enter: 1, q: beenden)", "¿Qué plan? [1] MCP Pro  [2] MCP Agent  (Intro: 1, q: salir)", "Quale piano? [1] MCP Pro  [2] MCP Agent  (Invio: 1, q: esci)", "Qual plano? [1] MCP Pro  [2] MCP Agent  (Enter: 1, q: sair)"]),
     ("Monthly or yearly? [m/y] (Enter: m)", ["Mensuel ou annuel ? [m/a] (Entrée : m)", "Monatlich oder jährlich? [m/j] (Enter: m)", "¿Mensual o anual? [m/a] (Intro: m)", "Mensile o annuale? [m/a] (Invio: m)", "Mensal ou anual? [m/a] (Enter: m)"]),
@@ -1039,6 +1041,16 @@ const TABLE: &[(&str, [&str; 5])] = &[
      ["vérifier les clés", "Schlüssel prüfen", "comprobar las claves", "verificare le chiavi", "verificar as chaves"]),
     ("Send your messages, calls and account changes to {} as they happen?",
      ["Envoyer vos messages, appels et changements de compte à {} au fur et à mesure ?", "Deine Nachrichten, Anrufe und Kontoänderungen laufend an {} senden?", "¿Enviar tus mensajes, llamadas y cambios de cuenta a {} a medida que ocurren?", "Inviare i tuoi messaggi, chiamate e modifiche dell'account a {} man mano che avvengono?", "Enviar suas mensagens, chamadas e mudanças de conta para {} conforme acontecem?"]),
+    ("In the European Union, the person called must know that they are speaking to an AI. Your message must say so; you are responsible for it.",
+     ["Dans l'Union européenne, la personne appelée doit savoir qu'elle parle à une IA. Votre message doit le dire ; vous en êtes responsable.", "In der Europäischen Union muss die angerufene Person wissen, dass sie mit einer KI spricht. Deine Nachricht muss es sagen; du bist dafür verantwortlich.", "En la Unión Europea, la persona llamada debe saber que habla con una IA. Tu mensaje debe decirlo; eres responsable de ello.", "Nell'Unione europea, la persona chiamata deve sapere che sta parlando con un'IA. Il tuo messaggio deve dirlo; ne sei responsabile.", "Na União Europeia, a pessoa chamada deve saber que está falando com uma IA. Sua mensagem deve dizer isso; você é responsável por ela."]),
+    ("Open the calls held by the AI with your own message, in place of the sentence that announces it? {}",
+     ["Commencer les appels tenus par l'IA par votre propre message, à la place de la phrase qui l'annonce ? {}", "Die von der KI geführten Anrufe mit deiner eigenen Nachricht beginnen, anstelle des Satzes, der sie ankündigt? {}", "¿Empezar las llamadas que lleva la IA con tu propio mensaje, en lugar de la frase que la anuncia? {}", "Iniziare le chiamate gestite dall'IA con il tuo messaggio, al posto della frase che la annuncia? {}", "Começar as chamadas feitas pela IA com sua própria mensagem, no lugar da frase que a anuncia? {}"]),
+    ("Let this rule send the messages it matches to {} as they arrive?",
+     ["Laisser cette règle envoyer les messages concernés à {} dès leur arrivée ?", "Diese Regel die passenden Nachrichten bei Eingang an {} senden lassen?", "¿Dejar que esta regla envíe los mensajes que coincidan a {} en cuanto lleguen?", "Lasciare che questa regola invii i messaggi corrispondenti a {} appena arrivano?", "Deixar esta regra enviar as mensagens correspondentes para {} assim que chegarem?"]),
+    ("Let this rule post publicly by itself (a story, a status or a post)?",
+     ["Laisser cette règle publier d'elle-même publiquement (une story, un statut ou une publication) ?", "Diese Regel selbstständig öffentlich posten lassen (eine Story, einen Status oder einen Beitrag)?", "¿Dejar que esta regla publique por sí sola públicamente (una historia, un estado o una publicación)?", "Lasciare che questa regola pubblichi da sola pubblicamente (una storia, uno stato o un post)?", "Deixar esta regra publicar sozinha publicamente (um story, um status ou uma publicação)?"]),
+    ("Let this rule send this to {} chats by itself, at {} on its days?",
+     ["Laisser cette règle envoyer ceci d'elle-même à {} discussions, à {} les jours choisis ?", "Diese Regel das selbstständig an {} Chats senden lassen, um {} an ihren Tagen?", "¿Dejar que esta regla envíe esto por sí sola a {} chats, a las {} en sus días?", "Lasciare che questa regola invii questo da sola a {} chat, alle {} nei suoi giorni?", "Deixar esta regra enviar isto sozinha para {} conversas, às {} nos seus dias?"]),
     ("Webhook {} added: events go to {} from now on.",
      ["Webhook {} ajouté : les événements partent vers {} à partir de maintenant.", "Webhook {} hinzugefügt: Ereignisse gehen ab jetzt an {}.", "Webhook {} añadido: los eventos van a {} desde ahora.", "Webhook {} aggiunto: gli eventi vanno a {} da ora.", "Webhook {} adicionado: os eventos vão para {} a partir de agora."]),
     ("Its secret, shown only now (check X-Mosaik-Signature with it): {}",
@@ -1193,6 +1205,16 @@ const TABLE: &[(&str, [&str; 5])] = &[
      ["Connecter {} à votre Mosaik", "{} mit deinem Mosaik verbinden", "Conectar {} a tu Mosaik", "Collega {} al tuo Mosaik", "Conectar {} ao seu Mosaik"]),
     // main.rs remote approve: --yes limits
     ("--yes allows read or reply access only: for more, answer yes on the terminal (or narrow it with --read or --profile reply).", ["--yes n'autorise qu'un accès pour lire ou répondre : pour plus, répondez oui dans le terminal (ou réduisez-le avec --read ou --profile reply).", "--yes erlaubt nur Lesen oder Antworten: Für mehr antworte im Terminal mit Ja (oder schränke ihn mit --read oder --profile reply ein).", "--yes solo permite leer o responder: para más, responde sí en el terminal (o redúcelo con --read o --profile reply).", "--yes consente solo di leggere o rispondere: per altro, rispondi sì nel terminale (o restringilo con --read o --profile reply).", "--yes só permite ler ou responder: para mais, responda sim no terminal (ou reduza com --read ou --profile reply)."]),
+    // Audit lot F (21 Dec. 2026)
+    ("{} (the previous entry was put back)",
+     ["{} (l'entrée précédente a été remise)", "{} (der vorherige Eintrag wurde wiederhergestellt)", "{} (se restauró la entrada anterior)", "{} (la voce precedente è stata ripristinata)", "{} (a entrada anterior foi reposta)"]),
+    ("{} (the previous entry couldn't be put back: Mosaik is there as \"mosaik-new\")",
+     ["{} (l'entrée précédente n'a pas pu être remise : Mosaik y est sous « mosaik-new »)", "{} (der vorherige Eintrag konnte nicht wiederhergestellt werden: Mosaik steht dort als „mosaik-new“)", "{} (no se pudo restaurar la entrada anterior: Mosaik está como «mosaik-new»)", "{} (non è stato possibile ripristinare la voce precedente: Mosaik è presente come «mosaik-new»)", "{} (não foi possível repor a entrada anterior: o Mosaik está como «mosaik-new»)"]),
+    ("account {}", ["compte {}", "Konto {}", "cuenta {}", "account {}", "conta {}"]),
+    ("group", ["groupe", "Gruppe", "grupo", "gruppo", "grupo"]),
+    ("private chat", ["conversation privée", "Einzelchat", "chat privado", "chat privata", "conversa privada"]),
+    ("Kept as they were (settings of your own): {}",
+     ["Laissés tels quels (réglages personnels) : {}", "Unverändert gelassen (eigene Einstellungen): {}", "Sin cambios (ajustes propios): {}", "Lasciati come erano (impostazioni personali): {}", "Mantidos como estavam (definições próprias): {}"]),
 ];
 
 #[cfg(test)]

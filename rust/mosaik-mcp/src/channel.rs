@@ -65,26 +65,49 @@ pub fn spawn(dir: PathBuf, peer: Peer<RoleServer>) {
     });
 }
 
-/// The journal read as it grows: from where it ended when the session began.
+/// The journal read as it grows: from where it ended when the session began. Its place is the
+/// last seq read; the byte offset only saves reading it all again, and is dropped when the file
+/// was rewritten (its first line changed, or it got shorter), even if it is longer than before.
 struct Tail {
     file: PathBuf,
     offset: u64,
     last_seq: u64,
+    first: Vec<u8>,
+}
+
+/// The file's first line (at most 4 KB of it): changes when old events are dropped.
+fn first_line(f: &mut std::fs::File) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(0)).is_err() || f.take(4096).read_to_end(&mut buf).is_err() {
+        return vec![];
+    }
+    buf.truncate(buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1));
+    buf
 }
 
 impl Tail {
     fn at_end(dir: &Path) -> Tail {
         let file = dir.join("events.jsonl");
-        let offset = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        Tail { file, offset, last_seq: 0 }
+        let mut tail = Tail { file, offset: 0, last_seq: 0, first: vec![] };
+        let Ok(mut f) = std::fs::File::open(&tail.file) else { return tail };
+        // What is there already was before this session: its end, and the last seq of its end.
+        tail.offset = f.metadata().map(|m| m.len()).unwrap_or(0);
+        tail.first = first_line(&mut f);
+        let mut end = Vec::new();
+        if f.seek(SeekFrom::Start(tail.offset.saturating_sub(64 * 1024))).is_ok() && f.take(64 * 1024).read_to_end(&mut end).is_ok() {
+            tail.last_seq = end.lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter_map(|v| v["seq"].as_u64()).max().unwrap_or(0);
+        }
+        tail
     }
 
     fn new_events(&mut self) -> Vec<Value> {
         let Ok(mut f) = std::fs::File::open(&self.file) else { return vec![] };
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-        if len < self.offset {
+        let first = first_line(&mut f);
+        if len < self.offset || first != self.first {
             // Rewritten (old events dropped): read it again, skipping what was already seen.
             self.offset = 0;
+            self.first = first;
         }
         if len == self.offset || f.seek(SeekFrom::Start(self.offset)).is_err() {
             return vec![];
@@ -224,6 +247,11 @@ mod tests {
         std::fs::write(&file, "{\"seq\":3,\"type\":\"call.ended\",\"data\":{}}\n{\"seq\":4,\"type\":\"call.ringing\",\"data\":{}}\n").unwrap();
         let got = tail.new_events();
         assert_eq!(got.iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>(), vec![4]);
+        // Rewritten longer than where it was read: the new events are still seen.
+        let long = format!("{{\"seq\":4,\"type\":\"call.ringing\",\"data\":{{\"pad\":\"{}\"}}}}\n{{\"seq\":5,\"type\":\"call.ringing\",\"data\":{{}}}}\n", "x".repeat(400));
+        std::fs::write(&file, long).unwrap();
+        let got = tail.new_events();
+        assert_eq!(got.iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>(), vec![5]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

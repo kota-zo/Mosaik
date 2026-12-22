@@ -30,12 +30,15 @@ pub struct Spec {
     pub data: PathBuf,
     /// `mosaik-mcp`, or `mosaik-mcp-<hash>` for another data folder.
     pub name: String,
+    /// With the networks still in beta (`mosaik-mcp --experimental daemon install`): the service
+    /// runs the engine for the AI apps, so it is the one that offers them.
+    pub experimental: bool,
 }
 
 impl Spec {
     pub fn new(exe: PathBuf, data: PathBuf) -> Spec {
         let name = name_for(&data);
-        Spec { exe, data, name }
+        Spec { exe, data, name, experimental: false }
     }
 
     /// For this binary and this data folder (made absolute).
@@ -44,18 +47,25 @@ impl Spec {
         let exe = exe.canonicalize().unwrap_or(exe);
         crate::fsx::private_dir(data).map_err(|e| e.to_string())?;
         let data = data.canonicalize().unwrap_or_else(|_| data.to_path_buf());
-        Ok(Spec::new(exe, data))
+        Ok(Spec { experimental: crate::plans::experimental(), ..Spec::new(exe, data) })
     }
 
     /// The arguments after the program.
     pub fn args(&self) -> Vec<String> {
-        vec!["--data-dir".into(), self.data.to_string_lossy().into_owned(), "daemon".into(), "--service".into()]
+        let mut a = vec!["--data-dir".into(), self.data.to_string_lossy().into_owned()];
+        if self.experimental {
+            a.push(EXPERIMENTAL_FLAG.into());
+        }
+        a.extend(["daemon".into(), "--service".into()]);
+        a
     }
 
     pub fn label(&self) -> String {
         format!("com.mosaik.{}", self.name.replace("mosaik-mcp", "mcp"))
     }
 }
+
+const EXPERIMENTAL_FLAG: &str = "--experimental";
 
 /// The service's name for a data folder.
 pub fn name_for(data: &Path) -> String {
@@ -492,6 +502,12 @@ pub fn follow(data: &Path) {
         (Some(o), Some(n)) if newer(&n, &o) => {}
         _ => return,
     }
+    // What the user installed it with stays: this app may have been started without it.
+    #[cfg(windows)]
+    let kept = windows_value(&s);
+    #[cfg(not(windows))]
+    let kept = std::fs::read_to_string(unit_file(&s)).ok();
+    let s = Spec { experimental: kept.is_some_and(|b| b.contains(EXPERIMENTAL_FLAG)), ..s };
     let gone = !old.exists();
     log::info!("the background service ran {}; it now runs {}", old.display(), s.exe.display());
     #[cfg(windows)]
@@ -713,7 +729,7 @@ mod tests {
     use super::*;
 
     fn spec() -> Spec {
-        Spec { exe: PathBuf::from("/home/a b/.cache/mosaik-mcp/0.1.0-linux-x64/mosaik-mcp"), data: PathBuf::from("/home/a b/.local/share/mosaik-mcp 100%"), name: "mosaik-mcp".into() }
+        Spec { exe: PathBuf::from("/home/a b/.cache/mosaik-mcp/0.1.0-linux-x64/mosaik-mcp"), data: PathBuf::from("/home/a b/.local/share/mosaik-mcp 100%"), name: "mosaik-mcp".into(), experimental: false }
     }
 
     #[test]
@@ -725,6 +741,10 @@ mod tests {
         assert!(u.contains("After=network.target network-online.target\n"));
         assert!(u.contains("UMask=0077"));
         assert_eq!(exe_in(&u), Some(spec().exe));
+        // Installed with the networks in beta: started with them.
+        let beta = systemd_unit(&Spec { experimental: true, ..spec() });
+        assert!(!u.contains(EXPERIMENTAL_FLAG) && beta.contains("100%%\" \"--experimental\" \"daemon\" \"--service\"\n"), "{beta}");
+        assert_eq!(exe_in(&beta), Some(spec().exe));
         // Quotes and backslashes survive the round trip.
         let odd = Spec { exe: PathBuf::from("/x/\"q\"\\b$/mosaik-mcp"), ..spec() };
         assert_eq!(exe_in(&systemd_unit(&odd)), Some(odd.exe));
@@ -746,7 +766,7 @@ mod tests {
 
     #[test]
     fn windows_command_line() {
-        let s = Spec { exe: PathBuf::from(r"C:\Users\A B\AppData\Local\mosaik-mcp\bin\0.1.0-win32-x64\mosaik-mcp.exe"), data: PathBuf::from(r"C:\Users\A B\AppData\Roaming\mosaik-mcp\"), name: "mosaik-mcp".into() };
+        let s = Spec { exe: PathBuf::from(r"C:\Users\A B\AppData\Local\mosaik-mcp\bin\0.1.0-win32-x64\mosaik-mcp.exe"), data: PathBuf::from(r"C:\Users\A B\AppData\Roaming\mosaik-mcp\"), name: "mosaik-mcp".into(), experimental: false };
         let c = windows_command(&s);
         assert_eq!(c, r#""C:\Users\A B\AppData\Local\mosaik-mcp\bin\0.1.0-win32-x64\mosaik-mcp.exe" --data-dir "C:\Users\A B\AppData\Roaming\mosaik-mcp\\" daemon --service"#);
         assert_eq!(exe_in_command(&c), Some(s.exe));

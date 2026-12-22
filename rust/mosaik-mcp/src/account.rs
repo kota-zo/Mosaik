@@ -99,24 +99,45 @@ pub fn offer_line_in(plans: &Value, l: Lang) -> Option<String> {
     Some(i18n::trf(l, "{} ({}): {}/month {}, then {}/month{}, until {}", &[&title, tier, &i18n::money(l, first, cur), &when, &i18n::money(l, full, cur), &trial, &last]))
 }
 
-static OFFER: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+/// The offer last read: when, its words, and when it ends (unix seconds).
+static OFFER: Mutex<Option<(Instant, Option<String>, Option<i64>)>> = Mutex::new(None);
+
+/// When the offer of /plans' answer ends (unix seconds), if it says.
+fn offer_until(plans: &Value) -> Option<i64> {
+    plans["plans"].as_array()?.iter().find(|p| p["promo"].is_object())?["promo"]["until"].as_i64()
+}
+
+/// A cached offer, if it can still be said: read less than an hour ago (ten minutes after a
+/// failed look), and not over since (`now`: unix seconds).
+fn cached(c: &(Instant, Option<String>, Option<i64>), now: i64) -> Option<Option<String>> {
+    let (at, o, until) = c;
+    let keep = if o.is_some() { 3600 } else { 600 };
+    if at.elapsed() >= Duration::from_secs(keep) {
+        return None;
+    }
+    Some(o.clone().filter(|_| until.is_none_or(|u| u > now)))
+}
+
+fn now_secs() -> i64 {
+    crate::text::now_ms() / 1000
+}
 
 /// The offer running now (cached an hour; ten minutes after a failed look).
 pub fn offer(core: &Core) -> Option<String> {
-    if let Some((at, o)) = OFFER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let keep = if o.is_some() { 3600 } else { 600 };
-        if at.elapsed() < Duration::from_secs(keep) {
-            return o.clone();
-        }
+    if let Some(o) = OFFER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| cached(c, now_secs())) {
+        return o;
     }
-    let o = crate::billing::plans(core).ok().and_then(|v| offer_line(&v));
-    *OFFER.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), o.clone()));
-    o
+    let v = crate::billing::plans(core).ok();
+    let o = v.as_ref().and_then(offer_line);
+    let until = v.as_ref().and_then(offer_until);
+    *OFFER.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), o.clone(), until));
+    o.filter(|_| until.is_none_or(|u| u > now_secs()))
 }
 
-/// The offer, if one was already read (no network): for the refusals' text.
+/// The offer, if one was already read (no network): for the refusals' text. Never one read too
+/// long ago, or one that has ended since.
 pub fn offer_known() -> Option<String> {
-    OFFER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|(_, o)| o.clone())
+    OFFER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| cached(c, now_secs())).flatten()
 }
 
 /// The subscription in words, from /account's answer `a` at `now` (seconds), in language `l`.
@@ -466,4 +487,17 @@ mod tests {
         assert_eq!(offer_line_in(&plans, Lang::Fr).unwrap(), "Offre de lancement (MCP Agent) : 12,50 €/mois les 3 premiers mois, puis 25 €/mois (7 jours gratuits d'abord), jusqu'au 31 janvier 2027");
         assert_eq!(offer_line_in(&plans, Lang::De).unwrap(), "Einführungsangebot (MCP Agent): 12,50 €/Monat in den ersten 3 Monaten, danach 25 €/Monat (zuerst 7 Tage gratis), bis 31. Januar 2027");
     }
+
+    #[test]
+    fn an_offer_cached_is_never_said_once_over() {
+        let fresh = (Instant::now(), Some("Launch offer".to_string()), Some(2_000));
+        assert_eq!(cached(&fresh, 1_000), Some(Some("Launch offer".into())));
+        assert_eq!(cached(&fresh, 2_000), Some(None), "ended since it was read");
+        if let Some(at) = Instant::now().checked_sub(Duration::from_secs(4000)) {
+            assert_eq!(cached(&(at, Some("Launch offer".to_string()), None), 1_000), None, "read too long ago");
+        }
+        let plans = serde_json::json!({ "plans": [{ "promo": { "until": 42 } }] });
+        assert_eq!(offer_until(&plans), Some(42));
+    }
+
 }

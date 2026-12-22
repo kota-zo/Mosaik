@@ -570,7 +570,7 @@ impl Ig {
             // The native login's session and mode go too.
             &[
                 "cookies", "user_id", "username", "mypic", "fbid", "device", "rt_device", "browser", "older_threads_at", "posts", "reels",
-                "native.token", "native.mid", "native.rur", "native.www_claim", "native.older_inbox", "mode", "web_ended",
+                "native.token", "native.mid", "native.rur", "native.www_claim", "native.older_inbox", "native.rt_phone", "mode", "web_ended",
                 // Whom the calls and some mutations say we are: the next account has its own.
                 "native.fbid", "fbid_v2",
             ],

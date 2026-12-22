@@ -15,6 +15,7 @@ pub mod api;
 pub mod config;
 pub mod content;
 pub mod realtime;
+pub mod rich;
 pub mod types;
 pub mod urn;
 
@@ -52,6 +53,8 @@ const WALK_PAGES: usize = 25;
 const STREAM_SILENCE: Duration = Duration::from_secs(120);
 /// Messages acknowledged, remembered so none is acknowledged twice.
 const ACKED_KEEP: usize = 500;
+/// Shared posts of messages older than this keep their link alone.
+const PREVIEW_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
 
 type R<T> = Result<T, LiError>;
 
@@ -242,6 +245,24 @@ fn media_host(url: &str) -> Option<bool> {
     } else {
         None
     }
+}
+
+/// An inbox walk stopped by its page limit: where it was, and when it started (what is newer
+/// is read from the top).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WalkRest {
+    cursor: String,
+    started: i64,
+}
+
+/// The next page of a walk: None at the inbox's end, or once a page reaches chats older than
+/// `since`. An empty page with a new cursor isn't the end.
+fn walk_next(convs: &[Conversation], next: Option<String>, since: i64, seen: &mut HashSet<String>) -> Option<String> {
+    let oldest = convs.iter().map(|c| c.last_activity_at).filter(|t| *t > 0).min();
+    if since > 0 && oldest.is_some_and(|o| o < since) {
+        return None;
+    }
+    next.filter(|n| !n.is_empty() && seen.insert(n.clone()))
 }
 
 impl Li {
@@ -533,7 +554,7 @@ impl Li {
 
     /// Forgets where the inbox was synced to: the next catch-up reads it from the top.
     fn forget_sync(&self) {
-        for name in ["sync", "walked"] {
+        for name in ["sync", "walked", "walk_rest"] {
             self.inbox.set_setting(&self.key(name), "");
         }
     }
@@ -547,7 +568,7 @@ impl Li {
             i.jar = Jar::default();
         }
         self.stop.send_modify(|v| *v = v.wrapping_add(1));
-        crate::accounts::forget_settings(&self.inbox, "li", self.slot, &["cookies", "me", "name", "pic", "track", "page", "sync", "walked", "browser"], &["off"]);
+        crate::accounts::forget_settings(&self.inbox, "li", self.slot, &["cookies", "me", "name", "pic", "track", "page", "sync", "walked", "walk_rest", "browser"], &["off"]);
         self.changed();
     }
 
@@ -592,16 +613,41 @@ impl Li {
             .ok()
     }
 
-    /// Reads the whole inbox, newest first, down to where the last walk stopped.
+    /// Reads the whole inbox, newest first, down to where the last walk stopped. A walk that
+    /// reaches its page limit first keeps where it was (`walk_rest`), and the next one goes on
+    /// from there: "walked" only moves once everything down to it was read.
     async fn walk(&self) -> R<usize> {
-        let me = self.my_id()?;
-        let cfg = self.cfg();
         let since: i64 = self.inbox.setting(&self.key("walked")).and_then(|s| s.parse().ok()).unwrap_or(0);
         let started = now_ms();
-        let mut cursor: Option<String> = None;
-        let mut seen = HashSet::new();
+        let mut pages = WALK_PAGES;
         let mut total = 0;
-        for _ in 0..WALK_PAGES {
+        let rest = self.inbox.setting(&self.key("walk_rest")).and_then(|s| serde_json::from_str::<WalkRest>(&s).ok()).filter(|r| !r.cursor.is_empty());
+        // What came since the unfinished walk first, then the part it left.
+        let mut left = self.walk_down(None, rest.as_ref().map_or(since, |r| r.started), &mut pages, &mut total).await?;
+        if left.is_none() && let Some(r) = rest {
+            left = match self.walk_down(Some(r.cursor), since, &mut pages, &mut total).await {
+                // A cursor LinkedIn no longer takes: from the top, down to "walked".
+                Err(LiError::BadRequest(_)) => self.walk_down(None, since, &mut pages, &mut total).await?,
+                r => r?,
+            };
+        }
+        let rest = left.map(|cursor| serde_json::to_string(&WalkRest { cursor, started }).unwrap_or_default());
+        if rest.is_none() {
+            self.inbox.set_setting(&self.key("walked"), &started.to_string());
+        }
+        log::info!("linkedin: {total} chats read{}", if rest.is_some() { ", more next time" } else { "" });
+        self.inbox.set_setting(&self.key("walk_rest"), &rest.unwrap_or_default());
+        Ok(total)
+    }
+
+    /// Pages of the inbox from `cursor` (None: the top) down to the chats last active before
+    /// `since` (0: all). The cursor left when `pages` runs out first, None once done.
+    async fn walk_down(&self, mut cursor: Option<String>, since: i64, pages: &mut usize, total: &mut usize) -> R<Option<String>> {
+        let me = self.my_id()?;
+        let cfg = self.cfg();
+        let mut seen = HashSet::new();
+        while *pages > 0 {
+            *pages -= 1;
             let vars = urn::record(&[
                 ("mailboxUrn", urn::enc(&urn::mailbox(&me))),
                 ("count", "20".into()),
@@ -610,24 +656,18 @@ impl Li {
             ]);
             let c = self.graphql(&cfg.q_conversations, &vars, "messengerConversationsByCategoryQuery").await?;
             let convs: Vec<Conversation> = c.parse();
-            if convs.is_empty() {
-                break;
-            }
-            total += convs.len();
-            let oldest = convs.iter().map(|c| c.last_activity_at).filter(|t| *t > 0).min().unwrap_or(0);
+            *total += convs.len();
             for conv in &convs {
                 self.apply_conversation(conv, false);
             }
-            match c.meta_str("nextCursor") {
-                Some(next) if seen.insert(next.clone()) && (since == 0 || oldest >= since) => cursor = Some(next),
-                _ => break,
+            cursor = walk_next(&convs, c.meta_str("nextCursor"), since, &mut seen);
+            if cursor.is_none() {
+                return Ok(None);
             }
             // Paced like a person scrolling, not a burst.
             tokio::time::sleep(crate::client_id::jitter(Duration::from_millis(1500), 0.3)).await;
         }
-        self.inbox.set_setting(&self.key("walked"), &started.to_string());
-        log::info!("linkedin: {total} chats read");
-        Ok(total)
+        Ok(cursor.or_else(|| Some(String::new())))
     }
 
     /// The changes since the saved sync token (the first call gives a recent part and a token).
@@ -668,7 +708,9 @@ impl Li {
             }
             i.syncing = true;
         }
-        let walk = std::mem::take(&mut self.lock().walk_next) || self.inbox.setting(&self.key("walked")).is_none_or(|w| w.is_empty());
+        let walk = std::mem::take(&mut self.lock().walk_next)
+            || self.inbox.setting(&self.key("walked")).is_none_or(|w| w.is_empty())
+            || self.inbox.setting(&self.key("walk_rest")).is_some_and(|r| !r.is_empty());
         let mut res = if walk { self.walk().await.map(|_| 0) } else { Ok(0) };
         if res.is_ok() {
             res = match self.sync().await {
@@ -720,7 +762,14 @@ impl Li {
             return None;
         }
         let others: Vec<&Participant> = people.iter().filter(|p| p.id() != me).collect();
-        let dm = !c.group_chat;
+        let dm = match c.group_chat {
+            Some(group) => !group,
+            // Not said: as the chat is known here.
+            None => self
+                .room_of(&c.entity_urn)
+                .and_then(|r| self.inbox.db().query_row("SELECT is_dm FROM room WHERE room_id=?", [&r], |r| r.get::<_, bool>(0)).ok())
+                .unwrap_or(others.len() < 2),
+        };
         let title = c.title.clone().unwrap_or_default().trim().to_string();
         let name = if !title.is_empty() {
             title
@@ -770,19 +819,21 @@ impl Li {
         self.inbox.chat_state_from_network(
             &room,
             &crate::inbox::NetChatState {
-                pinned: Some(c.has_category("STARRED")),
-                archived: Some(c.has_category("ARCHIVE")),
+                pinned: c.categories.is_some().then(|| c.has_category("STARRED")),
+                archived: c.categories.is_some().then(|| c.has_category("ARCHIVE")),
                 muted_until: mute_of(c.notification_status.as_deref()),
                 ..Default::default()
             },
             false,
         );
         // What LinkedIn turned off in this chat (edits, reactions…): the chat's menus follow.
-        let off: Vec<&str> = c.disabled_features.iter().map(|f| f.disabled_feature.as_str()).collect();
-        let k = self.key(&format!("off.{}", c.entity_urn));
-        let off = serde_json::to_string(&off).unwrap_or_default();
-        if self.inbox.setting(&k).as_deref() != Some(off.as_str()) {
-            self.inbox.set_setting(&k, &off);
+        if let Some(off) = &c.disabled_features {
+            let off: Vec<&str> = off.iter().map(|f| f.disabled_feature.as_str()).collect();
+            let k = self.key(&format!("off.{}", c.entity_urn));
+            let off = serde_json::to_string(&off).unwrap_or_default();
+            if self.inbox.setting(&k).as_deref() != Some(off.as_str()) {
+                self.inbox.set_setting(&k, &off);
+            }
         }
         for m in &msgs {
             self.apply_message(&room, m, live);
@@ -851,6 +902,7 @@ impl Li {
             if m.format() == "EDITED" {
                 if shown.media.is_empty() {
                     self.inbox.edit(room, id, content::text_content(&shown), now_ms());
+                    self.preview_later(room, id, &shown, ts);
                 } else {
                     self.inbox.edit_caption(room, id, &shown.text, now_ms());
                 }
@@ -876,10 +928,42 @@ impl Li {
             }
             self.inbox.add_message(NET, NewMessage { room, remote_id: &remote, remote_sender: if mine { "" } else { &sender }, mine, ts, content: c, status: "sent", live: live && i == 0 });
         }
+        self.preview_later(room, id, &shown, ts);
         self.apply_summaries(room, id, m, ts);
         if live && !mine {
             self.ack(id);
         }
+    }
+
+    /// Reads the preview of a feed post shared in a text message, then adds it to the message
+    /// (its link shows meanwhile). One at a time, and only for recent messages: a first sync
+    /// must not ask LinkedIn for every post ever shared.
+    fn preview_later(&self, room: &str, id: &str, s: &content::Shown, ts: i64) {
+        static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let Some(update) = s.shared.clone().filter(|_| s.media.is_empty() && now_ms() - ts < PREVIEW_AGE_MS) else { return };
+        let Some(link) = urn::feed_link(&update) else { return };
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let (me, room, id) = (self.clone(), room.to_string(), id.to_string());
+        tokio::spawn(async move {
+            let _one = ONE.lock().await;
+            match me.feed_preview(&update, &link).await {
+                Ok(Some(p)) => me.inbox.update_content(&room, &id, |c| {
+                    c["com.beeper.linkpreviews"] = json!([p]);
+                    true
+                }),
+                Ok(None) => {}
+                Err(e) => log::info!("linkedin shared post: {e}"),
+            }
+        });
+    }
+
+    async fn feed_preview(&self, update: &str, link: &str) -> R<Option<Value>> {
+        let path = format!("/voyager/api/graphql?queryId={}&variables={}", self.cfg().q_feed_update, urn::record(&[("updateUrn", urn::enc(update))]));
+        let b = self.get(&path, NORMALIZED).await?;
+        let v: Value = serde_json::from_slice(&b).map_err(|e| LiError::Decode(e.to_string()))?;
+        Ok(content::feed_preview(&v, update, link))
     }
 
     /// The contents a message shows as: the first with its text (as caption), then one more
@@ -932,10 +1016,12 @@ impl Li {
 
     /// A message's reactions as LinkedIn counts them (who reacted is a separate, costly read).
     fn apply_summaries(&self, room: &str, id: &str, m: &Message, ts: i64) {
-        if m.reaction_summaries.is_empty() && self.inbox.event_of(room, id).is_none() {
+        // Not in this answer: nothing said about them, the ones here stay.
+        let Some(summaries) = &m.reaction_summaries else { return };
+        if summaries.is_empty() && self.inbox.event_of(room, id).is_none() {
             return;
         }
-        let counts: Vec<(String, i64, bool)> = m.reaction_summaries.iter().filter(|r| !r.emoji.is_empty()).map(|r| (r.emoji.clone(), r.count, r.viewer_reacted)).collect();
+        let counts: Vec<(String, i64, bool)> = summaries.iter().filter(|r| !r.emoji.is_empty()).map(|r| (r.emoji.clone(), r.count, r.viewer_reacted)).collect();
         self.inbox.reaction_counts(NET, room, id, &counts, ts);
     }
 
@@ -994,8 +1080,16 @@ impl Li {
         }
         let (me, room, conv) = (self.clone(), room.to_string(), conv.to_string());
         tokio::spawn(async move {
-            if let Err(e) = me.load_older(&room, &conv).await {
-                log::warn!("linkedin older messages: {e}");
+            // Pages with nothing to show are gone through, a few at a time.
+            for _ in 0..5 {
+                match me.load_older(&room, &conv).await {
+                    Ok(0) if me.inbox.setting(&format!("li.older.{room}")).is_some_and(|c| !c.is_empty()) => {}
+                    Ok(_) => break,
+                    Err(e) => {
+                        log::warn!("linkedin older messages: {e}");
+                        break;
+                    }
+                }
             }
             busy.lock().unwrap_or_else(|e| e.into_inner()).remove(&room);
         });
@@ -1034,7 +1128,7 @@ impl Li {
         }
         // Tombstones only can still lead further: kept going while the cursor moves.
         match c.meta_str("prevCursor") {
-            Some(next) if !msgs.is_empty() && cursor.as_deref() != Some(next.as_str()) => self.inbox.set_setting(&key, &next),
+            Some(next) if cursor.as_deref() != Some(next.as_str()) => self.inbox.set_setting(&key, &next),
             _ => self.inbox.set_setting(&key, ""),
         }
         self.inbox.emit("room", room, "", NET, None);
@@ -1511,7 +1605,7 @@ impl Li {
         let vars = urn::record(&[("mailboxUrn", urn::enc(&urn::mailbox(&me))), ("recipients", format!("List({})", urn::enc(&urn::profile(id))))]);
         match self.graphql(&cfg.q_by_recipients, &vars, "messengerConversationsByRecipients").await {
             Ok(c) => {
-                if let Some(room) = c.parse::<Conversation>().iter().filter(|c| !c.group_chat).find_map(|c| self.apply_conversation(c, false)) {
+                if let Some(room) = c.parse::<Conversation>().iter().filter(|c| !c.group_chat.unwrap_or(false)).find_map(|c| self.apply_conversation(c, false)) {
                     return Ok(room);
                 }
             }
@@ -1829,6 +1923,41 @@ mod tests {
         assert_eq!(li.apply_conversation(&conv("2-AbCd==", json!({ "read": true })), false), Some(room.clone()));
         let (n, unread): (i64, i64) = li.inbox.db().query_row("SELECT (SELECT COUNT(*) FROM event WHERE room_id=?1), unread FROM room WHERE room_id=?1", [&room], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((n, unread), (1, 0));
+    }
+
+    /// An update that only says part of a chat (a read, a mute) leaves the rest as it was.
+    #[test]
+    fn a_partial_update_keeps_what_it_does_not_say() {
+        let li = account();
+        let room = li.apply_conversation(&conv("2-p", json!({ "categories": ["PRIMARY_INBOX", "STARRED"] })), false).unwrap();
+        let tags = || li.inbox.db().query_row("SELECT tags FROM room WHERE room_id=?", [&room], |r| r.get::<_, String>(0)).unwrap();
+        let reactions = || li.inbox.db().query_row("SELECT COUNT(*) FROM reaction WHERE room_id=?", [&room], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(tags().contains("m.favourite"));
+        let partial: Conversation = serde_json::from_value(json!({
+            "entityUrn": urn::conversation(ME, "2-p"), "notificationStatus": "MUTE", "categories": null,
+            "messages": { "elements": [{ "entityUrn": urn::message(ME, "2-m1"), "deliveredAt": 1764950000000i64, "body": { "text": "Hello" } }] },
+        }))
+        .unwrap();
+        assert_eq!(li.apply_conversation(&partial, true), Some(room.clone()));
+        assert!(tags().contains("m.favourite"), "{}", tags());
+        assert_eq!(li.room_caps(&urn::conversation(ME, "2-p")), json!({ "react": false }));
+        assert_eq!(reactions(), 2);
+        // Said empty: gone.
+        li.apply_conversation(&conv("2-p", json!({ "categories": [], "disabledFeatures": [] })), true);
+        assert!(!tags().contains("m.favourite"));
+        assert_eq!(li.room_caps(&urn::conversation(ME, "2-p")), json!({}));
+    }
+
+    #[test]
+    fn a_walk_goes_on_past_empty_pages_and_stops_at_the_last_one() {
+        let at = |t: i64| vec![Conversation { last_activity_at: t, ..Default::default() }];
+        let mut seen = HashSet::new();
+        assert_eq!(walk_next(&at(900), Some("a".into()), 500, &mut seen).as_deref(), Some("a"));
+        assert_eq!(walk_next(&[], Some("b".into()), 500, &mut seen).as_deref(), Some("b"));
+        assert_eq!(walk_next(&at(800), Some("b".into()), 500, &mut seen), None, "the same page again");
+        assert_eq!(walk_next(&at(400), Some("c".into()), 500, &mut seen), None);
+        assert_eq!(walk_next(&at(400), Some("c".into()), 0, &mut seen).as_deref(), Some("c"));
+        assert_eq!(walk_next(&at(900), None, 500, &mut seen), None);
     }
 
     #[test]

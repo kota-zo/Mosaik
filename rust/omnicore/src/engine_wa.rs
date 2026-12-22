@@ -201,7 +201,14 @@ impl Engine {
         if network == "discord" {
             return self.dc_people(&login_id, "");
         }
-        let mut out = self.known_people(&network, "", &self.login_or_all(&network, &login_id))?;
+        if network == crate::slack::NET {
+            return self.sk_search_users(&login_id, "");
+        }
+        if network == crate::snap::NET {
+            return self.snap_people(&login_id, "");
+        }
+        let Some(login) = self.login_or_all(&network, &login_id) else { return Ok("[]".into()) };
+        let mut out = self.known_people(&network, "", &login)?;
         // Telegram: the account's own contact list too (contacts.getContacts).
         if network == crate::tg::NET {
             let tg = self.tg.of(&login_id);
@@ -227,6 +234,12 @@ impl Engine {
         // LinkedIn (engine_li.rs).
         if network == crate::linkedin::NET {
             return self.li_search_users(&login_id, &q);
+        }
+        if network == crate::slack::NET {
+            return self.sk_search_users(&login_id, &q);
+        }
+        if network == crate::snap::NET {
+            return self.snap_people(&login_id, &q);
         }
         if network == "instagram" {
             let ig = self.ig.of(&login_id);
@@ -267,7 +280,8 @@ impl Engine {
                 .collect();
             return Ok(Value::Array(out).to_string());
         }
-        let mut out = self.known_people(&network, &q, &self.login_or_all(&network, &login_id))?;
+        let Some(login) = self.login_or_all(&network, &login_id) else { return Ok("[]".into()) };
+        let mut out = self.known_people(&network, &q, &login)?;
         // Telegram: people found by name or username on Telegram itself (contacts.search).
         if network == crate::tg::NET {
             let (tg, q2) = (self.tg.of(&login_id), q.clone());
@@ -303,6 +317,12 @@ impl Engine {
         if network == crate::linkedin::NET {
             return self.li_start_chat(&login_id, &identifier);
         }
+        if network == crate::slack::NET {
+            return self.sk_start_chat(&login_id, &identifier);
+        }
+        if network == crate::snap::NET {
+            return self.snap_start_chat(&login_id, &identifier);
+        }
         if network == crate::signal::NET {
             return self.sg.of(&login_id).start_chat(&identifier).map_err(EngineError::msg);
         }
@@ -328,7 +348,8 @@ impl Engine {
         }
         if network == "telegram" {
             let who = identifier.trim().to_string();
-            if let Ok(room) = self.inbox.db().query_row("SELECT room_id FROM room WHERE network='telegram' AND login_id=?2 AND (portal_id=?1 OR room_id IN (SELECT room_id FROM member WHERE user_id=?1)) LIMIT 1", params![&who, &login], |r| r.get::<_, String>(0)) {
+            // A member lookup is for a direct conversation, not for any group the person is in.
+            if let Ok(room) = self.inbox.db().query_row("SELECT room_id FROM room WHERE network='telegram' AND login_id=?2 AND (portal_id=?1 OR (is_dm=1 AND room_id IN (SELECT room_id FROM member WHERE user_id=?1))) LIMIT 1", params![&who, &login], |r| r.get::<_, String>(0)) {
                 return Ok(room);
             }
             let tg = self.tg.of(&login_id);
@@ -375,6 +396,12 @@ impl Engine {
         if network == crate::linkedin::NET {
             return self.li_create_group(&login_id, &name, &participants_json);
         }
+        if network == crate::slack::NET {
+            return self.sk_create_group(&login_id, &participants_json);
+        }
+        if network == crate::snap::NET {
+            return self.snap_create_group(&login_id, &name, &participants_json);
+        }
         // Instagram (engine_ig.rs).
         if network == crate::ig::NET {
             let people: Vec<String> = serde_json::from_str(&participants_json).map_err(|e| EngineError::msg(e.to_string()))?;
@@ -413,6 +440,12 @@ impl Engine {
         if let Some(r) = self.li_set_room_name(&room_id, &name) {
             return r;
         }
+        if let Some(r) = self.sk_set_room_name(&room_id, &name) {
+            return r;
+        }
+        if let Some(r) = self.snap_set_room_name(&room_id, &name) {
+            return r;
+        }
         let chat = self.wa_chat(&room_id)?;
         let wa = self.wa_of(&room_id);
         let n = name.clone();
@@ -426,6 +459,9 @@ impl Engine {
             return self.tg_set_room_topic(&room_id, &topic);
         }
         if let Some(r) = self.sg_set_room_topic(&room_id, &topic) {
+            return r;
+        }
+        if let Some(r) = self.sk_set_room_topic(&room_id, &topic) {
             return r;
         }
         let chat = self.wa_chat(&room_id)?;
@@ -471,6 +507,12 @@ impl Engine {
         }
         // LinkedIn groups (engine_li.rs).
         if let Some(r) = self.li_set_membership(&room_id, &user_id, &membership) {
+            return r;
+        }
+        if let Some(r) = self.sk_set_membership(&room_id, &user_id, &membership) {
+            return r;
+        }
+        if let Some(r) = self.snap_set_membership(&room_id, &user_id, &membership) {
             return r;
         }
         // Leaving a group on Telegram or Discord (WhatsApp below also adds and removes people).
@@ -682,6 +724,9 @@ impl Engine {
             let msg_id = remote.parse::<i64>().map_err(|_| EngineError::msg("Invalid Snap."))?;
             let kind = crate::snap::view_update(opened).ok_or_else(|| EngineError::msg("already opened"))?;
             let snap = self.snap_of(&room_id);
+            if kind == crate::snap::UpdateKind::Read && self.saves_after_open(&room_id) {
+                self.rt.block_on(snap.prepare_save(&portal, msg_id));
+            }
             self.rt.block_on(snap.snap_viewed(&portal, msg_id, kind))
                 .map_err(|_| EngineError::msg("Snapchat did not confirm the opening."))?;
         }
@@ -746,7 +791,7 @@ impl Engine {
         let Some((_, remote, _)) = self.inbox.remote_of(&event_id) else {
             return Err(EngineError::msg("Message not found."));
         };
-        let Ok(msg_id) = remote.parse::<i64>() else {
+        let Some(msg_id) = crate::snap::message_id(&remote) else {
             return Err(EngineError::msg("Invalid Snapchat message ID."));
         };
         let snap = self.snap_of(&room_id);
@@ -758,24 +803,28 @@ impl Engine {
                 log::warn!("snapchat {}: {e}", kind.label());
                 EngineError::msg(e)
             })?;
-        // Taken out by the user: the chat keeper leaves it so (engine_chat.rs).
-        let unsaved = crate::engine_chat::unsaved_key(&event_id);
-        if save {
-            let _ = self.inbox.db().execute("DELETE FROM setting WHERE key=?", [&unsaved]);
-        } else {
-            self.inbox.set_setting(&unsaved, "1");
-        }
-        self.inbox.update_content(&room_id, &remote, |c| {
-            if !c.is_object() {
-                return false;
+        // A message of several photos is saved whole.
+        for part in crate::snap::stored_parts(&self.inbox, &room_id, msg_id) {
+            let Some(event) = self.inbox.event_of(&room_id, &part) else { continue };
+            // Taken out by the user: the chat keeper leaves it so (engine_chat.rs).
+            let unsaved = crate::engine_chat::unsaved_key(&event);
+            if save {
+                let _ = self.inbox.db().execute("DELETE FROM setting WHERE key=?", [&unsaved]);
+            } else {
+                self.inbox.set_setting(&unsaved, "1");
             }
-            c["com.omnichat.snap"] = crate::snap::saved_after(&c["com.omnichat.snap"], save);
-            if save
-                && let Some(m) = c.as_object_mut() {
-                    m.remove("com.omnichat.view_once");
+            self.inbox.update_content(&room_id, &part, |c| {
+                if !c.is_object() {
+                    return false;
                 }
-            true
-        });
+                c["com.omnichat.snap"] = crate::snap::saved_after(&c["com.omnichat.snap"], save);
+                if save
+                    && let Some(m) = c.as_object_mut() {
+                        m.remove("com.omnichat.view_once");
+                    }
+                true
+            });
+        }
         Ok(())
     }
 
@@ -983,22 +1032,27 @@ impl Engine {
     }
 
     /// People of the network's one-to-one chats, as the app's contact list reads them.
-    /// The account ID to filter people by: `login_id`'s own, "" for every account.
-    fn login_or_all(&self, network: &str, login_id: &str) -> String {
+    /// The account ID to filter people by: "" for every account; None for an account named
+    /// but not logged in here, whose people are none (never every account's).
+    fn login_or_all(&self, network: &str, login_id: &str) -> Option<String> {
         if login_id.is_empty() {
-            return String::new();
+            return Some(String::new());
+        }
+        fn paired<T: crate::accounts::Account>(a: Option<T>) -> Option<String> {
+            a.filter(|a| a.is_paired()).and_then(|a| a.login_id()).filter(|l| !l.is_empty())
         }
         match network {
-            "whatsapp" => self.wa.of(login_id).me(),
-            "telegram" => self.tg.of(login_id).me(),
-            "instagram" => self.ig.of(login_id).me(),
-            _ => None,
+            "whatsapp" => paired(self.wa.known(login_id)),
+            "telegram" => paired(self.tg.known(login_id)),
+            "instagram" => paired(self.ig.known(login_id)),
+            // Chats are filed under the account's ID: that one only.
+            _ => Some(login_id.to_string()),
         }
-        .unwrap_or_default()
     }
 
     /// The people of the one-to-one chats, once each (two accounts may talk to the same
-    /// person), the latest chat first; `login` ("" for all) keeps one account's.
+    /// person), the latest chat first; `login` ("" for all) keeps one account's. A chat of the
+    /// private space gives nothing, open or not: not its name, picture or ID either.
     fn known_people(&self, network: &str, query: &str, login: &str) -> R<Vec<Value>> {
         let db = self.inbox.db();
         let mut st = db.prepare(
@@ -1010,7 +1064,8 @@ impl Engine {
         let mut seen = std::collections::HashSet::new();
         Ok(rows
             .flatten()
-            .filter(|(_, portal, _, _)| seen.insert(portal.clone()))
+            // The private space's people are not suggested (whatever the session).
+            .filter(|(room, portal, _, _)| !self.inbox.private.has(room) && seen.insert(portal.clone()))
             .map(|(room, portal, name, avatar)| {
                 let phone = portal.split('@').next().unwrap_or_default().to_string();
                 let ids = if portal.ends_with("@s.whatsapp.net") { json!([format!("tel:+{phone}")]) } else { json!([]) };

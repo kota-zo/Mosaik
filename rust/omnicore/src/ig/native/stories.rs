@@ -671,11 +671,12 @@ fn still_processing(msg: &str) -> bool {
 
 /// The new media's pk out of a configure's answer (`media.pk`, or `media.id` without its owner).
 fn configured_pk(out: &Value) -> Option<String> {
-    out.pointer("/media/pk")
-        .or_else(|| out.pointer("/media/id"))
-        .and_then(id_str)
-        .map(|s| s.split('_').next().unwrap_or("").to_string())
-        .filter(|s| !s.is_empty() && s != "null")
+    // The first of the two that is one: a null pk doesn't hide a good id.
+    ["/media/pk", "/media/id"].iter().find_map(|k| {
+        let id = out.pointer(k).and_then(id_str)?;
+        let pk = id.split('_').next().unwrap_or("").to_string();
+        (!pk.is_empty() && pk != "null").then_some(pk)
+    })
 }
 
 /// The root field of one of the app's GraphQL answers; its errors are an error.
@@ -804,6 +805,13 @@ mod tests {
     fn signed(v: &Value) -> Value {
         // What `authed_post_signed` sends parses back to the body.
         serde_json::from_str(&v.to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_null_pk_does_not_hide_the_medias_id() {
+        assert_eq!(configured_pk(&json!({ "media": { "pk": null, "id": "123_456" } })).as_deref(), Some("123"));
+        assert_eq!(configured_pk(&json!({ "media": { "pk": "7", "id": "123_456" } })).as_deref(), Some("7"));
+        assert_eq!(configured_pk(&json!({ "status": "ok" })), None);
     }
 
     #[test]

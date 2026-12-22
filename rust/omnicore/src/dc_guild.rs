@@ -66,6 +66,17 @@ impl Notif {
         Self { level: v["message_notifications"].as_i64().unwrap_or(3), muted_until }
     }
 
+    /// What an update says; what it leaves out stays.
+    fn update(&mut self, v: &Value) {
+        let new = Self::of(v);
+        if v.get("message_notifications").is_some() {
+            self.level = new.level;
+        }
+        if v.get("muted").is_some() {
+            self.muted_until = new.muted_until;
+        }
+    }
+
     fn muted(&self, now: i64) -> bool {
         self.muted_until < 0 || self.muted_until > now
     }
@@ -300,16 +311,16 @@ impl Guilds {
         for e in list {
             let Some(gid) = e["guild_id"].as_str() else { continue }; // direct messages
             let g = self.guilds.entry(gid.to_string()).or_default();
-            g.notif = Notif::of(e);
-            g.suppress_everyone = e["suppress_everyone"].as_bool().unwrap_or(false);
-            g.suppress_roles = e["suppress_roles"].as_bool().unwrap_or(false);
-            g.no_push = e["mobile_push"].as_bool() == Some(false);
-            g.overrides = e["channel_overrides"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|o| Some((o["channel_id"].as_str()?.to_string(), Notif::of(o))))
-                .collect();
+            g.notif.update(e);
+            g.suppress_everyone = e["suppress_everyone"].as_bool().unwrap_or(g.suppress_everyone);
+            g.suppress_roles = e["suppress_roles"].as_bool().unwrap_or(g.suppress_roles);
+            g.no_push = e["mobile_push"].as_bool().map_or(g.no_push, |on| !on);
+            // A list, or a map by channel (as dc_state.rs reads them); none given: as they were.
+            match &e["channel_overrides"] {
+                Value::Array(a) => g.overrides = a.iter().filter_map(|o| Some((o["channel_id"].as_str()?.to_string(), Notif::of(o)))).collect(),
+                Value::Object(m) => g.overrides = m.iter().map(|(id, o)| (o["channel_id"].as_str().unwrap_or(id).to_string(), Notif::of(o))).collect(),
+                _ => {}
+            }
             n += 1;
         }
         n
@@ -605,14 +616,26 @@ pub(crate) fn id_of_user(uid: &str) -> Option<String> {
 }
 
 /// "@Name" written by the user, as Discord's `<@id>` (`names`: name → app user ID). Longest
-/// names first, so "@Kim" doesn't take the start of "@Kimberley".
+/// names first, and whole names only: "@Kim" doesn't take the start of "@Kimberley", chosen or
+/// not.
 pub(crate) fn to_wire(text: &str, names: &serde_json::Map<String, Value>) -> String {
     let mut keys: Vec<&String> = names.keys().collect();
     keys.sort_by_key(|k| std::cmp::Reverse(k.chars().count()));
     let mut out = text.to_string();
     for k in keys {
         let Some(id) = names[k].as_str().and_then(id_of_user) else { continue };
-        out = out.replace(&format!("@{k}"), &format!("<@{id}>"));
+        let (at, wire) = (format!("@{k}"), format!("<@{id}>"));
+        let mut done = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find(&at) {
+            let after = &rest[i + at.len()..];
+            let whole = !after.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+            done.push_str(&rest[..i]);
+            done.push_str(if whole { &wire } else { &at });
+            rest = after;
+        }
+        done.push_str(rest);
+        out = done;
     }
     out
 }
@@ -624,6 +647,24 @@ mod tests {
 
     const ME: &str = "900";
     const DAY: i64 = 86_400_000;
+
+    /// A settings update that names only what changed keeps the rest; overrides come as a list
+    /// or as a map by channel.
+    #[test]
+    fn a_partial_settings_update_keeps_the_rest() {
+        let mut g = Guilds::default();
+        g.add_settings(&json!([{ "guild_id": "1", "message_notifications": 2, "muted": true, "suppress_everyone": true, "mobile_push": false,
+            "channel_overrides": { "10": { "message_notifications": 0, "muted": false } } }]));
+        assert_eq!(g.guilds["1"].overrides["10"].level, 0);
+        g.add_settings(&json!({ "guild_id": "1", "suppress_roles": true }));
+        let s = &g.guilds["1"];
+        assert_eq!((s.notif.level, s.notif.muted_until), (2, -1));
+        assert!(s.suppress_everyone && s.suppress_roles && s.no_push && s.overrides.contains_key("10"));
+        g.add_settings(&json!({ "guild_id": "1", "muted": false, "channel_overrides": [] }));
+        let s = &g.guilds["1"];
+        assert_eq!((s.notif.level, s.notif.muted_until), (2, 0));
+        assert!(s.overrides.is_empty());
+    }
 
     #[test]
     fn servers_in_the_users_order() {
@@ -744,6 +785,7 @@ mod tests {
         assert_eq!(name_color(&g, &json!(["3"])), None);
         let names = json!({ "Kim": "@discord_42:omni.local", "Kimberley": "@discord_44:omni.local", "Bad": "@whatsapp_1:omni.local" });
         assert_eq!(to_wire("@Kimberley et @Kim, @Bad", names.as_object().unwrap()), "<@44> et <@42>, @Bad");
+        assert_eq!(to_wire("@Kimono, @Kimé, @Kim_2, @Kim", names.as_object().unwrap()), "@Kimono, @Kimé, @Kim_2, <@42>");
         assert_eq!(id_of_user("@discord_42:omni.local").as_deref(), Some("42"));
     }
 
@@ -786,7 +828,7 @@ mod tests {
         // The server's own default kept as the user's level ("every message" on a server
         // that defaults to it) is not a choice: only mentions count. Chosen against a
         // "mentions" default, it is.
-        g.add_settings(&json!([{ "guild_id": "1", "message_notifications": 0, "muted": false }]));
+        g.add_settings(&json!([{ "guild_id": "1", "message_notifications": 0, "muted": false, "channel_overrides": [] }]));
         assert_eq!([i(&g, &plain), i(&g, &named)], [Quiet, Mention], "admin of a server defaulting to every message");
         g.guilds.get_mut("1").unwrap().default_level = 1;
         assert_eq!(i(&g, &plain), All);

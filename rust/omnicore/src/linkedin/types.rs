@@ -175,19 +175,17 @@ pub struct Conversation {
     #[serde(deserialize_with = "nd")]
     pub entity_urn: String,
     pub title: Option<String>,
-    #[serde(deserialize_with = "nd")]
-    pub group_chat: bool,
+    /// None (as for the categories and the features off): not in this update, not "no".
+    pub group_chat: Option<bool>,
     #[serde(deserialize_with = "nd")]
     pub last_activity_at: i64,
     #[serde(deserialize_with = "nd")]
     pub last_read_at: i64,
     pub read: Option<bool>,
     pub notification_status: Option<String>,
-    #[serde(deserialize_with = "nd")]
-    pub categories: Vec<String>,
+    pub categories: Option<Vec<String>>,
     pub state: Option<String>,
-    #[serde(deserialize_with = "nd")]
-    pub disabled_features: Vec<DisabledFeature>,
+    pub disabled_features: Option<Vec<DisabledFeature>>,
     #[serde(deserialize_with = "nd")]
     pub conversation_participants: Vec<Participant>,
     #[serde(deserialize_with = "nd")]
@@ -196,7 +194,7 @@ pub struct Conversation {
 
 impl Conversation {
     pub fn has_category(&self, c: &str) -> bool {
-        self.categories.iter().any(|x| x == c)
+        self.categories.iter().flatten().any(|x| x == c)
     }
 
     pub fn messages(&self) -> Vec<Message> {
@@ -233,8 +231,8 @@ pub struct Message {
     #[serde(deserialize_with = "nd")]
     pub render_content: Vec<RenderContent>,
     pub render_content_fallback_text: Option<String>,
-    #[serde(deserialize_with = "nd")]
-    pub reaction_summaries: Vec<ReactionSummary>,
+    /// None: not said (the reactions known here stay); empty: none left.
+    pub reaction_summaries: Option<Vec<ReactionSummary>>,
     pub origin_token: Option<String>,
 }
 
@@ -334,10 +332,9 @@ pub struct Location {
 }
 
 impl VideoContent {
-    /// The first stream's first location, with its size and dimensions.
+    /// The first location with a link, with its stream's size and dimensions.
     pub fn stream(&self) -> Option<(&str, &Stream)> {
-        let s = self.progressive_streams.first()?;
-        Some((s.streaming_locations.first().map(|l| l.url.as_str()).filter(|u| !u.is_empty())?, s))
+        self.progressive_streams.iter().find_map(|s| Some((s.streaming_locations.iter().map(|l| l.url.as_str()).find(|u| !u.is_empty())?, s)))
     }
 }
 

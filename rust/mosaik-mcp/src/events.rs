@@ -45,6 +45,9 @@ pub struct Journal {
     file: PathBuf,
     state: Mutex<(u64, VecDeque<Value>)>,
     signal: Condvar,
+    /// Why the last event couldn't be written to the file (a full or read-only disk): said to
+    /// those who read the journal, since a restart then loses what is only in memory.
+    write_error: Mutex<Option<String>>,
 }
 
 impl Journal {
@@ -65,7 +68,7 @@ impl Journal {
         }
         // Never below this start's time: a cursor from a journal that was removed still sees what comes.
         let seq = seq.max(crate::text::now_ms().max(0) as u64 * 1000);
-        Journal { file, state: Mutex::new((seq, last)), signal: Condvar::new() }
+        Journal { file, state: Mutex::new((seq, last)), signal: Condvar::new(), write_error: Mutex::new(None) }
     }
 
     /// Adds an event; its seq.
@@ -74,14 +77,26 @@ impl Journal {
         s.0 += 1;
         let now = crate::text::now_ms();
         let ev = json!({ "seq": s.0, "type": kind, "time": crate::text::time(now), "ts": now, "data": data });
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.file) {
-            let _ = writeln!(f, "{ev}");
+        let written = std::fs::OpenOptions::new().create(true).append(true).open(&self.file).and_then(|mut f| {
+            writeln!(f, "{ev}")?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o600));
             }
+            Ok(())
+        });
+        let mut err = self.write_error.lock().unwrap();
+        match written {
+            Ok(()) => *err = None,
+            Err(e) => {
+                if err.is_none() {
+                    log::warn!("events journal not written ({}): {e}", self.file.display());
+                }
+                *err = Some(e.to_string());
+            }
         }
+        drop(err);
         s.1.push_back(ev);
         if s.1.len() > 2000 {
             s.1.pop_front();
@@ -92,15 +107,26 @@ impl Journal {
         seq
     }
 
+    /// Why the journal's file isn't written now, if it isn't: the events since are in memory
+    /// only (the last 2,000), lost at the next restart.
+    pub fn write_error(&self) -> Option<String> {
+        self.write_error.lock().unwrap().clone()
+    }
+
     pub fn head(&self) -> u64 {
         self.state.lock().unwrap().0
     }
 
     /// Up to `limit` events after `after` whose type matches `filter`, waiting up to `wait` for the first.
     pub fn after(&self, after: u64, limit: usize, filter: &[String], wait: Duration) -> Vec<Value> {
+        self.after_with(wait, || self.read_after(after, limit, filter))
+    }
+
+    fn after_with(&self, wait: Duration, mut read: impl FnMut() -> Vec<Value>) -> Vec<Value> {
         let deadline = std::time::Instant::now() + wait;
         loop {
-            let found = self.read_after(after, limit, filter);
+            let head_before_read = self.head();
+            let found = read();
             if !found.is_empty() {
                 return found;
             }
@@ -109,28 +135,53 @@ impl Journal {
             if now >= deadline {
                 return vec![];
             }
-            let head = s.0;
-            let _ = self.signal.wait_timeout_while(s, deadline - now, |s| s.0 == head).unwrap();
+            // An append between reading and acquiring this lock has already signalled.
+            // Read again rather than sleeping behind a notification we missed.
+            if s.0 != head_before_read {
+                drop(s);
+                continue;
+            }
+            let _ = self.signal.wait_timeout_while(s, deadline - now, |s| s.0 == head_before_read).unwrap();
         }
     }
 
     fn read_after(&self, after: u64, limit: usize, filter: &[String]) -> Vec<Value> {
         let ok = |v: &Value| v["seq"].as_u64().unwrap_or(0) > after && wanted(filter, v["type"].as_str().unwrap_or(""));
-        {
+        let (first, recent) = {
             let s = self.state.lock().unwrap();
+            let recent: Vec<Value> = s.1.iter().filter(|v| ok(v)).take(limit).cloned().collect();
+            let first = s.1.front().map_or(0, |f| f["seq"].as_u64().unwrap_or(0));
             // In memory when the oldest kept there is at or before the cursor.
-            if s.1.front().is_some_and(|f| f["seq"].as_u64().unwrap_or(0) <= after + 1) || s.1.is_empty() {
-                return s.1.iter().filter(|v| ok(v)).take(limit).cloned().collect();
+            if first <= after.saturating_add(1) {
+                return recent;
             }
-        }
-        let Ok(f) = std::fs::File::open(&self.file) else { return vec![] };
-        std::io::BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| ok(v)).take(limit).collect()
+            (first, recent)
+        };
+        // The older ones from the file, then those in memory: the file may lack some of them
+        // (it couldn't be written), or not open at all.
+        let mut out: Vec<Value> = match std::fs::File::open(&self.file) {
+            Ok(f) => std::io::BufReader::new(f)
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
+                .filter(|v| ok(v) && v["seq"].as_u64().unwrap_or(0) < first)
+                .take(limit)
+                .collect(),
+            Err(_) => vec![],
+        };
+        out.extend(recent);
+        out.truncate(limit);
+        out
     }
 
     /// Drops what is older than 7 days (the file rewritten).
     pub fn trim(&self) {
         let cut = crate::text::now_ms() - KEEP_MS;
-        let _s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap();
+        // Those in memory too (they are read first); the last one stays as the cursor's anchor.
+        while s.1.len() > 1 && s.1.front().is_some_and(|v| v["ts"].as_i64().unwrap_or(0) < cut) {
+            s.1.pop_front();
+        }
         let Ok(f) = std::fs::File::open(&self.file) else { return };
         let lines: Vec<String> = std::io::BufReader::new(f).lines().map_while(Result::ok).collect();
         let kept: Vec<&String> = lines.iter().filter(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v["ts"].as_i64().unwrap_or(0) >= cut)).collect();
@@ -159,7 +210,18 @@ pub fn start(core: Arc<Core>, journal: Arc<Journal>, rx: std::sync::mpsc::Receiv
             let mut accounts: HashMap<String, String> = account_states(&core);
             let mut calls: HashMap<String, String> = HashMap::new();
             let mut trimmed = std::time::Instant::now();
-            while let Ok(change) = rx.recv() {
+            j.trim();
+            loop {
+                let change = match rx.recv_timeout(Duration::from_secs(3600)) {
+                    Ok(c) => c,
+                    // Nothing new for an hour: old events still go after their 7 days.
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        j.trim();
+                        trimmed = std::time::Instant::now();
+                        continue;
+                    }
+                    Err(_) => break,
+                };
                 for (kind, data) in event_of(&core, &change, &mut accounts, &mut calls) {
                     crate::wake::on_event(&core.dir, kind, &data);
                     j.append(kind, data);
@@ -201,7 +263,7 @@ fn account_states(core: &Core) -> HashMap<String, String> {
 fn account_status(state: &str) -> &'static str {
     match state.to_ascii_uppercase().as_str() {
         "CONNECTED" | "RUNNING" | "OK" => "connected",
-        "CONNECTING" | "STARTING" | "LOGGING_IN" | "RECONNECTING" | "TRANSIENT_DISCONNECT" => "connecting",
+        "CONNECTING" | "STARTING" | "LOGGING_IN" | "RECONNECTING" | "TRANSIENT_DISCONNECT" | "PHONE_OFFLINE" => "connecting",
         "BAD_CREDENTIALS" | "LOGGED_OUT" | "NEEDS_LOGIN" | "UNAUTHORIZED" | "EXPIRED" => "needs_login",
         "" => "removed",
         _ => "error",
@@ -255,6 +317,20 @@ fn chat(core: &Core, room: &str) -> Value {
     json!({ "chat_id": room, "name": r["name"], "network": r["network"], "account": r["login_id"], "group": r["is_dm"] != true })
 }
 
+/// Notes a call's state; whether it is a change to tell. An ended call is remembered (the last
+/// ones), so a second "ended" isn't a second event; connected and active are the same.
+fn call_moved(calls: &mut HashMap<String, String>, id: &str, state: &str) -> bool {
+    let state = if state == "active" { "connected" } else { state };
+    if calls.get(id).is_some_and(|s| s == state) {
+        return false;
+    }
+    if calls.len() >= 500 {
+        calls.retain(|_, s| s != "ended");
+    }
+    calls.insert(id.to_string(), state.to_string());
+    true
+}
+
 fn event_of(core: &Core, change: &Value, accounts: &mut HashMap<String, String>, calls: &mut HashMap<String, String>) -> Vec<(&'static str, Value)> {
     let s = |k: &str| change[k].as_str().unwrap_or_default().to_string();
     let (room, event) = (s("room_id"), s("event_id"));
@@ -274,17 +350,13 @@ fn event_of(core: &Core, change: &Value, accounts: &mut HashMap<String, String>,
             let d = &change["data"];
             let id = d["id"].as_str().unwrap_or_default().to_string();
             let state = d["state"].as_str().unwrap_or_default().to_string();
-            if id.is_empty() || calls.get(&id) == Some(&state) {
+            if id.is_empty() || !call_moved(calls, &id, &state) {
                 return vec![];
             }
-            calls.insert(id.clone(), state.clone());
             let kind = match state.as_str() {
                 "ringing" => "call.ringing",
                 "connected" | "active" => "call.connected",
-                "ended" => {
-                    calls.remove(&id);
-                    "call.ended"
-                }
+                "ended" => "call.ended",
                 _ => return vec![],
             };
             vec![(kind, json!({ "call_id": id, "network": change["network"], "who": d["name"], "outgoing": d["outgoing"], "video": d["video"], "reason": d["reason"] }))]
@@ -603,14 +675,17 @@ fn deliver_one(journal: &Journal, mut h: Hook, go: &dyn Fn() -> bool) -> (Hook, 
         }
     }
     if h.replay_asked > h.replay_done && !failed {
-        h.replay_done = h.replay_asked;
         changed = true;
         let mut kept = vec![];
         let dead = std::mem::take(&mut h.dead);
         let mut left = dead.into_iter();
+        // Stopped by a pause (sending stopped, the hook removed): the replay isn't done, it
+        // goes on once deliveries resume.
+        let mut paused = false;
         for seq in left.by_ref() {
             if !go() {
                 kept.push(seq);
+                paused = true;
                 break;
             }
             // Gone from the journal (over 7 days): counted as lost.
@@ -631,6 +706,9 @@ fn deliver_one(journal: &Journal, mut h: Hook, go: &dyn Fn() -> bool) -> (Hook, 
         }
         kept.extend(left);
         h.dead = kept;
+        if !paused {
+            h.replay_done = h.replay_asked;
+        }
     }
     (h, changed, failed)
 }
@@ -722,6 +800,29 @@ fn deliver_to(journal: &Journal, hooks: &Hooks, hold: &Hold, id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn append_between_scan_and_wait_is_seen_immediately() {
+        let dir = std::env::temp_dir().join(format!("mosaik-events-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = super::Journal::open(&dir);
+        let head = journal.head();
+        let started = std::time::Instant::now();
+        let mut scans = 0;
+        let rows = journal.after_with(std::time::Duration::from_secs(5), || {
+            let rows = journal.read_after(head, 10, &[]);
+            if scans == 0 {
+                assert!(rows.is_empty());
+                journal.append("account.status", serde_json::json!({"fixture":true}));
+            }
+            scans += 1;
+            rows
+        });
+        assert_eq!(scans, 2);
+        assert_eq!(rows[0]["seq"], head + 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use super::*;
 
     #[test]
@@ -773,13 +874,64 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mosaik-events-cli-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // The running one, started long ago: its seqs are far below a new start's.
-        let running = Journal { file: dir.join(FILE), state: Mutex::new((1_000, VecDeque::new())), signal: Condvar::new() };
+        let running = Journal { file: dir.join(FILE), state: Mutex::new((1_000, VecDeque::new())), signal: Condvar::new(), write_error: Mutex::new(None) };
         running.append("message.received", json!({}));
         let from = last_seq(&dir);
         assert_eq!(from, 1_001);
         let next = running.append("message.received", json!({ "n": 2 }));
         assert_eq!(running.read_after(from, 10, &[]).len(), 1, "the next event is after the cursor");
         assert!(next > from);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_call_ends_once() {
+        let mut c = HashMap::new();
+        assert!(call_moved(&mut c, "1", "ringing"));
+        assert!(call_moved(&mut c, "1", "active"));
+        assert!(!call_moved(&mut c, "1", "connected"), "the same as active");
+        assert!(call_moved(&mut c, "1", "ended"));
+        assert!(!call_moved(&mut c, "1", "ended"));
+        for i in 0..2000 {
+            call_moved(&mut c, &format!("x{i}"), "ended");
+        }
+        assert!(c.len() <= 500);
+    }
+
+    #[test]
+    fn a_replay_stopped_by_a_pause_goes_on_later() {
+        let dir = std::env::temp_dir().join(format!("mosaik-events-replay-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = Journal::open(&dir);
+        let mut h = add(&dir, "https://x.example/h", vec![], 0).unwrap();
+        h.cursor = journal.head();
+        h.dead = vec![journal.head().saturating_sub(5)];
+        h.replay_asked = 10;
+        let (h, _, failed) = deliver_one(&journal, h, &|| false);
+        assert!(!failed);
+        assert_eq!(h.dead.len(), 1, "nothing sent, nothing lost");
+        assert!(h.replay_asked > h.replay_done, "the replay is still asked for");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_written_says_so() {
+        let dir = std::env::temp_dir().join(format!("mosaik-events-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let j = Journal::open(&dir);
+        j.append("chat.deleted", json!({}));
+        assert_eq!(j.write_error(), None);
+        // The file replaced by a folder: appending to it fails.
+        std::fs::remove_file(dir.join(FILE)).unwrap();
+        std::fs::create_dir(dir.join(FILE)).unwrap();
+        j.append("chat.deleted", json!({}));
+        assert!(j.write_error().is_some());
+        assert_eq!(j.after(0, 10, &[], Duration::ZERO).len(), 2, "kept in memory all the same");
+        std::fs::remove_dir(dir.join(FILE)).unwrap();
+        j.append("chat.deleted", json!({}));
+        assert_eq!(j.write_error(), None, "said again once it works");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -817,6 +969,7 @@ mod tests {
         assert_eq!(account_status("CONNECTED"), "connected");
         assert_eq!(account_status("BAD_CREDENTIALS"), "needs_login");
         assert_eq!(account_status("TRANSIENT_DISCONNECT"), "connecting");
+        assert_eq!(account_status("PHONE_OFFLINE"), "connecting");
         assert_eq!(account_status("NOT_VERIFIED"), "error");
     }
 

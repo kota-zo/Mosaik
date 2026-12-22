@@ -422,17 +422,20 @@ fn option_summary(options: &Value) -> Vec<Value> {
 fn typed_value(kind: i64, raw: &str) -> Option<Value> {
     match kind {
         3 => Some(json!(raw)),
-        4 => raw.parse::<i64>().ok().map(|n| json!(n)),
-        10 => raw.parse::<f64>().ok().map(|n| json!(n)),
+        4 => raw.trim().parse::<i64>().ok().map(|n| json!(n)),
+        // A real number: "NaN" or "inf" parse, but Discord takes neither.
+        10 => raw.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| json!(n)),
         5 => match raw.to_lowercase().as_str() {
             "true" | "yes" | "1" | "oui" => Some(json!(true)),
             "false" | "no" | "0" | "non" => Some(json!(false)),
             _ => None,
         },
-        // A user, channel, role or mentionable: its ID (or a <@id>-like mention).
+        // A user, channel, role or mentionable: its ID, or a mention of it (<@id>, <@!id>,
+        // <@&id>, <#id>). Nothing else: digits picked out of other text make another ID.
         6..=9 => {
-            let id: String = raw.chars().filter(char::is_ascii_digit).collect();
-            (!id.is_empty()).then(|| json!(id))
+            let t = raw.trim();
+            let inner = t.strip_prefix('<').and_then(|r| r.strip_suffix('>')).map(|r| r.trim_start_matches(['@', '!', '&', '#'])).unwrap_or(t);
+            inner.parse::<u64>().ok().filter(|n| *n > 0).map(|n| json!(n.to_string()))
         }
         _ => None,
     }
@@ -604,6 +607,11 @@ pub(crate) fn modal_of(d: &Value) -> Option<Value> {
 /// The answer to a form (type 5): `values` maps each text field's custom_id to what was
 /// typed. Errors name a required field left empty or a length out of bounds.
 pub(crate) fn modal_submit(modal: &Value, values: &Value, guild: Option<&str>, session: &str, nonce: &str) -> Result<Value, String> {
+    // A form with parts the app can't fill (menus, files, check boxes) would go incomplete:
+    // it is answered in Discord's app.
+    if modal["other"].as_i64().unwrap_or(0) > 0 {
+        return Err("This form has parts Mosaik can't fill. Open it in Discord.".into());
+    }
     let mut parts = vec![];
     for f in modal["fields"].as_array().into_iter().flatten() {
         let key = f["custom_id"].as_str().unwrap_or_default();
@@ -817,6 +825,10 @@ mod tests {
         assert_eq!(m["fields"][1]["value"], "hi");
         assert_eq!(m["texts"][0], "Thanks!");
         assert_eq!(m["other"], 1);
+        // A menu the app can't fill: never sent without it.
+        assert!(modal_submit(&m, &json!({ "name": "Kim" }), Some("20"), "s", "n").unwrap_err().contains("Open it in Discord"));
+        let mut m = m;
+        m["other"] = json!(0);
         assert!(modal_submit(&m, &json!({}), Some("20"), "s", "n").unwrap_err().contains("Name"));
         assert!(modal_submit(&m, &json!({ "name": "x".repeat(21) }), None, "s", "n").is_err());
         let body = modal_submit(&m, &json!({ "name": "Kim", "body": "" }), Some("20"), "s", "n").unwrap();
@@ -828,5 +840,20 @@ mod tests {
         assert_eq!(body["data"]["components"][0], json!({ "type": 1, "components": [{ "type": 4, "custom_id": "name", "value": "Kim" }] }));
         assert_eq!(body["data"]["components"][1], json!({ "type": 18, "component": { "type": 4, "custom_id": "body", "value": "" } }));
         assert!(modal_of(&json!({})).is_none());
+    }
+
+    /// Typed options: only what is really that kind of value.
+    #[test]
+    fn typed_values_are_strict() {
+        assert_eq!(typed_value(10, "1.5"), Some(json!(1.5)));
+        assert_eq!(typed_value(10, "NaN"), None);
+        assert_eq!(typed_value(10, "inf"), None);
+        assert_eq!(typed_value(4, " 7 "), Some(json!(7)));
+        assert_eq!(typed_value(6, "<@!123>"), Some(json!("123")));
+        assert_eq!(typed_value(8, "<@&45>"), Some(json!("45")));
+        assert_eq!(typed_value(7, "<#9>"), Some(json!("9")));
+        assert_eq!(typed_value(6, "123"), Some(json!("123")));
+        assert_eq!(typed_value(6, "room 1 and 2"), None);
+        assert_eq!(typed_value(6, "0"), None);
     }
 }

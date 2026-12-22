@@ -68,9 +68,11 @@ fn shown(name: &str) -> bool {
     crate::plans::method_need(name, &Value::Null) != crate::plans::Need::Hidden
 }
 
-/// A method's topic is one of this version's ("sms" only with --experimental).
+/// Whether a topic holds something here ("sms", "snapchat" and "tiktok" only with --experimental).
 fn topic_shown(t: &str) -> bool {
-    t != "sms" || crate::plans::experimental()
+    catalog()["methods"].as_object().into_iter().flatten().any(|(n, m)| {
+        m["blocked"] != true && shown(n) && m["topic"].as_str().is_some_and(|mt| mt.strip_prefix(t).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+    })
 }
 
 fn first_sentence(doc: &str) -> String {
@@ -178,7 +180,7 @@ pub fn explore(path: &str, query: &str) -> Value {
             "returns": m["returns"],
             "conventions": "room_id = a chat_id; event_id = a message id; login_id = an account id from get_status (\"\" = the default account); times in ms since 1970. Every argument is required (\"\", 0 or false for none).",
             "call": { "tool": "mosaik_call", "arguments": { "method": path, "args": args } },
-            "script": format!("api(\"{path}\", #{{ {} }})", m["args"].as_array().into_iter().flatten().map(|a| format!("{}: …", a[0].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", ")),
+            "script": format!("api(\"{path}\", #{{ {} }})", m["args"].as_array().into_iter().flatten().map(|a| format!("{}: …", script_key(a[0].as_str().unwrap_or("")))).collect::<Vec<_>>().join(", ")),
         });
         if let Some(p) = crate::plans::method_label(path) {
             out["plan"] = json!(format!("{p} (get_status shows this install's plan)"));
@@ -191,6 +193,12 @@ pub fn explore(path: &str, query: &str) -> Value {
     // A misspelt name: the nearest ones.
     let near = explore("", &path.replace(['_', '/'], " "));
     json!({ "error": format!("no topic or method {path:?}"), "maybe": near["found"], "next": "explore() for the topics" })
+}
+
+/// An argument's name as a script writes it: quoted when the script language keeps that word.
+fn script_key(name: &str) -> String {
+    const KEPT: [&str; 6] = ["private", "public", "thread", "until", "default", "with"];
+    if KEPT.contains(&name) { format!("\"{name}\"") } else { name.to_string() }
 }
 
 #[cfg(test)]

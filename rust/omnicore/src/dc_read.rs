@@ -64,7 +64,8 @@ impl Dc {
         let db = self.inbox.db();
         let after: i64 = db
             .query_row(
-                "SELECT COUNT(*) FROM rs_message m JOIN event e ON e.event_id=m.event_id
+                // One per message: a text and its files ("id/key" parts) count once.
+                "SELECT COUNT(DISTINCT CAST(m.remote_id AS INTEGER)) FROM rs_message m JOIN event e ON e.event_id=m.event_id
                   WHERE m.room_id=?1 AND e.sender<>?3 AND m.remote_id GLOB '[0-9]*' AND CAST(m.remote_id AS INTEGER)>?2",
                 rusqlite::params![room, marker as i64, crate::inbox::ME],
                 |r| r.get(0),
